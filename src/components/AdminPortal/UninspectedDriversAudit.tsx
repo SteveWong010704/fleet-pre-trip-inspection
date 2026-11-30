@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { UninspectedDriversReportResult, UninspectedDriverItem, parseAssignedDepots } from '../../types';
+import { UninspectedDriversReportResult, UninspectedDriverItem, parseAssignedDepots, getDriverDepots } from '../../types';
 import { fetchUninspectedDriversReportApi, fetchDrivers, fetchDepots } from '../../lib/api';
 import {
   AlertTriangle,
@@ -80,7 +80,7 @@ export const UninspectedDriversAudit: React.FC<UninspectedDriversAuditProps> = (
       ? activeAdmin.assignedDepot
       : 'ALL'
   );
-  // Executive SPV can be assigned several depots ('BL,KL'): offered as one "My Depots" choice
+  // Senior / Executive SPV can be assigned several depots ('BL,KL'): offered as one "My Depots" choice
   const myDepots = useMemo(() => parseAssignedDepots(activeAdmin?.assignedDepot), [activeAdmin?.assignedDepot]);
   const [search, setSearch] = useState<string>('');
   const [selectedDesignation, setSelectedDesignation] = useState<string>('ALL');
@@ -115,8 +115,7 @@ export const UninspectedDriversAudit: React.FC<UninspectedDriversAuditProps> = (
       });
       if (codes.size === 0) {
         (drivers || []).forEach(driver => {
-          const code = String(driver.depot || '').trim().toUpperCase();
-          if (code) codes.add(code);
+          getDriverDepots(driver).forEach(code => codes.add(code));
         });
       }
       // Make sure the staff member's own depot(s) are always selectable

@@ -56,6 +56,16 @@ export async function connectMssql(): Promise<boolean> {
     isConnecting = false;
     console.log(`[MSSQL] ✓ Connected successfully to SQL Server (${config.database} on ${config.server})`);
 
+    // Multi-depot drivers: its own statement, so it never depends on the migration below
+    try {
+      await pool.request().query`
+        IF OBJECT_ID('dbo.Drivers', 'U') IS NOT NULL AND COL_LENGTH('dbo.Drivers', 'Depots') IS NULL
+          ALTER TABLE dbo.Drivers ADD Depots NVARCHAR(500) NULL;
+      `;
+    } catch (err) {
+      console.error('[MSSQL Error] Could not add dbo.Drivers.Depots column:', err);
+    }
+
     // Self-healing schema migration: safely ensure optional & newly added columns exist
     try {
       await pool.request().query`
@@ -355,10 +365,44 @@ export async function dbLoadDrivers(): Promise<Driver[]> {
       FROM dbo.Drivers
       ORDER BY Depot, [Name]
     `;
-    return result.recordset as Driver[];
+    const drivers = result.recordset as Driver[];
+    await attachDriverDepots(drivers);
+    return drivers;
   } catch (err) {
     console.error('[MSSQL Error] dbLoadDrivers failed:', err);
     return [];
+  }
+}
+
+/**
+ * Extra depots of Senior / Executive SPV drivers (dbo.Drivers.Depots). Read and written by
+ * separate statements: if the column cannot be created, drivers still load and save as before.
+ */
+async function attachDriverDepots(drivers: Driver[]): Promise<void> {
+  if (!pool) return;
+  try {
+    const result = await pool.request().query`
+      SELECT EmployeeId AS employeeId, Depots AS depots FROM dbo.Drivers WHERE Depots IS NOT NULL
+    `;
+    const byId = new Map<string, string>(result.recordset.map((r: any) => [r.employeeId, r.depots]));
+    for (const d of drivers) {
+      const depots = byId.get(d.employeeId);
+      if (depots) d.depots = depots;
+    }
+  } catch (err) {
+    console.error('[MSSQL Error] Could not load driver multi-depot assignments:', err);
+  }
+}
+
+async function saveDriverDepots(employeeId: string, depots?: string): Promise<void> {
+  if (!pool) return;
+  try {
+    await pool.request()
+      .input('EmployeeId', sql.NVarChar(50), employeeId)
+      .input('Depots', sql.NVarChar(500), depots || null)
+      .query`UPDATE dbo.Drivers SET Depots = @Depots WHERE EmployeeId = @EmployeeId`;
+  } catch (err) {
+    console.error(`[MSSQL Error] Could not save depots for driver ${employeeId}:`, err);
   }
 }
 
@@ -448,6 +492,7 @@ export async function dbSaveDriver(
         );
       END
     `;
+    await saveDriverDepots(cleanEmpId, d.depots);
   } catch (err) {
     console.error(`[MSSQL Error] dbSaveDriver failed for ${d.employeeId}:`, err);
     throw err;

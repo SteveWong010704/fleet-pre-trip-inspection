@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
-import { RbacRole, RbacUser, ADMIN_FEATURES, EXECUTIVE_SPV_ROLE, isMultiDepotRole, parseAssignedDepots, formatAssignedDepots } from '../src/types';
+import { RbacRole, RbacUser, ADMIN_FEATURES, SENIOR_SPV_ROLE, EXECUTIVE_SPV_ROLE, MULTI_DEPOT_ROLES, isMultiDepotRole, parseAssignedDepots, formatAssignedDepots } from '../src/types';
 import { verifyPassword, hashPassword, passwordForStorage, isHashingEnabled } from './passwordHash';
 
 const DATA_DIR = path.join(process.cwd(), 'data');
@@ -57,6 +57,14 @@ export const DEFAULT_ROLES: RbacRole[] = [
     createdAt: new Date().toISOString(),
   },
   {
+    id: 'senior_spv',
+    name: SENIOR_SPV_ROLE,
+    description: 'Multi-depot senior supervisor: compliance analytics, vehicles, drivers, inspection audits and QA patterns across the assigned depots.',
+    isSystem: false,
+    permissions: ['analytics', 'fleet', 'drivers', 'history', 'qa_pattern'],
+    createdAt: new Date().toISOString(),
+  },
+  {
     id: 'executive_spv',
     name: EXECUTIVE_SPV_ROLE,
     description: 'Multi-depot supervisor: compliance analytics, vehicles, drivers, inspection audits and QA patterns across the assigned depots.',
@@ -68,12 +76,13 @@ export const DEFAULT_ROLES: RbacRole[] = [
 
 /**
  * Normalises a depot assignment ('ALL', 'BL' or 'BL,KL') and enforces that only the
- * Executive SPV role may hold more than one depot.
+ * Senior SPV and Executive SPV roles may hold more than one depot.
  */
 function normalizeDepotAssignment(value: string | string[] | undefined, roleName: string): string {
   const depots = formatAssignedDepots(value);
   if (parseAssignedDepots(depots).length > 1 && !isMultiDepotRole(roleName)) {
-    throw new Error(`Only the "${EXECUTIVE_SPV_ROLE}" role can be assigned to more than one depot`);
+    const allowed = MULTI_DEPOT_ROLES.map((role) => `"${role}"`).join(' and ');
+    throw new Error(`Only the ${allowed} roles can be assigned to more than one depot`);
   }
   return depots;
 }

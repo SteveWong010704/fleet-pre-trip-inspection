@@ -1,4 +1,4 @@
-import { Vehicle, Driver, InspectionRecord, InspectionCheckItem, CheckStatus } from '../types';
+import { Vehicle, Driver, InspectionRecord, InspectionCheckItem, CheckStatus, isMultiDepotRole, parseAssignedDepots } from '../types';
 
 export function parseVehicleCsv(csvText: string): Partial<Vehicle>[] {
   const lines = csvText.split(/\r?\n/).filter(line => line.trim().length > 0);
@@ -152,7 +152,12 @@ export function parseDriverCsv(csvText: string): Partial<Driver>[] {
     const password = (rowObj['PASSWORD'] || values[5] || 'password').trim();
     const name = (rowObj['NAME'] || values[6] || 'DRIVER').trim().toUpperCase();
     const designation = (rowObj['DESIGNATION'] || values[7] || 'SALESMAN').trim().toUpperCase();
-    const depot = (rowObj['DEPOT'] || values[1] || 'BL').trim().toUpperCase();
+    const depotCell = (rowObj['DEPOT'] || values[1] || 'BL').trim().toUpperCase();
+    // Senior / Executive SPV may list several depots in one cell: BL/KL (also ; | or a quoted comma)
+    const depotCodes = isMultiDepotRole(designation)
+      ? parseAssignedDepots(depotCell.split(/[\/;|,]/))
+      : [];
+    const depot = depotCodes[0] || depotCell;
     const depotName = (rowObj['DEPOT NAME'] || values[2] || 'BALAKONG').trim().toUpperCase();
     const licenseType = rowObj['LICENSE TYPE'] || 'GDL Heavy';
     const phone = rowObj['PHONE'] || '+60 12-000 0000';
@@ -170,6 +175,7 @@ export function parseDriverCsv(csvText: string): Partial<Driver>[] {
       designation,
       depot,
       depotName,
+      ...(depotCodes.length > 1 ? { depots: depotCodes.join(',') } : {}),
       licenseType,
       phone,
       status,

@@ -125,7 +125,7 @@ export const UserManagement: React.FC = () => {
   const filteredUsers = useMemo(() => {
     return users.filter((u) => {
       if (roleFilter !== 'ALL' && u.role !== roleFilter) return false;
-      // A depot filter matches users assigned to that depot (Executive SPV: any of theirs).
+      // A depot filter matches users assigned to that depot (Senior / Executive SPV: any of theirs).
       // Users on ALL depots are not listed under a single depot, as before.
       if (depotFilter !== 'ALL' && !parseAssignedDepots(u.assignedDepot).includes(depotFilter)) return false;
       if (searchQuery.trim()) {
@@ -148,8 +148,8 @@ export const UserManagement: React.FC = () => {
       username: '',
       name: '',
       password: '',
-      role: roles.length > 0 ? roles[0].name : 'Logistic Admin',
-      assignedDepot: 'ALL',
+      role: '',
+      assignedDepot: '',
       active: true,
       changePassword: true,
     });
@@ -190,7 +190,11 @@ export const UserManagement: React.FC = () => {
       alert('Password must be at least 4 characters long');
       return;
     }
-    if (isMultiDepotRole(userFormData.role) && userFormData.assignedDepot !== 'ALL' && parseAssignedDepots(userFormData.assignedDepot).length === 0) {
+    if (!userFormData.role) {
+      alert('Select a Position / Role');
+      return;
+    }
+    if (userFormData.assignedDepot !== 'ALL' && parseAssignedDepots(userFormData.assignedDepot).length === 0) {
       alert('Select at least one depot, or ALL Depots');
       return;
     }
@@ -983,16 +987,17 @@ export const UserManagement: React.FC = () => {
                       const role = e.target.value;
                       setUserFormData((prev) => {
                         const selected = parseAssignedDepots(prev.assignedDepot);
-                        // Only Executive SPV may hold several depots; other roles keep the first one
+                        // Only Senior / Executive SPV may hold several depots; other roles keep the first one
                         let assignedDepot = prev.assignedDepot;
-                        if (!isMultiDepotRole(role)) {
-                          assignedDepot = selected.length > 1 ? selected[0] : selected[0] || 'ALL';
+                        if (!isMultiDepotRole(role) && assignedDepot !== 'ALL') {
+                          assignedDepot = selected[0] || '';
                         }
                         return { ...prev, role, assignedDepot };
                       });
                     }}
                     className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-slate-900 font-semibold focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer disabled:opacity-60"
                   >
+                    <option value="" disabled>-- Select role --</option>
                     {roles.map((r) => (
                       <option key={r.id} value={r.name}>
                         {r.name}
@@ -1001,7 +1006,7 @@ export const UserManagement: React.FC = () => {
                   </select>
                 </div>
 
-                {/* Assigned Depot: one depot (dropdown), or several for Executive SPV (checkboxes) */}
+                {/* Assigned Depot: one depot (dropdown), or several for Senior / Executive SPV (checkboxes) */}
                 {!isMultiDepotRole(userFormData.role) ? (
                   <div className="space-y-1">
                     <label className="block font-bold text-slate-700">Assigned Depot</label>
@@ -1010,6 +1015,7 @@ export const UserManagement: React.FC = () => {
                       onChange={(e) => setUserFormData((prev) => ({ ...prev, assignedDepot: e.target.value }))}
                       className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-slate-900 font-semibold focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
                     >
+                      <option value="" disabled>-- Select depot --</option>
                       <option value="ALL">ALL Depots (Full Network)</option>
                       {depots.map((d) => (
                         <option key={d.code} value={d.code}>

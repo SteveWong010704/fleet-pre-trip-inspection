@@ -46,6 +46,7 @@ export interface Driver {
   designation: string; // SALESMAN, SPV, DRIVER
   depot: string;      // BL, KL, KJ, etc.
   depotName?: string; // BALAKONG, KUALA LUMPUR, etc.
+  depots?: string;    // Senior / Executive SPV only: every depot covered ('BL,KL'), the first one equals `depot`
   licenseType: string; // GDL Heavy, Class E, Class D, etc.
   phone: string;
   dateCreated: string;
@@ -102,11 +103,14 @@ export const ADMIN_FEATURES: RbacFeature[] = [
   { id: 'users', label: 'User Management & RBAC', category: 'System', description: 'Staff account provisioning, depot assignment, custom positions, and permission matrix' },
 ];
 
-// Role whose staff can be assigned to several depots at once
+// Roles (staff) and designations (drivers) that can cover several depots at once
+export const SENIOR_SPV_ROLE = 'Senior SPV';
 export const EXECUTIVE_SPV_ROLE = 'Executive SPV';
+export const MULTI_DEPOT_ROLES = [SENIOR_SPV_ROLE, EXECUTIVE_SPV_ROLE];
 
 export function isMultiDepotRole(roleName?: string | null): boolean {
-  return String(roleName || '').trim().toLowerCase() === EXECUTIVE_SPV_ROLE.toLowerCase();
+  const name = String(roleName || '').trim().toLowerCase();
+  return MULTI_DEPOT_ROLES.some((role) => role.toLowerCase() === name);
 }
 
 /** 'BL, kl,BL' -> ['BL', 'KL'];  'ALL' / '' -> [] (meaning all depots) */
@@ -121,6 +125,14 @@ export function parseAssignedDepots(value?: string | string[] | null): string[] 
 export function formatAssignedDepots(value?: string | string[] | null): string {
   const codes = parseAssignedDepots(value);
   return codes.length === 0 ? 'ALL' : codes.join(',');
+}
+
+/** Every depot a driver belongs to: the primary `depot`, plus the others of a Senior / Executive SPV */
+export function getDriverDepots(driver: { depot?: string; depots?: string; designation?: string }): string[] {
+  const primary = String(driver.depot || '').trim().toUpperCase();
+  const own = primary ? [primary] : [];
+  if (!isMultiDepotRole(driver.designation)) return own;
+  return Array.from(new Set([...own, ...parseAssignedDepots(driver.depots)]));
 }
 
 export interface RbacRole {
@@ -138,7 +150,7 @@ export interface RbacUser {
   name: string;
   password?: string;
   role: string;          // corresponds to role name
-  assignedDepot: string; // 'ALL', one depot code ('BL'), or several for Executive SPV ('BL,KL')
+  assignedDepot: string; // 'ALL', one depot code ('BL'), or several for Senior / Executive SPV ('BL,KL')
   active: boolean;
   createdAt: string;
   lastLogin?: string;

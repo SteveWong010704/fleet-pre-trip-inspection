@@ -80,6 +80,7 @@ CREATE TABLE dbo.Drivers (
     Designation NVARCHAR(50) NOT NULL DEFAULT 'SALESMAN',
     Depot NVARCHAR(50) NOT NULL,
     DepotName NVARCHAR(100) NULL,
+    Depots NVARCHAR(500) NULL,                            -- Senior / Executive SPV: all depots, e.g. BL,KL
     LicenseType NVARCHAR(100) NULL,
     Phone NVARCHAR(50) NULL,
     DateCreated NVARCHAR(50) NULL,
