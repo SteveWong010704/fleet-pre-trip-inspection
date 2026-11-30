@@ -419,7 +419,7 @@ export const BulkManager: React.FC = () => {
                       <td className="px-3 py-1.5 font-semibold text-slate-900">{d.name}</td>
                       <td className="px-3 py-1.5 font-mono">
                         <span className="bg-slate-100 px-1.5 py-0.5 rounded font-bold text-slate-700 text-[10px]">
-                          {d.depot}
+                          {d.depots || d.depot}
                         </span>
                       </td>
                       <td className="px-3 py-1.5 text-slate-700">{d.designation}</td>

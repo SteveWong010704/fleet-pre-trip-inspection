@@ -1,6 +1,6 @@
 import React from 'react';
 import { Truck, ShieldCheck, Smartphone, LayoutDashboard, UserCheck, LogOut, Radio, Globe, ShieldAlert } from 'lucide-react';
-import { Driver, AdminUser, Vehicle } from '../types';
+import { Driver, AdminUser, Vehicle, getDriverDepots } from '../types';
 
 interface NavbarProps {
   currentView: 'driver' | 'admin';
@@ -96,7 +96,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                 </div>
                 <div className="text-left hidden md:block">
                   <div className="text-xs font-bold text-slate-200 truncate max-w-[140px]">
-                    {activeDriver.name.split(' ')[0]} ({activeDriver.depot})
+                    {activeDriver.name.split(' ')[0]} ({getDriverDepots(activeDriver).join(', ')})
                   </div>
                   <div className="text-[10px] text-slate-400 font-mono">ID: {activeDriver.loginId}</div>
                 </div>

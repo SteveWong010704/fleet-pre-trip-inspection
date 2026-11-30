@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Vehicle, Driver, isSupervisor, isFeederVehicle } from '../../types';
+import { Vehicle, Driver, isSupervisor, isFeederVehicle, getDriverDepots } from '../../types';
 import { QrCode, Truck, ArrowRight, RefreshCw, Smartphone } from 'lucide-react';
 
 interface QrVehicleConfirmProps {
@@ -50,7 +50,7 @@ export const QrVehicleConfirm: React.FC<QrVehicleConfirmProps> = ({ activeDriver
         <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500 pt-0.5">
           <span>
             Driver: <strong className="text-slate-800">{activeDriver.name}</strong> ({activeDriver.employeeId} • Depot{' '}
-            {activeDriver.depot})
+            {getDriverDepots(activeDriver).join(', ')})
           </span>
           <span
             className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold border ${

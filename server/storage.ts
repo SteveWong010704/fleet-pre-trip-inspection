@@ -17,6 +17,9 @@ import {
   DriverMistakeItem,
   InspectionPhoto,
   DriverAuditedInspectionRef,
+  getDriverDepots,
+  isMultiDepotRole,
+  parseAssignedDepots,
 } from '../src/types';
 import { INITIAL_VEHICLES, INITIAL_DRIVERS } from './seedData';
 import { scheduleDebouncedBackup } from './backupService';
@@ -792,7 +795,8 @@ export function getDrivers(filters?: { depot?: string; status?: string; search?:
   let list = [...memoryStore.drivers];
 
   if (filters?.depot && filters.depot !== 'ALL') {
-    list = list.filter(d => (d.depot || '').toUpperCase() === filters.depot!.toUpperCase());
+    const wanted = filters.depot.toUpperCase();
+    list = list.filter(d => getDriverDepots(d).includes(wanted));
   }
 
   if (filters?.status && filters.status !== 'ALL') {
@@ -930,6 +934,11 @@ export async function bulkImportDrivers(driversList: Partial<Driver>[]): Promise
         // An empty password column in the CSV must not wipe the existing password
         ...(importedPassword ? { password: importedPassword } : {}),
       };
+      // A row that names a depot replaces the whole coverage ('BL/KL' arrives as `depots`)
+      applyDriverDepots(memoryStore.drivers[existingIndex], {
+        ...item,
+        ...(item.depot ? { depots: item.depots || item.depot } : {}),
+      });
       updated++;
     } else {
       const newDriver: Driver = {
@@ -948,6 +957,7 @@ export async function bulkImportDrivers(driversList: Partial<Driver>[]): Promise
         failedAttempts: 0,
         lockedUntil: null,
       };
+      applyDriverDepots(newDriver, item);
       memoryStore.drivers.push(newDriver);
       added++;
     }
@@ -981,6 +991,34 @@ export async function bulkImportDrivers(driversList: Partial<Driver>[]): Promise
   }
 
   return { added, updated, dbSaved };
+}
+
+/**
+ * Keeps `depot` (primary) and `depots` consistent after a change. Only Senior / Executive SPV
+ * may cover several depots: a new list wins, a different single `depot` replaces the coverage,
+ * and anything else keeps what the driver already had.
+ */
+function applyDriverDepots(driver: Driver, changes: Partial<Driver>, previousDepot?: string): void {
+  if (!isMultiDepotRole(driver.designation)) {
+    delete driver.depots;
+    return;
+  }
+  const depotReplaced = previousDepot !== undefined && changes.depot !== undefined
+    && String(changes.depot).trim().toUpperCase() !== String(previousDepot).trim().toUpperCase();
+  let codes = parseAssignedDepots(
+    changes.depots !== undefined ? changes.depots : depotReplaced ? changes.depot : driver.depots
+  );
+  if (codes.length === 0) codes = parseAssignedDepots(driver.depot);
+  if (codes.length === 0) {
+    delete driver.depots;
+    return;
+  }
+  if (codes[0] !== String(driver.depot || '').trim().toUpperCase()) {
+    // The depot name belongs to the primary depot; drop a stale one unless the caller sent it
+    if (changes.depotName === undefined) driver.depotName = codes[0];
+    driver.depot = codes[0];
+  }
+  driver.depots = codes.join(',');
 }
 
 export function updateDriver(
@@ -1038,6 +1076,7 @@ export function updateDriver(
     failedAttempts: updates.failedAttempts !== undefined ? updates.failedAttempts : memoryStore.drivers[index].failedAttempts,
     lockedUntil: updates.lockedUntil !== undefined ? updates.lockedUntil : memoryStore.drivers[index].lockedUntil,
   };
+  applyDriverDepots(memoryStore.drivers[index], updates, originalDriver.depot);
 
   addAuditLog({
     eventType: 'DRIVER_UPDATED',
@@ -1111,13 +1150,14 @@ export function createDriver(driverData: Partial<Driver>): Driver {
     designation: driverData.designation || 'SALESMAN',
     depot: driverData.depot || 'BL',
     depotName: driverData.depotName || 'BALAKONG',
-    licenseType: driverData.licenseType || 'GDL Heavy / Class E',
-    phone: driverData.phone || '+60 12-000 0000',
+    licenseType: driverData.licenseType ?? 'GDL Heavy / Class E',
+    phone: driverData.phone ?? '+60 12-000 0000',
     dateCreated: driverData.dateCreated || new Date().toLocaleDateString(),
     status: (driverData.status as 'A' | 'I') || 'A',
     failedAttempts: 0,
     lockedUntil: null,
   };
+  applyDriverDepots(newDriver, driverData);
 
   memoryStore.drivers.push(newDriver);
   addAuditLog({
@@ -2390,7 +2430,7 @@ export function getUninspectedDriversReport(filters?: {
     }
   }
 
-  // One depot ('BL') or several ('BL,KL' for Executive SPV); 'ALL' / empty means every depot
+  // One depot ('BL') or several ('BL,KL' for Senior / Executive SPV staff); 'ALL' / empty means every depot
   const filterDepots = new Set(
     (filters?.depot && filters.depot !== 'ALL' ? filters.depot : '')
       .split(',')
@@ -2403,7 +2443,8 @@ export function getUninspectedDriversReport(filters?: {
   let activeDrivers = memoryStore.drivers.filter(d => (d.status || 'A') === 'A');
 
   if (filterDepots.size > 0) {
-    activeDrivers = activeDrivers.filter(d => filterDepots.has((d.depot || '').toUpperCase()));
+    // A driver covering several depots matches any of them, and is still counted once
+    activeDrivers = activeDrivers.filter(d => getDriverDepots(d).some(code => filterDepots.has(code)));
   }
 
   if (desigFilter) {
@@ -2416,7 +2457,7 @@ export function getUninspectedDriversReport(filters?: {
       (d.employeeId || '').toLowerCase().includes(searchFilter) ||
       (d.loginId || '').toLowerCase().includes(searchFilter) ||
       (d.phone || '').toLowerCase().includes(searchFilter) ||
-      (d.depot || '').toLowerCase().includes(searchFilter)
+      getDriverDepots(d).join(', ').toLowerCase().includes(searchFilter)
     );
   }
 
@@ -2469,7 +2510,7 @@ export function getUninspectedDriversReport(filters?: {
       employeeId: drv.employeeId || drv.loginId,
       loginId: drv.loginId,
       name: drv.name,
-      depot: drv.depot,
+      depot: getDriverDepots(drv).join(', '),
       depotName: drv.depotName || drv.depot,
       designation: drv.designation || 'DRIVER',
       phone: drv.phone || '',

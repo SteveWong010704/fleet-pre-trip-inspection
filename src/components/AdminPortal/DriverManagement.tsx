@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { Driver } from '../../types';
+import { Driver, isMultiDepotRole, parseAssignedDepots, getDriverDepots } from '../../types';
 import { fetchDrivers, fetchDepots, createDriver, updateDriver, deleteDriver } from '../../lib/api';
 import {
   Users,
@@ -24,6 +24,30 @@ import {
   FileSpreadsheet,
 } from 'lucide-react';
 
+const DESIGNATIONS: { value: string; label: string }[] = [
+  { value: 'SALESMAN', label: 'SALESMAN' },
+  { value: 'DRIVER', label: 'DRIVER' },
+  { value: 'SPV', label: 'SPV / SUPERVISOR' },
+  { value: 'SENIOR SPV', label: 'SENIOR SPV (multi-depot)' },
+  { value: 'EXECUTIVE SPV', label: 'EXECUTIVE SPV (multi-depot)' },
+  { value: 'DELIVERY', label: 'DELIVERY CREW' },
+];
+
+// A new driver starts completely blank: nothing to delete before typing
+const EMPTY_DRIVER: Partial<Driver> = {
+  name: '',
+  employeeId: '',
+  loginId: '',
+  password: '',
+  designation: '',
+  depot: '',
+  depotName: '',
+  depots: '',
+  phone: '',
+  licenseType: '',
+  status: 'A',
+};
+
 export const DriverManagement: React.FC = () => {
   const [drivers, setDrivers] = useState<Driver[]>([]);
   const [depotOptions, setDepotOptions] = useState<Array<{ code: string; name?: string; active?: boolean }>>([]);
@@ -37,18 +61,9 @@ export const DriverManagement: React.FC = () => {
   // Modal State
   const [isModalOpen, setIsModalOpen] = useState<boolean>(false);
   const [modalMode, setModalMode] = useState<'create' | 'edit'>('create');
-  const [currentDriver, setCurrentDriver] = useState<Partial<Driver>>({
-    name: '',
-    employeeId: '',
-    loginId: '',
-    password: 'password',
-    designation: 'SALESMAN',
-    depot: 'BL',
-    depotName: 'BALAKONG',
-    phone: '',
-    licenseType: 'GDL Heavy / Class E',
-    status: 'A',
-  });
+  const [currentDriver, setCurrentDriver] = useState<Partial<Driver>>(EMPTY_DRIVER);
+  // Errors from saving are shown inside the modal (the page banner is hidden behind it)
+  const [formError, setFormError] = useState<string>('');
 
   // Window Pagination State
   const [pageSize, setPageSize] = useState<number>(15);
@@ -116,20 +131,8 @@ export const DriverManagement: React.FC = () => {
 
   const handleOpenCreate = () => {
     setModalMode('create');
-    const randomId = String(Math.floor(7000 + Math.random() * 1000));
-    const defaultDepot = depotOptions[0];
-    setCurrentDriver({
-      name: '',
-      employeeId: `SF${randomId}`,
-      loginId: randomId,
-      password: `${randomId}01`,
-      designation: 'SALESMAN',
-      depot: defaultDepot?.code || 'BL',
-      depotName: defaultDepot?.name || defaultDepot?.code || 'BL',
-      phone: '+60 12-',
-      licenseType: 'GDL Heavy / Class E',
-      status: 'A',
-    });
+    setCurrentDriver({ ...EMPTY_DRIVER });
+    setFormError('');
     setMsg(null);
     setIsModalOpen(true);
   };
@@ -137,18 +140,29 @@ export const DriverManagement: React.FC = () => {
   const handleOpenEdit = (d: Driver) => {
     setModalMode('edit');
     setCurrentDriver({ ...d });
+    setFormError('');
     setMsg(null);
     setIsModalOpen(true);
   };
 
   const handleSaveDriver = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!currentDriver.name || !currentDriver.employeeId || !currentDriver.loginId) {
-      setMsg({ type: 'error', text: 'Name, Employee ID, and Login ID are required.' });
+    const missing = [
+      !currentDriver.name?.trim() && 'Name',
+      !currentDriver.employeeId?.trim() && 'Employee ID',
+      !currentDriver.loginId?.trim() && 'Login ID',
+      // An existing driver keeps their password unless a new one is typed
+      modalMode === 'create' && !currentDriver.password?.trim() && 'Password',
+      !currentDriver.designation && 'Designation',
+      !currentDriver.depot && 'Depot',
+    ].filter(Boolean);
+    if (missing.length > 0) {
+      setFormError(`Please fill in: ${missing.join(', ')}.`);
       return;
     }
 
     setIsProcessing(true);
+    setFormError('');
     setMsg(null);
     try {
       if (modalMode === 'create') {
@@ -162,7 +176,7 @@ export const DriverManagement: React.FC = () => {
       setIsModalOpen(false);
       loadDrivers();
     } catch (err: any) {
-      setMsg({ type: 'error', text: err.message || 'Failed to save driver' });
+      setFormError(err.message || 'Failed to save driver');
     } finally {
       setIsProcessing(false);
     }
@@ -197,6 +211,40 @@ export const DriverManagement: React.FC = () => {
   };
 
   const depots = ['ALL', ...depotOptions.map(depot => depot.code)];
+
+  // Senior / Executive SPV tick several depots; the first ticked one is the primary depot
+  const multiDepot = isMultiDepotRole(currentDriver.designation);
+  const selectedDepotCodes = parseAssignedDepots(currentDriver.depots || currentDriver.depot);
+  const depotChoices = depotOptions.length > 0 ? depotOptions : [{ code: 'BL', name: 'BL', active: true }];
+  const unlistedDepotCodes = (multiDepot ? selectedDepotCodes : parseAssignedDepots(currentDriver.depot))
+    .filter(code => !depotChoices.some(depot => depot.code === code));
+  const depotNameFor = (code: string) => depotOptions.find(depot => depot.code === code)?.name || code;
+
+  const withDepots = (driver: Partial<Driver>, codes: string[]): Partial<Driver> => ({
+    ...driver,
+    depot: codes[0] || '',
+    depotName: codes[0] ? depotNameFor(codes[0]) : '',
+    depots: codes.join(','),
+  });
+
+  const handleDesignationChange = (designation: string) => {
+    setCurrentDriver(prev => {
+      const next = { ...prev, designation };
+      if (isMultiDepotRole(designation)) {
+        return { ...next, depots: prev.depots || prev.depot || '' };
+      }
+      // Back to a single-depot designation: only the primary depot is kept
+      return { ...next, depots: '' };
+    });
+  };
+
+  const toggleDriverDepot = (code: string) => {
+    setCurrentDriver(prev => {
+      const current = parseAssignedDepots(prev.depots || prev.depot);
+      const next = current.includes(code) ? current.filter(c => c !== code) : [...current, code];
+      return withDepots(prev, next);
+    });
+  };
 
   const activeCount = drivers.filter(d => d.status === 'A').length;
   const inactiveCount = drivers.filter(d => d.status === 'I').length;
@@ -376,16 +424,16 @@ export const DriverManagement: React.FC = () => {
 
                         <td className="py-3.5 px-4">
                           <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold bg-slate-100 text-slate-700 border border-slate-200">
-                            {d.depot} • {d.designation}
+                            {getDriverDepots(d).join(', ')} • {d.designation}
                           </span>
                         </td>
 
                         <td className="py-3.5 px-4 text-slate-600">
-                          {d.licenseType || 'GDL Class E'}
+                          {d.licenseType || '—'}
                         </td>
 
                         <td className="py-3.5 px-4 font-mono text-slate-600">
-                          {d.phone || '+60 12-000 0000'}
+                          {d.phone || '—'}
                         </td>
 
                         <td className="py-3.5 px-4 text-center">
@@ -511,7 +559,7 @@ export const DriverManagement: React.FC = () => {
               </button>
             </div>
 
-            <form onSubmit={handleSaveDriver} className="space-y-4">
+            <form onSubmit={handleSaveDriver} className="space-y-4" autoComplete="off">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 {/* Full Name */}
                 <div className="space-y-1 sm:col-span-2">
@@ -554,6 +602,7 @@ export const DriverManagement: React.FC = () => {
                     value={currentDriver.loginId || ''}
                     onChange={(e) => setCurrentDriver({ ...currentDriver, loginId: e.target.value })}
                     placeholder="e.g. 7620"
+                    autoComplete="off"
                     className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3.5 py-2.5 text-xs font-mono font-bold focus:outline-none focus:ring-2 focus:ring-blue-500"
                   />
                 </div>
@@ -561,14 +610,15 @@ export const DriverManagement: React.FC = () => {
                 {/* Password */}
                 <div className="space-y-1">
                   <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider">
-                    Password / PIN *
+                    {modalMode === 'create' ? 'Password / PIN *' : 'New Password / PIN'}
                   </label>
                   <input
                     type="text"
-                    required
+                    required={modalMode === 'create'}
                     value={currentDriver.password || ''}
                     onChange={(e) => setCurrentDriver({ ...currentDriver, password: e.target.value })}
-                    placeholder="e.g. 762001"
+                    placeholder={modalMode === 'create' ? 'e.g. 762001' : 'Leave blank to keep current'}
+                    autoComplete="new-password"
                     className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3.5 py-2.5 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-blue-500"
                   />
                 </div>
@@ -576,51 +626,84 @@ export const DriverManagement: React.FC = () => {
                 {/* Designation */}
                 <div className="space-y-1">
                   <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider">
-                    Designation / Role
+                    Designation / Role *
                   </label>
                   <select
-                    value={currentDriver.designation || 'SALESMAN'}
-                    onChange={(e) => setCurrentDriver({ ...currentDriver, designation: e.target.value })}
+                    required
+                    data-testid="driver-designation"
+                    value={currentDriver.designation || ''}
+                    onChange={(e) => handleDesignationChange(e.target.value)}
                     className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3.5 py-2.5 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-blue-500"
                   >
-                    <option value="SALESMAN">SALESMAN</option>
-                    <option value="DRIVER">DRIVER</option>
-                    <option value="SPV">SPV / SUPERVISOR</option>
-                    <option value="DELIVERY">DELIVERY CREW</option>
-                  </select>
-                </div>
-
-                {/* Depot Branch */}
-                <div className="space-y-1">
-                  <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider">
-                    Depot Branch
-                  </label>
-                  <select
-                    value={currentDriver.depot || depotOptions[0]?.code || 'BL'}
-                    onChange={(e) => {
-                      const code = e.target.value.toUpperCase();
-                      const selected = depotOptions.find(depot => depot.code === code);
-                      setCurrentDriver({
-                        ...currentDriver,
-                        depot: code,
-                        depotName: selected?.name || code,
-                      });
-                    }}
-                    className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3.5 py-2.5 text-xs font-mono font-bold focus:outline-none focus:ring-2 focus:ring-blue-500"
-                  >
-                    {depotOptions.length === 0 && <option value="BL">BL</option>}
-                    {currentDriver.depot && !depotOptions.some(depot => depot.code === String(currentDriver.depot).toUpperCase()) && (
-                      <option value={String(currentDriver.depot).toUpperCase()}>
-                        {String(currentDriver.depot).toUpperCase()} (Not in Depot Master)
-                      </option>
+                    <option value="" disabled>-- Select designation --</option>
+                    {currentDriver.designation && !DESIGNATIONS.some(d => d.value === currentDriver.designation) && (
+                      <option value={currentDriver.designation}>{currentDriver.designation}</option>
                     )}
-                    {depotOptions.map(depot => (
-                      <option key={depot.code} value={depot.code}>
-                        {depot.code}{depot.name && depot.name.toUpperCase() !== depot.code ? ` — ${depot.name}` : ''}{depot.active === false ? ' (Inactive)' : ''}
-                      </option>
+                    {DESIGNATIONS.map(d => (
+                      <option key={d.value} value={d.value}>{d.label}</option>
                     ))}
                   </select>
                 </div>
+
+                {/* Depot Branch: one depot, or several for Senior / Executive SPV */}
+                {!multiDepot ? (
+                  <div className="space-y-1">
+                    <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider">
+                      Depot Branch *
+                    </label>
+                    <select
+                      required
+                      data-testid="driver-depot"
+                      value={currentDriver.depot ? String(currentDriver.depot).toUpperCase() : ''}
+                      onChange={(e) => {
+                        const code = e.target.value;
+                        setCurrentDriver(prev => ({ ...withDepots(prev, [code]), depots: '' }));
+                      }}
+                      className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3.5 py-2.5 text-xs font-mono font-bold focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    >
+                      <option value="" disabled>-- Select depot --</option>
+                      {unlistedDepotCodes.map(code => (
+                        <option key={code} value={code}>{code} (Not in Depot Master)</option>
+                      ))}
+                      {depotChoices.map(depot => (
+                        <option key={depot.code} value={depot.code}>
+                          {depot.code}{depot.name && depot.name.toUpperCase() !== depot.code ? ` — ${depot.name}` : ''}{depot.active === false ? ' (Inactive)' : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                ) : (
+                  <div className="space-y-1 sm:col-span-2" data-testid="driver-multi-depot">
+                    <div className="flex items-center justify-between">
+                      <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider">
+                        Depot Branches * (select one or more)
+                      </label>
+                      <span className="text-[10px] text-slate-500 font-semibold">
+                        {selectedDepotCodes.length} selected{selectedDepotCodes.length > 0 ? ` • primary ${selectedDepotCodes[0]}` : ''}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 max-h-44 overflow-y-auto rounded-xl border border-slate-300 bg-slate-50 p-2">
+                      {[...unlistedDepotCodes.map(code => ({ code, name: 'Not in Depot Master' })), ...depotChoices].map(depot => (
+                        <label
+                          key={depot.code}
+                          className="flex items-center gap-2 select-none rounded-md px-2 py-1.5 text-xs cursor-pointer hover:bg-white"
+                        >
+                          <input
+                            type="checkbox"
+                            value={depot.code}
+                            checked={selectedDepotCodes.includes(depot.code)}
+                            onChange={() => toggleDriverDepot(depot.code)}
+                            className="w-4 h-4 text-blue-600 rounded focus:ring-blue-500"
+                          />
+                          <span className="font-mono font-bold text-slate-800">{depot.code}</span>
+                          {depot.name && depot.name.toUpperCase() !== depot.code && (
+                            <span className="truncate text-[10px] text-slate-500">{depot.name}</span>
+                          )}
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
                 {/* Contact Phone */}
                 <div className="space-y-1">
@@ -643,7 +726,7 @@ export const DriverManagement: React.FC = () => {
                   </label>
                   <input
                     type="text"
-                    value={currentDriver.licenseType || 'GDL Heavy / Class E'}
+                    value={currentDriver.licenseType || ''}
                     onChange={(e) => setCurrentDriver({ ...currentDriver, licenseType: e.target.value })}
                     placeholder="e.g. GDL Heavy / Class E"
                     className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3.5 py-2.5 text-xs focus:outline-none focus:ring-2 focus:ring-blue-500"
@@ -665,6 +748,13 @@ export const DriverManagement: React.FC = () => {
                   </select>
                 </div>
               </div>
+
+              {formError && (
+                <div role="alert" className="flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-bold text-rose-800">
+                  <AlertCircle className="w-4 h-4 flex-shrink-0" />
+                  <span>{formError}</span>
+                </div>
+              )}
 
               <div className="pt-4 flex items-center justify-end space-x-3 border-t border-slate-100">
                 <button

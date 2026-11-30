@@ -42,7 +42,8 @@ export async function startServer(extraEnv: Record<string, string> = {}): Promis
       PORT: String(port),
       ADMIN_PASSWORD: ADMIN_PASS,
       MASTER_SECURITY_PASSWORD: MASTER_PASS,
-      DB_TYPE: 'memory',
+      // 'json' is the only value that skips SQL Server: tests must never reach a real database
+      DB_TYPE: 'json',
       HASH_PASSWORDS: '',
       ...extraEnv,
     },
