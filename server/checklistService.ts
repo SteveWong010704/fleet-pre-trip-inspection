@@ -260,6 +260,6 @@ const KL_DATE = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kuala_Lumpur'
 const DAY_INDEX: Record<string, number> = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
 
 export function getMalaysiaToday(now: Date = new Date()) {
-  const dayOfWeek = DAY_INDEX[KL_DAY.format(now)] ?? now.getDay();
+  const dayOfWeek = DAY_INDEX[KL_DAY.format(now)] ?? new Date(now.getTime() + 8 * 3600_000).getUTCDay();
   return { date: KL_DATE.format(now), dayOfWeek };
 }

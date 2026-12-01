@@ -39,13 +39,24 @@ export async function loadResolvedChecklist(
   }
 }
 
+/** Day of the week in Malaysia (UTC+8), whatever time zone the phone is set to */
+export function malaysiaDayOfWeek(now: Date = new Date()): number {
+  try {
+    const day = new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Kuala_Lumpur', weekday: 'short' }).format(now);
+    const index = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(day);
+    if (index >= 0) return index;
+  } catch {}
+  // Very old browsers without time-zone support: shift UTC by +8 hours
+  return new Date(now.getTime() + 8 * 3600_000).getUTCDay();
+}
+
 export function builtInResolvedChecklist(
   vehicle: { truckCategory?: string; model?: string } | null,
   override: boolean | undefined = modeOverride()
 ): ResolvedChecklist {
   return resolveChecklist(BUILT_IN_CHECKLIST, {
     vehicle,
-    isWeeklyDay: override ?? new Date().getDay() === BUILT_IN_CHECKLIST.weeklyDay,
+    isWeeklyDay: override ?? malaysiaDayOfWeek() === BUILT_IN_CHECKLIST.weeklyDay,
     version: 0,
   });
 }

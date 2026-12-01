@@ -145,3 +145,11 @@ test('cleaning drops unknown fields and references to missing checkpoints', () =
   assert.equal(clean.checkpoints[0].__proto_hack, undefined);
   assert.ok(!clean.templates[0].entries.some((e: any) => e.checkpointId === 'does_not_exist'));
 });
+
+test('offline fallback uses the Malaysia day (UTC+8), not the phone time zone', async () => {
+  const { malaysiaDayOfWeek } = await import('../src/lib/checklistClient');
+  assert.equal(malaysiaDayOfWeek(new Date('2026-12-04T15:59:59Z')), 5); // Fri 23:59:59 in Malaysia
+  assert.equal(malaysiaDayOfWeek(new Date('2026-12-04T16:00:00Z')), 6); // Sat 00:00:00
+  assert.equal(malaysiaDayOfWeek(new Date('2026-12-05T15:59:59Z')), 6); // Sat 23:59:59
+  assert.equal(malaysiaDayOfWeek(new Date('2026-12-05T16:00:00Z')), 0); // Sun 00:00:00
+});
