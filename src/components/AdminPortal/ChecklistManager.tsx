@@ -468,6 +468,17 @@ export const ChecklistManager: React.FC<{ activeAdmin: AdminUser | null }> = ({ 
       .catch(() => setDepots([]));
   }, []);
   useEffect(() => setBranchPick([]), [editingId]);
+  // The draft as it was when the checkpoint window opened: "Cancel" goes back to it
+  const [editSnapshot, setEditSnapshot] = useState<ChecklistConfig | null>(null);
+  const cancelEditorRef = useRef<() => void>(() => {});
+  useEffect(() => {
+    if (!editingId) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') cancelEditorRef.current();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [editingId]);
 
   const load = async () => {
     setLoadError('');
@@ -576,6 +587,22 @@ export const ChecklistManager: React.FC<{ activeAdmin: AdminUser | null }> = ({ 
     </select>
   );
 
+  const openEditor = (id: string, before: ChecklistConfig = draft) => {
+    setEditSnapshot(cloneChecklistConfig(before));
+    setEditingId(id);
+  };
+  const closeEditor = () => {
+    setEditingId(null);
+    setEditSnapshot(null);
+  };
+  const editorChanged = Boolean(editSnapshot && JSON.stringify(editSnapshot) !== JSON.stringify(draft));
+  const cancelEditor = () => {
+    if (editorChanged && !window.confirm('Throw away the changes you made in this window?')) return;
+    if (editSnapshot) setDraft(editSnapshot);
+    closeEditor();
+  };
+  cancelEditorRef.current = cancelEditor;
+
   const run = async (fn: () => Promise<ChecklistAdminState>, success: string) => {
     setBusy(true);
     setNotice(null);
@@ -597,6 +624,7 @@ export const ChecklistManager: React.FC<{ activeAdmin: AdminUser | null }> = ({ 
   const saveDraft = () => run(() => saveChecklistDraftApi(normalizeChecklistConfig(draft), server.draftRevision), 'Draft saved. Drivers are not affected until you publish.');
 
   const addCheckpoint = () => {
+    const before = draft;
     const code = Math.max(0, ...draft.checkpoints.map((c) => c.code)) + 1;
     let id = `checkpoint_${code}`;
     while (cpById.has(id)) id = `${id}_new`;
@@ -620,7 +648,8 @@ export const ChecklistManager: React.FC<{ activeAdmin: AdminUser | null }> = ({ 
         entryOf(d, tid, id).frequency = tid === templateId ? 'daily' : 'off';
       }
     });
-    setEditingId(id);
+    // Cancel in the window removes the new checkpoint again
+    openEditor(id, before);
   };
 
   // ---------------------------------------------------------------- header
@@ -809,15 +838,15 @@ export const ChecklistManager: React.FC<{ activeAdmin: AdminUser | null }> = ({ 
           </div>
         </div>
         <div className="md:col-span-3 grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
-          <Field label="Settings for branch" hint="By the truck's branch. A branch with its own rule ignores the default for that checkpoint.">
+          <Field label="Show cards for branch" hint="Only to look. Exceptions are changed inside each checkpoint (Edit).">
             {scopeSelect('branch-scope')}
           </Field>
           {scope && (
             <div className="md:col-span-2 p-2.5 rounded-xl bg-amber-50 border border-amber-300 text-[11px] text-amber-900 font-semibold flex items-start gap-2">
               <MapPin className="w-4 h-4 flex-shrink-0" />
               <span>
-                You are editing trucks of branch <strong>{scope}</strong> only. Every other branch keeps the default. Rows marked
-                &quot;{scope} rule&quot; differ from the default.
+                Showing what trucks of branch <strong>{scope}</strong> get. Rows marked &quot;{scope} exception&quot; differ from the
+                default. To change an exception, open the checkpoint with Edit.
               </span>
             </div>
           )}
@@ -889,24 +918,17 @@ export const ChecklistManager: React.FC<{ activeAdmin: AdminUser | null }> = ({ 
                         </div>
                         {!scope && rules.length > 0 && (
                           <div className="text-[10px] font-bold text-amber-700" data-testid={`rules-${cp.id}`}>
-                            Own rule for branch {rules.join(', ')}
+                            Exception: {rules.join(', ')}
                           </div>
                         )}
                         {scope && st.custom && (
-                          <div className="text-[10px] font-bold text-amber-700 flex items-center gap-1.5">
-                            {scope} rule
-                            {!ro && (
-                              <button type="button" className="underline cursor-pointer" onClick={() => update((d) => resetBranch(d, cp.id, scope))}>
-                                back to default
-                              </button>
-                            )}
-                          </div>
+                          <div className="text-[10px] font-bold text-amber-700">{scope} exception</div>
                         )}
                       </td>
                       <td className="px-2 py-2">
                         <FreqSelect
                           testId={`freq-${cp.id}`}
-                          disabled={ro}
+                          disabled={ro || Boolean(scope)}
                           value={st.frequency}
                           onChange={(f) => update((d) => editSetting(d, cp.id, (x) => (x.frequency = f)))}
                         />
@@ -917,7 +939,7 @@ export const ChecklistManager: React.FC<{ activeAdmin: AdminUser | null }> = ({ 
                       <td className="px-2 py-2 text-right">
                         <button
                           type="button"
-                                    onClick={() => setEditingId(cp.id)}
+                                    onClick={() => openEditor(cp.id)}
                           data-testid={`edit-${cp.id}`}
                           className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-blue-50 text-slate-700 hover:text-blue-700 text-[11px] font-bold cursor-pointer"
                         >
@@ -1106,9 +1128,10 @@ export const ChecklistManager: React.FC<{ activeAdmin: AdminUser | null }> = ({ 
     const entry = template.entries.find((e) => e.checkpointId === cp.id) || { checkpointId: cp.id, frequency: 'off' as const, slotFrequency: {} };
     const setCp = (fn: (c: ChecklistCheckpoint) => void) => update((d) => fn(d.checkpoints.find((c) => c.id === cp.id)!));
     const setEntry = (fn: (e: ReturnType<typeof entryOf>) => void) => update((d) => fn(entryOf(d, templateId, cp.id)));
-    const st = getBranchSetting(entry, scope);
-    const setSetting = (fn: (s: ChecklistBranchSetting) => void, branch: string = scope) => update((d) => editSetting(d, cp.id, fn, branch));
     const rules = entry.branchOverrides || {};
+    const ruleBranches = Object.keys(rules).sort();
+    const setRule = (branch: string, fn: (s: ChecklistBranchSetting) => void) => update((d) => editSetting(d, cp.id, fn, branch));
+    const freeBranches = branchCodes.filter((b) => !rules[b]);
     const isLocked = locked.has(cp.id);
     const svg = builtInSampleSvg(cp.sample.fallbackSvg) || undefined;
 
@@ -1124,6 +1147,17 @@ export const ChecklistManager: React.FC<{ activeAdmin: AdminUser | null }> = ({ 
       });
       setEditingId(next);
     };
+    const deleteNew = () => {
+      if (!window.confirm(`Delete "${cp.title}"? It has never been published, so no inspection uses it.`)) return;
+      update((d) => {
+        d.checkpoints = d.checkpoints.filter((c) => c.id !== cp.id);
+        d.templates.forEach((t) => {
+          t.entries = t.entries.filter((e) => e.checkpointId !== cp.id);
+          t.normalDayOrder = t.normalDayOrder.filter((x) => x !== cp.id);
+        });
+      });
+      closeEditor();
+    };
 
     return (
       <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-start justify-center p-3 sm:p-6 overflow-y-auto">
@@ -1136,12 +1170,15 @@ export const ChecklistManager: React.FC<{ activeAdmin: AdminUser | null }> = ({ 
                 Shared by both truck types. Rows marked <strong>{templateId}</strong> apply only to {templateId}.
               </p>
             </div>
-            <div className="ml-auto w-56">
-              <span className="block text-[10px] font-bold text-slate-500 mb-0.5">How often / photos for</span>
-              {scopeSelect('editor-branch-scope')}
-            </div>
-            <button type="button" onClick={() => setEditingId(null)} className="px-3 py-1.5 rounded-xl bg-blue-600 text-white text-xs font-bold cursor-pointer">
-              Done
+            <button
+              type="button"
+              onClick={cancelEditor}
+              aria-label="Close without keeping changes"
+              title="Close (Esc): changes made in this window are thrown away"
+              className="p-2 rounded-xl text-slate-500 hover:bg-slate-100 hover:text-slate-800 cursor-pointer"
+              data-testid="editor-close"
+            >
+              <X className="w-5 h-5" />
             </button>
           </div>
           <fieldset disabled={!canEdit} className="p-4 space-y-4 min-w-0">
@@ -1159,8 +1196,8 @@ export const ChecklistManager: React.FC<{ activeAdmin: AdminUser | null }> = ({ 
                 <Field label="Category" className="md:col-span-2">
                   <input className={inputCls} value={cp.category} onChange={(e) => setCp((c) => (c.category = e.target.value))} />
                 </Field>
-                <Field label={`${templateId}${scope ? ` • branch ${scope}` : ''}: how often`} hint={scope && st.custom ? `${scope} has its own rule` : undefined}>
-                  <FreqSelect value={st.frequency} onChange={(f) => setSetting((x) => (x.frequency = f))} />
+                <Field label={`${templateId}: how often (default)`} hint={ruleBranches.length ? `Except ${ruleBranches.join(', ')}` : 'Every branch'}>
+                  <FreqSelect testId="default-freq" value={entry.frequency} onChange={(f) => setEntry((e) => (e.frequency = f))} />
                 </Field>
                 <Field label="Switched on" hint="Off = hidden for every truck type">
                   <input type="checkbox" className="w-4 h-4 accent-blue-600" checked={cp.active} onChange={(e) => setCp((c) => (c.active = e.target.checked))} />
@@ -1181,30 +1218,79 @@ export const ChecklistManager: React.FC<{ activeAdmin: AdminUser | null }> = ({ 
             </Section>
 
             <Section
-              title={`Branches (${templateId})`}
-              subtitle="Decided by the truck's branch. Tick the branches, then choose what they do. Branches you do not tick follow the default."
+              title={`Branch exceptions (${templateId})`}
+              subtitle="By the truck's branch. A branch listed here does its own thing; every other branch follows the default above."
             >
-              <div className="flex flex-wrap items-center gap-2 text-[11px]">
-                <span className="font-bold text-slate-700">Default for every other branch:</span>
-                <span className={`px-2 py-0.5 rounded-lg border font-bold ${FREQ_STYLE[entry.frequency]}`}>{FREQ_LABEL[entry.frequency]}</span>
-                <span className="w-px h-4 bg-slate-200" />
-                <button type="button" className="font-bold text-blue-600 cursor-pointer" onClick={() => setBranchPick(branchCodes)}>Tick all</button>
-                <button type="button" className="font-bold text-blue-600 cursor-pointer" onClick={() => setBranchPick([])}>Untick all</button>
-                <button type="button" className="font-bold text-blue-600 cursor-pointer" onClick={() => setBranchPick(Object.keys(rules))}>Tick branches with own rules</button>
-              </div>
-              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-1.5 max-h-56 overflow-y-auto rounded-xl border border-slate-200 p-2 bg-white" data-testid="branch-grid">
-                {branchCodes.length === 0 && <p className="text-[11px] text-slate-400 col-span-full">No depots found in Manage Route, Depo, Region.</p>}
-                {branchCodes.map((b) => {
-                  const own = rules[b];
-                  const shown = own || entry;
-                  const photos = cp.slots.filter((s) => (shown.slotFrequency[String(s.index)] || 'daily') !== 'off').length;
-                  return (
-                    <label
-                      key={b}
-                      className={`flex items-center gap-2 rounded-lg px-2 py-1.5 text-xs cursor-pointer select-none border ${
-                        own ? 'bg-amber-50 border-amber-300' : 'border-transparent hover:bg-slate-50'
-                      }`}
-                    >
+              {ruleBranches.length === 0 ? (
+                <p className="text-[11px] text-slate-400">No exceptions: every branch follows the default.</p>
+              ) : (
+                <div className="overflow-x-auto rounded-xl border border-amber-200">
+                  <table className="w-full text-xs" data-testid="exception-table">
+                    <thead className="bg-amber-50 text-[10px] uppercase tracking-wider text-amber-900">
+                      <tr>
+                        <th className="px-2 py-1.5 text-left">Branch</th>
+                        <th className="px-2 py-1.5 text-left">How often</th>
+                        {cp.slots.map((slot) => (
+                          <th key={slot.index} className="px-2 py-1.5 text-left normal-case">{slot.shortLabel || slot.name}</th>
+                        ))}
+                        <th className="px-2 py-1.5" />
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-amber-100 bg-white">
+                      {ruleBranches.map((b) => {
+                        const rule = rules[b];
+                        return (
+                          <tr key={b} data-testid={`exception-${b}`}>
+                            <td className="px-2 py-1.5 font-mono font-bold whitespace-nowrap">
+                              {b}
+                              {depotName(b) && depotName(b) !== b && <span className="ml-1 font-sans font-normal text-[10px] text-slate-500">{depotName(b)}</span>}
+                            </td>
+                            <td className="px-2 py-1.5">
+                              <FreqSelect testId={`exception-${b}-freq`} value={rule.frequency} onChange={(f) => setRule(b, (x) => (x.frequency = f))} />
+                            </td>
+                            {cp.slots.map((slot) => (
+                              <td key={slot.index} className="px-2 py-1.5">
+                                <FreqSelect
+                                  testId={`exception-${b}-slot-${slot.index}`}
+                                  disabled={rule.frequency === 'off'}
+                                  value={rule.slotFrequency[String(slot.index)] || 'daily'}
+                                  onChange={(f) =>
+                                    setRule(b, (x) => {
+                                      if (f === 'daily') delete x.slotFrequency[String(slot.index)];
+                                      else x.slotFrequency[String(slot.index)] = f;
+                                    })
+                                  }
+                                />
+                              </td>
+                            ))}
+                            <td className="px-2 py-1.5 text-right">
+                              <button
+                                type="button"
+                                title={`Remove the exception: ${b} follows the default again`}
+                                onClick={() => update((d) => resetBranch(d, cp.id, b))}
+                                className="p-1 rounded bg-rose-50 text-rose-600 cursor-pointer"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              <div className="rounded-xl border border-slate-200 bg-white p-2.5 space-y-2">
+                <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                  <span className="font-bold text-slate-700">Add exceptions:</span>
+                  <button type="button" className="font-bold text-blue-600 cursor-pointer" onClick={() => setBranchPick(freeBranches)}>Tick all</button>
+                  <button type="button" className="font-bold text-blue-600 cursor-pointer" onClick={() => setBranchPick([])}>Untick all</button>
+                </div>
+                <div className="grid grid-cols-3 sm:grid-cols-5 md:grid-cols-8 gap-1 max-h-40 overflow-y-auto" data-testid="branch-grid">
+                  {freeBranches.length === 0 && <p className="text-[11px] text-slate-400 col-span-full">Every branch already has an exception.</p>}
+                  {freeBranches.map((b) => (
+                    <label key={b} className="flex items-center gap-1.5 rounded-lg px-1.5 py-1 text-xs cursor-pointer select-none hover:bg-slate-50" title={depotName(b) || b}>
                       <input
                         type="checkbox"
                         value={b}
@@ -1213,45 +1299,34 @@ export const ChecklistManager: React.FC<{ activeAdmin: AdminUser | null }> = ({ 
                         onChange={(e) => setBranchPick((prev) => (e.target.checked ? [...prev, b] : prev.filter((x) => x !== b)))}
                       />
                       <span className="font-mono font-bold text-slate-800">{b}</span>
-                      <span className={`ml-auto text-[10px] font-bold ${own ? 'text-amber-800' : 'text-slate-400'}`}>
-                        {own ? `${FREQ_LABEL[own.frequency]}${own.frequency !== 'off' && cp.slots.length > 0 ? ` • ${photos} photo${photos === 1 ? '' : 's'}` : ''}` : 'default'}
-                      </span>
                     </label>
-                  );
-                })}
+                  ))}
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                  <span className="font-bold text-slate-700">{branchPick.length} ticked → add as</span>
+                  {(['daily', 'weekly', 'off'] as ChecklistFrequency[]).map((f) => (
+                    <button
+                      key={f}
+                      type="button"
+                      disabled={branchPick.length === 0}
+                      data-testid={`apply-${f}`}
+                      onClick={() => {
+                        update((d) => branchPick.forEach((b) => editSetting(d, cp.id, (x) => (x.frequency = f), b)));
+                        setBranchPick([]);
+                      }}
+                      className={`px-2.5 py-1 rounded-lg border font-bold cursor-pointer disabled:opacity-40 ${FREQ_STYLE[f]}`}
+                    >
+                      {FREQ_LABEL[f]}
+                    </button>
+                  ))}
+                  <span className="text-[10px] text-slate-500">Photos start the same as the default; change them in the table.</span>
+                </div>
               </div>
-              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                <span className="font-bold text-slate-700">{branchPick.length} ticked:</span>
-                {(['daily', 'weekly', 'off'] as ChecklistFrequency[]).map((f) => (
-                  <button
-                    key={f}
-                    type="button"
-                    disabled={branchPick.length === 0}
-                    data-testid={`apply-${f}`}
-                    onClick={() => update((d) => branchPick.forEach((b) => editSetting(d, cp.id, (x) => (x.frequency = f), b)))}
-                    className={`px-2.5 py-1 rounded-lg border font-bold cursor-pointer disabled:opacity-40 ${FREQ_STYLE[f]}`}
-                  >
-                    Set {FREQ_LABEL[f]}
-                  </button>
-                ))}
-                <button
-                  type="button"
-                  disabled={branchPick.length === 0}
-                  onClick={() => update((d) => branchPick.forEach((b) => resetBranch(d, cp.id, b)))}
-                  className="px-2.5 py-1 rounded-lg border border-slate-300 bg-white font-bold text-slate-700 cursor-pointer disabled:opacity-40"
-                >
-                  Back to default
-                </button>
-              </div>
-              <p className="text-[10px] text-slate-500">
-                To choose which photos a branch takes, pick that branch in &quot;How often / photos for&quot; at the top of this window,
-                then set each photo slot below.
-              </p>
             </Section>
 
             <Section
               title="Photo slots"
-              subtitle={`Each slot is one required photo. No slots = no photo for this card. "${templateId}${scope ? ` • ${scope}` : ''}" decides on which days each slot is asked${scope ? ` for trucks of branch ${scope}` : ''}.`}
+              subtitle={`Each slot is one required photo. No slots = no photo for this card. The ${templateId} column is the default; branch exceptions are set in the table above.`}
               right={
                 <button
                   type="button"
@@ -1291,12 +1366,12 @@ export const ChecklistManager: React.FC<{ activeAdmin: AdminUser | null }> = ({ 
                     <Field label="Description" className="md:col-span-4">
                       <input className={inputCls} value={slot.description} onChange={(e) => setCp((c) => (c.slots[i].description = e.target.value))} />
                     </Field>
-                    <Field label={`${templateId}${scope ? ` • ${scope}` : ''}`} className="md:col-span-2">
+                    <Field label={`${templateId} (default)`} className="md:col-span-2">
                       <FreqSelect
                         testId={`slot-freq-${slot.index}`}
-                        value={st.slotFrequency[String(slot.index)] || 'daily'}
+                        value={entry.slotFrequency[String(slot.index)] || 'daily'}
                         onChange={(f) =>
-                          setSetting((x) => {
+                          setEntry((x) => {
                             if (f === 'daily') delete x.slotFrequency[String(slot.index)];
                             else x.slotFrequency[String(slot.index)] = f;
                           })
@@ -1481,28 +1556,43 @@ export const ChecklistManager: React.FC<{ activeAdmin: AdminUser | null }> = ({ 
               )}
             </Section>
 
-            {!isLocked && (
-              <div className="flex justify-end">
+          </fieldset>
+          <div className="p-4 border-t border-slate-200 bg-white rounded-b-3xl flex flex-wrap items-center justify-between gap-2 sticky bottom-0">
+            <div className="flex items-center gap-2">
+              {canEdit && !isLocked && (
                 <button
                   type="button"
-                  onClick={() => {
-                    if (!window.confirm(`Delete "${cp.title}"? It has never been published, so no inspection uses it.`)) return;
-                    update((d) => {
-                      d.checkpoints = d.checkpoints.filter((c) => c.id !== cp.id);
-                      d.templates.forEach((t) => {
-                        t.entries = t.entries.filter((e) => e.checkpointId !== cp.id);
-                        t.normalDayOrder = t.normalDayOrder.filter((x) => x !== cp.id);
-                      });
-                    });
-                    setEditingId(null);
-                  }}
+                  onClick={deleteNew}
                   className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-rose-50 text-rose-700 border border-rose-200 text-xs font-bold cursor-pointer"
                 >
                   <Trash2 className="w-3.5 h-3.5" /> Delete this new checkpoint
                 </button>
-              </div>
-            )}
-          </fieldset>
+              )}
+              <span className="text-[10px] text-slate-500 max-w-xs">
+                {canEdit ? 'Apply keeps the changes in the draft. Press Save draft, then Publish, before drivers see them.' : 'View only.'}
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={cancelEditor}
+                data-testid="editor-cancel"
+                className="px-4 py-2 rounded-xl text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 cursor-pointer"
+              >
+                {canEdit ? 'Cancel' : 'Close'}
+              </button>
+              {canEdit && (
+                <button
+                  type="button"
+                  onClick={closeEditor}
+                  data-testid="editor-apply"
+                  className="px-4 py-2 rounded-xl text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 cursor-pointer"
+                >
+                  Apply
+                </button>
+              )}
+            </div>
+          </div>
         </div>
       </div>
     );
