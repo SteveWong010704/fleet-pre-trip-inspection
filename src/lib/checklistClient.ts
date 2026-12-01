@@ -19,7 +19,7 @@ function modeOverride(): boolean | undefined {
  * used, so a driver is never blocked.
  */
 export async function loadResolvedChecklist(
-  vehicle: { truckCategory?: string; model?: string } | null,
+  vehicle: { truckCategory?: string; model?: string; branch?: string } | null,
   timeoutMs = 8000
 ): Promise<ResolvedChecklist> {
   const override = modeOverride();
@@ -51,7 +51,7 @@ export function malaysiaDayOfWeek(now: Date = new Date()): number {
 }
 
 export function builtInResolvedChecklist(
-  vehicle: { truckCategory?: string; model?: string } | null,
+  vehicle: { truckCategory?: string; model?: string; branch?: string } | null,
   override: boolean | undefined = modeOverride()
 ): ResolvedChecklist {
   return resolveChecklist(BUILT_IN_CHECKLIST, {

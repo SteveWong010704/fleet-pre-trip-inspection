@@ -153,3 +153,73 @@ test('offline fallback uses the Malaysia day (UTC+8), not the phone time zone', 
   assert.equal(malaysiaDayOfWeek(new Date('2026-12-05T15:59:59Z')), 6); // Sat 23:59:59
   assert.equal(malaysiaDayOfWeek(new Date('2026-12-05T16:00:00Z')), 0); // Sun 00:00:00
 });
+
+// ---------------- Branch rules (by the truck's branch) ----------------
+
+/** The case asked for: branch XX has no radiator on weekdays but a coolant spare tank every day,
+ *  and on Saturday the radiator water level + radiator cap (2 photos) plus the spare tank. */
+function branchRuleConfig() {
+  const cfg = cloneChecklistConfig(BUILT_IN_CHECKLIST);
+  const radiator = cfg.checkpoints.find((c) => c.id === 'radiator_coolant')!;
+  radiator.slots.push(
+    { index: 1, name: 'Radiator Water Level', shortLabel: 'Water Level', description: 'Coolant level in the radiator' },
+    { index: 2, name: 'Radiator Cap', shortLabel: 'Cap', description: 'Radiator cap closed and sealed' }
+  );
+  cfg.checkpoints.push({
+    id: 'coolant_spare_tank', code: 12, auditName: 'Coolant Spare Tank', active: true, category: 'Engine & Cooling',
+    title: 'Coolant Spare Tank', subtext: 'Water level between MIN and MAX',
+    slots: [{ index: 0, name: 'Coolant Spare Tank', shortLabel: 'Spare Tank', description: 'Spare tank level' }],
+    sample: { enabled: false, title: '', description: '', instructions: [] }, subChecks: [], defectTags: [],
+    banner: { icon: 'flash', title: 'Flash on', subtitle: '' }, cameraConfirm: null,
+  });
+  // New slots on a used checkpoint start Off in every truck type (what the admin screen does)
+  for (const t of cfg.templates) {
+    const e = t.entries.find((x) => x.checkpointId === 'radiator_coolant')!;
+    e.slotFrequency = { ...e.slotFrequency, '1': 'off', '2': 'off' };
+  }
+  const small = cfg.templates.find((t) => t.id === 'Small Truck')!;
+  const rad = small.entries.find((e) => e.checkpointId === 'radiator_coolant')!;
+  rad.branchOverrides = { XX: { frequency: 'weekly', slotFrequency: { '0': 'off' } } };
+  small.entries.push({
+    checkpointId: 'coolant_spare_tank', frequency: 'off', slotFrequency: {},
+    branchOverrides: { XX: { frequency: 'daily', slotFrequency: {} } },
+  });
+  return normalizeChecklistConfig(cfg);
+}
+
+test('branch rules: branch XX weekday swaps radiator for the coolant spare tank', () => {
+  const cfg = branchRuleConfig();
+  assert.deepEqual(validateChecklistConfig(cfg), []);
+  const xx = resolveChecklist(cfg, { vehicle: { truckCategory: 'Small Truck', branch: 'xx' }, isWeeklyDay: false });
+  assert.deepEqual(xx.items.map((i) => i.id), ['tires_wheels', 'fluids_powertrain', 'diesel_fuel_cap', 'dashboard_warnings', 'coolant_spare_tank']);
+  assert.equal(xx.items.reduce((n, i) => n + i.requiredPhotos, 0), 6);
+});
+
+test('branch rules: branch XX Saturday = radiator water level + cap, plus the spare tank', () => {
+  const xx = resolveChecklist(branchRuleConfig(), { vehicle: { truckCategory: 'Small Truck', branch: 'XX' }, isWeeklyDay: true });
+  const rad = xx.items.find((i) => i.id === 'radiator_coolant')!;
+  assert.deepEqual(rad.slots.map((s) => s.name), ['Radiator Water Level', 'Radiator Cap']);
+  assert.ok(xx.items.some((i) => i.id === 'coolant_spare_tank'));
+  assert.equal(xx.items.length, 12);
+});
+
+test('branch rules: every other branch (and Feeder) is exactly as before', () => {
+  const cfg = branchRuleConfig();
+  for (const c of CASES) {
+    for (const branch of ['BL', 'KL', '', undefined]) {
+      const before = resolveChecklist(BUILT_IN_CHECKLIST, { vehicle: c.vehicle, isWeeklyDay: c.saturday });
+      const after = resolveChecklist(cfg, { vehicle: { ...c.vehicle, branch }, isWeeklyDay: c.saturday });
+      assert.deepEqual(after.items, before.items, `${c.name} / branch ${branch}`);
+    }
+  }
+});
+
+test('branch rules: a branch left with no cards is refused; bad branch codes are dropped', () => {
+  const cfg = cloneChecklistConfig(BUILT_IN_CHECKLIST);
+  const small = cfg.templates.find((t) => t.id === 'Small Truck')!;
+  small.entries.forEach((e) => (e.branchOverrides = { ZZ: { frequency: 'off', slotFrequency: {} } }));
+  assert.ok(validateChecklistConfig(normalizeChecklistConfig(cfg)).some((e) => e.includes('branch ZZ')));
+  (small.entries[0] as any).branchOverrides = { '<script>': { frequency: 'daily', slotFrequency: {} }, kl: { frequency: 'weekly', slotFrequency: { '99': 'off' } } };
+  const clean = normalizeChecklistConfig(cfg).templates.find((t) => t.id === 'Small Truck')!.entries[0];
+  assert.deepEqual(clean.branchOverrides, { KL: { frequency: 'weekly', slotFrequency: {} } });
+});
