@@ -85,11 +85,23 @@ export interface ChecklistCheckpoint {
   cameraConfirm: ChecklistCameraConfirm | null;
 }
 
+/** How often a checkpoint and each of its photo slots are done */
+export interface ChecklistBranchSetting {
+  frequency: ChecklistFrequency;
+  /** By slot index. Missing = daily */
+  slotFrequency: Record<string, ChecklistFrequency>;
+}
+
 export interface ChecklistTemplateEntry {
   checkpointId: string;
   frequency: ChecklistFrequency;
   /** By slot index. Missing = daily */
   slotFrequency: Record<string, ChecklistFrequency>;
+  /**
+   * Different setting for trucks of these branches (key = depot code, e.g. "KL").
+   * A branch listed here uses its own frequency and photo slots instead of the default.
+   */
+  branchOverrides?: Record<string, ChecklistBranchSetting>;
   /** Template-specific sub-checks; undefined = the checkpoint's own list */
   subChecks?: ChecklistSubCheck[];
   /** Different wording on normal (non-weekly) days */
@@ -173,6 +185,22 @@ function getTemplate(config: ChecklistConfig, templateId: ChecklistTemplateId): 
   return config.templates.find((t) => t.id === templateId);
 }
 
+export const normalizeBranchCode = (branch?: string | null) => String(branch || '').trim().toUpperCase();
+
+/** The frequency and photo slots that apply to one branch (its own setting, or the default) */
+export function getBranchSetting(entry: ChecklistTemplateEntry, branch?: string | null): ChecklistBranchSetting & { custom: boolean } {
+  const own = entry.branchOverrides?.[normalizeBranchCode(branch)];
+  if (own) return { ...own, custom: true };
+  return { frequency: entry.frequency, slotFrequency: entry.slotFrequency, custom: false };
+}
+
+/** Every branch that has its own setting somewhere in the config */
+export function getCustomisedBranches(config: ChecklistConfig): string[] {
+  const set = new Set<string>();
+  for (const t of config.templates) for (const e of t.entries) Object.keys(e.branchOverrides || {}).forEach((b) => set.add(b));
+  return [...set].sort();
+}
+
 export function resolveSubChecks(config: ChecklistConfig, templateId: ChecklistTemplateId, checkpointId: string): ChecklistSubCheck[] {
   const entry = getTemplate(config, templateId)?.entries.find((e) => e.checkpointId === checkpointId);
   if (entry?.subChecks) return entry.subChecks;
@@ -202,16 +230,24 @@ function resolveSample(cp: ChecklistCheckpoint): ExamplePhotoGuide | undefined {
 
 export function resolveChecklist(
   config: ChecklistConfig,
-  opts: { vehicle?: { truckCategory?: string; model?: string } | null; templateId?: ChecklistTemplateId; isWeeklyDay: boolean; version?: number }
+  opts: {
+    vehicle?: { truckCategory?: string; model?: string; branch?: string } | null;
+    templateId?: ChecklistTemplateId;
+    /** Branch (depot) of the truck; default = the vehicle's branch */
+    branch?: string | null;
+    isWeeklyDay: boolean;
+    version?: number;
+  }
 ): ResolvedChecklist {
   const templateId = opts.templateId || templateIdForVehicle(opts.vehicle);
+  const branch = normalizeBranchCode(opts.branch ?? opts.vehicle?.branch);
   const template = getTemplate(config, templateId);
   const byId = new Map<string, ChecklistCheckpoint>(config.checkpoints.map((c) => [c.id, c]));
   const isWeeklyDay = opts.isWeeklyDay;
 
   let entries = (template?.entries || []).filter((e) => {
     const cp = byId.get(e.checkpointId);
-    return cp && cp.active && includes(e.frequency, isWeeklyDay);
+    return cp && cp.active && includes(getBranchSetting(e, branch).frequency, isWeeklyDay);
   });
   if (!isWeeklyDay && template) {
     const order = new Map(template.normalDayOrder.map((id, i) => [id, i]));
@@ -223,8 +259,9 @@ export function resolveChecklist(
 
   const items: ResolvedChecklistItem[] = entries.map((entry, idx) => {
     const cp = byId.get(entry.checkpointId)!;
+    const setting = getBranchSetting(entry, branch);
     const slots: CheckpointSlot[] = cp.slots
-      .filter((s) => includes(entry.slotFrequency?.[String(s.index)], isWeeklyDay))
+      .filter((s) => includes(setting.slotFrequency?.[String(s.index)], isWeeklyDay))
       .map((s) => ({ index: s.index, name: s.name, shortLabel: s.shortLabel, description: s.description }));
     return {
       id: cp.id,
@@ -282,7 +319,8 @@ export function getAuditCheckpointDefs(config: ChecklistConfig): { key: string; 
 // Cleaning and validating a config that came from outside (API body, file on disk)
 // ----------------------------------------------------------------------------------------
 
-const LIMITS = { checkpoints: 60, slots: 12, subChecks: 30, defectTags: 40, instructions: 12, rules: 20, steps: 6 };
+const LIMITS = { checkpoints: 60, slots: 12, subChecks: 30, defectTags: 40, instructions: 12, rules: 20, steps: 6, branches: 100 };
+const BRANCH_RE = /^[A-Z0-9_-]{1,20}$/;
 const str = (v: unknown, max = 300): string => (typeof v === 'string' ? v : v == null ? '' : String(v)).trim().slice(0, max);
 const optStr = (v: unknown, max = 300): string | undefined => {
   const s = str(v, max);
@@ -352,15 +390,27 @@ export function normalizeChecklistConfig(input: any): ChecklistConfig {
       if (!ids.has(id) || seen.has(id)) continue;
       seen.add(id);
       const cp = checkpoints.find((c) => c.id === id)!;
-      const slotFrequency: Record<string, ChecklistFrequency> = {};
-      for (const s of cp.slots) {
-        const f = e?.slotFrequency?.[String(s.index)];
-        if (f === 'weekly' || f === 'off') slotFrequency[String(s.index)] = f;
+      const slotFreq = (raw: any): Record<string, ChecklistFrequency> => {
+        const out: Record<string, ChecklistFrequency> = {};
+        for (const s of cp.slots) {
+          const f = raw?.[String(s.index)];
+          if (f === 'weekly' || f === 'off') out[String(s.index)] = f;
+        }
+        return out;
+      };
+      const branchOverrides: Record<string, ChecklistBranchSetting> = {};
+      if (e?.branchOverrides && typeof e.branchOverrides === 'object') {
+        for (const [rawCode, setting] of Object.entries(e.branchOverrides).slice(0, LIMITS.branches)) {
+          const code = normalizeBranchCode(rawCode);
+          if (!BRANCH_RE.test(code)) continue;
+          branchOverrides[code] = { frequency: freq((setting as any)?.frequency), slotFrequency: slotFreq((setting as any)?.slotFrequency) };
+        }
       }
       entries.push({
         checkpointId: id,
         frequency: freq(e?.frequency),
-        slotFrequency,
+        slotFrequency: slotFreq(e?.slotFrequency),
+        ...(Object.keys(branchOverrides).length > 0 ? { branchOverrides } : {}),
         ...(Array.isArray(e?.subChecks) ? { subChecks: arr(e.subChecks, LIMITS.subChecks, subCheck) } : {}),
         ...(optStr(e?.normalDayTitle, 200) ? { normalDayTitle: optStr(e.normalDayTitle, 200) } : {}),
         ...(optStr(e?.normalDaySubtext, 1000) ? { normalDaySubtext: optStr(e.normalDaySubtext, 1000) } : {}),
@@ -479,10 +529,14 @@ export function validateChecklistConfig(config: ChecklistConfig, lockedIds: Iter
   }
 
   for (const t of config.templates) {
-    for (const weekly of [false, true]) {
-      const r = resolveChecklist(config, { templateId: t.id, isWeeklyDay: weekly });
-      if (r.items.length === 0) {
-        errors.push(`${t.id}: no checkpoint is active on ${weekly ? 'the weekly day' : 'normal days'}.`);
+    const branches = new Set<string>();
+    t.entries.forEach((e) => Object.keys(e.branchOverrides || {}).forEach((b) => branches.add(b)));
+    for (const branch of ['', ...branches]) {
+      for (const weekly of [false, true]) {
+        const r = resolveChecklist(config, { templateId: t.id, branch, isWeeklyDay: weekly });
+        if (r.items.length === 0) {
+          errors.push(`${t.id}${branch ? ` (branch ${branch})` : ''}: no checkpoint is active on ${weekly ? 'the weekly day' : 'normal days'}.`);
+        }
       }
     }
   }

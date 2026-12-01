@@ -20,6 +20,7 @@ import {
   RefreshCw,
   FileText,
   Eye,
+  MapPin,
 } from 'lucide-react';
 import type { AdminUser, InspectionCheckItem, InspectionPhoto, Vehicle, Driver } from '../../types';
 import {
@@ -29,6 +30,7 @@ import {
   restoreChecklistVersionApi,
   publishChecklistApi,
   uploadChecklistSamplePhotoApi,
+  fetchDepots,
   type ChecklistAdminState,
   type ChecklistApiError,
 } from '../../lib/api';
@@ -39,9 +41,12 @@ import {
   builtInSampleSvg,
   cloneChecklistConfig,
   createInspectionItems,
+  getBranchSetting,
+  getCustomisedBranches,
   normalizeChecklistConfig,
   resolveChecklist,
   validateChecklistConfig,
+  type ChecklistBranchSetting,
   type ChecklistCheckpoint,
   type ChecklistConfig,
   type ChecklistFrequency,
@@ -114,13 +119,23 @@ function summarizeChanges(published: ChecklistConfig, draft: ChecklistConfig): s
     for (const e of t.entries) {
       const oe = old.entries.find((x) => x.checkpointId === e.checkpointId);
       const title = draft.checkpoints.find((c) => c.id === e.checkpointId)?.title || e.checkpointId;
+      const { branchOverrides: newRules, ...newRest } = e;
+      const { branchOverrides: oldRules, ...oldRest } = oe || ({} as typeof e);
       if (oe && oe.frequency !== e.frequency) out.push(`${t.id}: ${title} ${FREQ_LABEL[oe.frequency]} → ${FREQ_LABEL[e.frequency]}`);
-      else if (oe && JSON.stringify(oe) !== JSON.stringify(e)) out.push(`${t.id}: ${title} photo slots / sub-checks / wording`);
+      else if (oe && JSON.stringify(oldRest) !== JSON.stringify(newRest)) out.push(`${t.id}: ${title} photo slots / sub-checks / wording`);
+      const branches = new Set([...Object.keys(newRules || {}), ...Object.keys(oldRules || {})]);
+      const changedBranches = [...branches].filter((b) => JSON.stringify(newRules?.[b]) !== JSON.stringify(oldRules?.[b]));
+      if (changedBranches.length > 0) out.push(`${t.id}: ${title} — branch rules for ${changedBranches.join(', ')}`);
     }
-    if (JSON.stringify(old.entries.map((e) => e.checkpointId)) !== JSON.stringify(t.entries.map((e) => e.checkpointId))) {
+    // Only a real reorder of existing cards counts (a new checkpoint is simply added at the end)
+    const sameOrder = (a: string[], b: string[]) => {
+      const common = a.filter((id) => b.includes(id));
+      return JSON.stringify(common) === JSON.stringify(b.filter((id) => a.includes(id)));
+    };
+    if (!sameOrder(old.entries.map((e) => e.checkpointId), t.entries.map((e) => e.checkpointId))) {
       out.push(`${t.id}: card order on the weekly day`);
     }
-    if (JSON.stringify(old.normalDayOrder) !== JSON.stringify(t.normalDayOrder)) out.push(`${t.id}: card order on normal days`);
+    if (!sameOrder(old.normalDayOrder, t.normalDayOrder)) out.push(`${t.id}: card order on normal days`);
     if (old.normalDayLabel !== t.normalDayLabel || old.weeklyDayLabel !== t.weeklyDayLabel) out.push(`${t.id}: banner label`);
   }
   if (JSON.stringify(published.texts) !== JSON.stringify(draft.texts)) out.push('Declaration / banner wording');
@@ -323,11 +338,21 @@ const LinesEditor: React.FC<{ value: string[]; onChange: (v: string[]) => void; 
 
 // ------------------------------------------------------------------ phone preview
 
-const PhonePreview: React.FC<{ config: ChecklistConfig; templateId: ChecklistTemplateId; onClose: () => void }> = ({ config, templateId, onClose }) => {
+const PhonePreview: React.FC<{
+  config: ChecklistConfig;
+  templateId: ChecklistTemplateId;
+  branches: string[];
+  initialBranch: string;
+  onClose: () => void;
+}> = ({ config, templateId, branches, initialBranch, onClose }) => {
   const [weekly, setWeekly] = useState(false);
   const [template, setTemplate] = useState<ChecklistTemplateId>(templateId);
+  const [branch, setBranch] = useState(initialBranch);
   const configKey = JSON.stringify(config);
-  const resolved = useMemo(() => resolveChecklist(config, { templateId: template, isWeeklyDay: weekly, version: -1 }), [configKey, template, weekly]);
+  const resolved = useMemo(
+    () => resolveChecklist(config, { templateId: template, branch, isWeeklyDay: weekly, version: -1 }),
+    [configKey, template, weekly, branch]
+  );
   const [items, setItems] = useState<InspectionCheckItem[]>(() => createInspectionItems(resolved));
   const [photos, setPhotos] = useState<InspectionPhoto[]>([]);
   const [done, setDone] = useState(false);
@@ -336,7 +361,7 @@ const PhonePreview: React.FC<{ config: ChecklistConfig; templateId: ChecklistTem
     setPhotos([]);
     setDone(false);
   }, [resolved]);
-  const vehicle = { vehicleNo: 'PREVIEW', truckCategory: template, brand: 'PREVIEW', model: template, branch: 'BL' } as unknown as Vehicle;
+  const vehicle = { vehicleNo: 'PREVIEW', truckCategory: template, brand: 'PREVIEW', model: template, branch: branch || 'BL' } as unknown as Vehicle;
   const driver = { name: 'PREVIEW DRIVER', loginId: '0000', employeeId: 'PREVIEW', designation: 'DRIVER', depot: 'BL' } as unknown as Driver;
   const photoCount = resolved.items.reduce((n, i) => n + i.requiredPhotos, 0);
 
@@ -371,6 +396,17 @@ const PhonePreview: React.FC<{ config: ChecklistConfig; templateId: ChecklistTem
             <button type="button" onClick={() => setWeekly(true)} className={`px-2.5 py-1 rounded-lg font-bold cursor-pointer ${weekly ? 'bg-amber-500 text-white' : 'bg-slate-100 text-slate-600'}`}>
               {WEEKDAY_NAMES[config.weeklyDay]} (weekly)
             </button>
+            <select
+              value={branch}
+              onChange={(e) => setBranch(e.target.value)}
+              aria-label="Truck branch"
+              className="ml-auto bg-slate-100 border border-slate-200 rounded-lg px-2 py-1 font-bold text-slate-700 cursor-pointer"
+            >
+              <option value="">Truck of any other branch</option>
+              {branches.map((b) => (
+                <option key={b} value={b}>Truck of branch {b}</option>
+              ))}
+            </select>
           </div>
           <p className="text-[10px] text-slate-500">
             {resolved.items.length} cards • {photoCount} photos. Nothing is saved from the preview.
@@ -422,6 +458,16 @@ export const ChecklistManager: React.FC<{ activeAdmin: AdminUser | null }> = ({ 
   const [showPreview, setShowPreview] = useState(false);
   const [publishOpen, setPublishOpen] = useState(false);
   const [publishNote, setPublishNote] = useState('');
+  // '' = the default for every branch; otherwise the branch (depot code) being edited
+  const [scope, setScope] = useState('');
+  const [depots, setDepots] = useState<{ code: string; name?: string }[]>([]);
+  const [branchPick, setBranchPick] = useState<string[]>([]);
+  useEffect(() => {
+    fetchDepots()
+      .then((list) => setDepots(list.map((d) => ({ code: String(d.code || d.id || '').trim().toUpperCase(), name: d.name })).filter((d) => d.code)))
+      .catch(() => setDepots([]));
+  }, []);
+  useEffect(() => setBranchPick([]), [editingId]);
 
   const load = async () => {
     setLoadError('');
@@ -493,6 +539,42 @@ export const ChecklistManager: React.FC<{ activeAdmin: AdminUser | null }> = ({ 
     }
     return e;
   };
+
+  // Branches: every depot, plus any branch that already has its own rule
+  const branchCodes = [...new Set([...depots.map((d) => d.code), ...getCustomisedBranches(draft)])].sort();
+  const depotName = (code: string) => depots.find((d) => d.code === code)?.name;
+  const settingOf = (e: ReturnType<typeof entryOf>) => getBranchSetting(e, scope);
+  /** Edits the default (branch '') or one branch's own setting (created from the default first) */
+  const editSetting = (d: ChecklistConfig, cpId: string, fn: (s: ChecklistBranchSetting) => void, branch: string = scope) => {
+    const e = entryOf(d, templateId, cpId);
+    if (!branch) return fn(e);
+    e.branchOverrides = e.branchOverrides || {};
+    if (!e.branchOverrides[branch]) e.branchOverrides[branch] = { frequency: e.frequency, slotFrequency: { ...e.slotFrequency } };
+    fn(e.branchOverrides[branch]);
+  };
+  const resetBranch = (d: ChecklistConfig, cpId: string, branch: string) => {
+    const e = entryOf(d, templateId, cpId);
+    if (!e.branchOverrides) return;
+    delete e.branchOverrides[branch];
+    if (Object.keys(e.branchOverrides).length === 0) delete e.branchOverrides;
+  };
+  const scopeSelect = (testId: string) => (
+    <select
+      value={scope}
+      data-testid={testId}
+      onChange={(e) => setScope(e.target.value)}
+      className={`${inputCls} ${scope ? '!bg-amber-50 !border-amber-400 font-bold' : ''}`}
+    >
+      <option value="">All branches (default)</option>
+      {branchCodes.map((b) => (
+        <option key={b} value={b}>
+          Branch {b}
+          {depotName(b) && depotName(b) !== b ? ` — ${depotName(b)}` : ''}
+          {getCustomisedBranches(draft).includes(b) ? '  • has own rules' : ''}
+        </option>
+      ))}
+    </select>
+  );
 
   const run = async (fn: () => Promise<ChecklistAdminState>, success: string) => {
     setBusy(true);
@@ -686,10 +768,10 @@ export const ChecklistManager: React.FC<{ activeAdmin: AdminUser | null }> = ({ 
   const weeklyRows = template.entries.filter((e) => cpById.has(e.checkpointId));
   const normalRows = template.normalDayOrder.filter((id) => {
     const e = template.entries.find((x) => x.checkpointId === id);
-    return e && e.frequency === 'daily' && cpById.get(id)?.active;
+    return e && settingOf(e).frequency === 'daily' && cpById.get(id)?.active;
   });
   const countFor = (weekly: boolean) => {
-    const r = resolveChecklist(draft, { templateId, isWeeklyDay: weekly });
+    const r = resolveChecklist(draft, { templateId, branch: scope, isWeeklyDay: weekly });
     return `${r.items.length} cards • ${r.items.reduce((n, i) => n + i.requiredPhotos, 0)} photos`;
   };
 
@@ -725,6 +807,20 @@ export const ChecklistManager: React.FC<{ activeAdmin: AdminUser | null }> = ({ 
               </button>
             ))}
           </div>
+        </div>
+        <div className="md:col-span-3 grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
+          <Field label="Settings for branch" hint="By the truck's branch. A branch with its own rule ignores the default for that checkpoint.">
+            {scopeSelect('branch-scope')}
+          </Field>
+          {scope && (
+            <div className="md:col-span-2 p-2.5 rounded-xl bg-amber-50 border border-amber-300 text-[11px] text-amber-900 font-semibold flex items-start gap-2">
+              <MapPin className="w-4 h-4 flex-shrink-0" />
+              <span>
+                You are editing trucks of branch <strong>{scope}</strong> only. Every other branch keeps the default. Rows marked
+                &quot;{scope} rule&quot; differ from the default.
+              </span>
+            </div>
+          )}
         </div>
         <Field label="Banner on normal days" hint={`${countFor(false)}. {points} and {photos} show the real counts.`}>
           <input className={inputCls} disabled={ro} value={template.normalDayLabel} onChange={(e) => update((d) => (templateOf(d).normalDayLabel = e.target.value))} />
@@ -766,10 +862,12 @@ export const ChecklistManager: React.FC<{ activeAdmin: AdminUser | null }> = ({ 
               <tbody className="divide-y divide-slate-100">
                 {weeklyRows.map((entry, i) => {
                   const cp = cpById.get(entry.checkpointId)!;
-                  const daily = cp.slots.filter((s) => (entry.slotFrequency[String(s.index)] || 'daily') === 'daily').length;
-                  const weekly = cp.slots.filter((s) => (entry.slotFrequency[String(s.index)] || 'daily') !== 'off').length;
+                  const st = settingOf(entry);
+                  const rules = Object.keys(entry.branchOverrides || {});
+                  const daily = cp.slots.filter((s) => (st.slotFrequency[String(s.index)] || 'daily') === 'daily').length;
+                  const weekly = cp.slots.filter((s) => (st.slotFrequency[String(s.index)] || 'daily') !== 'off').length;
                   return (
-                    <tr key={cp.id} className={!cp.active ? 'opacity-50' : ''} data-testid={`row-${cp.id}`}>
+                    <tr key={cp.id} className={`${!cp.active ? 'opacity-50' : ''} ${scope && st.custom ? 'bg-amber-50/60' : ''}`} data-testid={`row-${cp.id}`}>
                       <td className="px-2 py-2 whitespace-nowrap">
                         <button type="button" disabled={ro} className="p-1 rounded bg-slate-100 mr-1 cursor-pointer disabled:opacity-40" title="Move up" onClick={() => update((d) => (templateOf(d).entries = move(templateOf(d).entries, i, i - 1)))}>
                           <ArrowUp className="w-3 h-3" />
@@ -789,13 +887,28 @@ export const ChecklistManager: React.FC<{ activeAdmin: AdminUser | null }> = ({ 
                           {!cp.active && <span className="text-rose-600 font-bold">• switched off</span>}
                           {cp.sample.enabled && <span className="text-emerald-600">• sample photo</span>}
                         </div>
+                        {!scope && rules.length > 0 && (
+                          <div className="text-[10px] font-bold text-amber-700" data-testid={`rules-${cp.id}`}>
+                            Own rule for branch {rules.join(', ')}
+                          </div>
+                        )}
+                        {scope && st.custom && (
+                          <div className="text-[10px] font-bold text-amber-700 flex items-center gap-1.5">
+                            {scope} rule
+                            {!ro && (
+                              <button type="button" className="underline cursor-pointer" onClick={() => update((d) => resetBranch(d, cp.id, scope))}>
+                                back to default
+                              </button>
+                            )}
+                          </div>
+                        )}
                       </td>
                       <td className="px-2 py-2">
                         <FreqSelect
                           testId={`freq-${cp.id}`}
                           disabled={ro}
-                          value={entry.frequency}
-                          onChange={(f) => update((d) => (entryOf(d, templateId, cp.id).frequency = f))}
+                          value={st.frequency}
+                          onChange={(f) => update((d) => editSetting(d, cp.id, (x) => (x.frequency = f)))}
                         />
                       </td>
                       <td className="px-2 py-2 text-[11px] text-slate-600 whitespace-nowrap">
@@ -993,6 +1106,9 @@ export const ChecklistManager: React.FC<{ activeAdmin: AdminUser | null }> = ({ 
     const entry = template.entries.find((e) => e.checkpointId === cp.id) || { checkpointId: cp.id, frequency: 'off' as const, slotFrequency: {} };
     const setCp = (fn: (c: ChecklistCheckpoint) => void) => update((d) => fn(d.checkpoints.find((c) => c.id === cp.id)!));
     const setEntry = (fn: (e: ReturnType<typeof entryOf>) => void) => update((d) => fn(entryOf(d, templateId, cp.id)));
+    const st = getBranchSetting(entry, scope);
+    const setSetting = (fn: (s: ChecklistBranchSetting) => void, branch: string = scope) => update((d) => editSetting(d, cp.id, fn, branch));
+    const rules = entry.branchOverrides || {};
     const isLocked = locked.has(cp.id);
     const svg = builtInSampleSvg(cp.sample.fallbackSvg) || undefined;
 
@@ -1020,6 +1136,10 @@ export const ChecklistManager: React.FC<{ activeAdmin: AdminUser | null }> = ({ 
                 Shared by both truck types. Rows marked <strong>{templateId}</strong> apply only to {templateId}.
               </p>
             </div>
+            <div className="ml-auto w-56">
+              <span className="block text-[10px] font-bold text-slate-500 mb-0.5">How often / photos for</span>
+              {scopeSelect('editor-branch-scope')}
+            </div>
             <button type="button" onClick={() => setEditingId(null)} className="px-3 py-1.5 rounded-xl bg-blue-600 text-white text-xs font-bold cursor-pointer">
               Done
             </button>
@@ -1039,8 +1159,8 @@ export const ChecklistManager: React.FC<{ activeAdmin: AdminUser | null }> = ({ 
                 <Field label="Category" className="md:col-span-2">
                   <input className={inputCls} value={cp.category} onChange={(e) => setCp((c) => (c.category = e.target.value))} />
                 </Field>
-                <Field label={`${templateId}: how often`}>
-                  <FreqSelect value={entry.frequency} onChange={(f) => setEntry((e) => (e.frequency = f))} />
+                <Field label={`${templateId}${scope ? ` • branch ${scope}` : ''}: how often`} hint={scope && st.custom ? `${scope} has its own rule` : undefined}>
+                  <FreqSelect value={st.frequency} onChange={(f) => setSetting((x) => (x.frequency = f))} />
                 </Field>
                 <Field label="Switched on" hint="Off = hidden for every truck type">
                   <input type="checkbox" className="w-4 h-4 accent-blue-600" checked={cp.active} onChange={(e) => setCp((c) => (c.active = e.target.checked))} />
@@ -1061,15 +1181,95 @@ export const ChecklistManager: React.FC<{ activeAdmin: AdminUser | null }> = ({ 
             </Section>
 
             <Section
+              title={`Branches (${templateId})`}
+              subtitle="Decided by the truck's branch. Tick the branches, then choose what they do. Branches you do not tick follow the default."
+            >
+              <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                <span className="font-bold text-slate-700">Default for every other branch:</span>
+                <span className={`px-2 py-0.5 rounded-lg border font-bold ${FREQ_STYLE[entry.frequency]}`}>{FREQ_LABEL[entry.frequency]}</span>
+                <span className="w-px h-4 bg-slate-200" />
+                <button type="button" className="font-bold text-blue-600 cursor-pointer" onClick={() => setBranchPick(branchCodes)}>Tick all</button>
+                <button type="button" className="font-bold text-blue-600 cursor-pointer" onClick={() => setBranchPick([])}>Untick all</button>
+                <button type="button" className="font-bold text-blue-600 cursor-pointer" onClick={() => setBranchPick(Object.keys(rules))}>Tick branches with own rules</button>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-1.5 max-h-56 overflow-y-auto rounded-xl border border-slate-200 p-2 bg-white" data-testid="branch-grid">
+                {branchCodes.length === 0 && <p className="text-[11px] text-slate-400 col-span-full">No depots found in Manage Route, Depo, Region.</p>}
+                {branchCodes.map((b) => {
+                  const own = rules[b];
+                  const shown = own || entry;
+                  const photos = cp.slots.filter((s) => (shown.slotFrequency[String(s.index)] || 'daily') !== 'off').length;
+                  return (
+                    <label
+                      key={b}
+                      className={`flex items-center gap-2 rounded-lg px-2 py-1.5 text-xs cursor-pointer select-none border ${
+                        own ? 'bg-amber-50 border-amber-300' : 'border-transparent hover:bg-slate-50'
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        value={b}
+                        className="w-4 h-4 accent-blue-600"
+                        checked={branchPick.includes(b)}
+                        onChange={(e) => setBranchPick((prev) => (e.target.checked ? [...prev, b] : prev.filter((x) => x !== b)))}
+                      />
+                      <span className="font-mono font-bold text-slate-800">{b}</span>
+                      <span className={`ml-auto text-[10px] font-bold ${own ? 'text-amber-800' : 'text-slate-400'}`}>
+                        {own ? `${FREQ_LABEL[own.frequency]}${own.frequency !== 'off' && cp.slots.length > 0 ? ` • ${photos} photo${photos === 1 ? '' : 's'}` : ''}` : 'default'}
+                      </span>
+                    </label>
+                  );
+                })}
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                <span className="font-bold text-slate-700">{branchPick.length} ticked:</span>
+                {(['daily', 'weekly', 'off'] as ChecklistFrequency[]).map((f) => (
+                  <button
+                    key={f}
+                    type="button"
+                    disabled={branchPick.length === 0}
+                    data-testid={`apply-${f}`}
+                    onClick={() => update((d) => branchPick.forEach((b) => editSetting(d, cp.id, (x) => (x.frequency = f), b)))}
+                    className={`px-2.5 py-1 rounded-lg border font-bold cursor-pointer disabled:opacity-40 ${FREQ_STYLE[f]}`}
+                  >
+                    Set {FREQ_LABEL[f]}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  disabled={branchPick.length === 0}
+                  onClick={() => update((d) => branchPick.forEach((b) => resetBranch(d, cp.id, b)))}
+                  className="px-2.5 py-1 rounded-lg border border-slate-300 bg-white font-bold text-slate-700 cursor-pointer disabled:opacity-40"
+                >
+                  Back to default
+                </button>
+              </div>
+              <p className="text-[10px] text-slate-500">
+                To choose which photos a branch takes, pick that branch in &quot;How often / photos for&quot; at the top of this window,
+                then set each photo slot below.
+              </p>
+            </Section>
+
+            <Section
               title="Photo slots"
-              subtitle={`Each slot is one required photo. No slots = no photo for this card. "${templateId}" decides on which days each slot is asked.`}
+              subtitle={`Each slot is one required photo. No slots = no photo for this card. "${templateId}${scope ? ` • ${scope}` : ''}" decides on which days each slot is asked${scope ? ` for trucks of branch ${scope}` : ''}.`}
               right={
                 <button
                   type="button"
                   onClick={() =>
-                    setCp((c) => {
+                    update((d) => {
+                      const c = d.checkpoints.find((x) => x.id === cp.id)!;
                       const index = Math.max(-1, ...c.slots.map((s) => s.index)) + 1;
                       c.slots.push({ index, name: `Photo ${c.slots.length + 1}`, shortLabel: `Photo ${c.slots.length + 1}`, description: '' });
+                      // On a checkpoint drivers already use, a new slot starts Off everywhere, so no truck
+                      // type or branch suddenly needs an extra photo. Switch it on where it is wanted.
+                      if (isLocked) {
+                        for (const t of d.templates) {
+                          for (const e of t.entries.filter((x) => x.checkpointId === cp.id)) {
+                            e.slotFrequency[String(index)] = 'off';
+                            Object.values(e.branchOverrides || {}).forEach((o) => (o.slotFrequency[String(index)] = 'off'));
+                          }
+                        }
+                      }
                     })
                   }
                   className="inline-flex items-center gap-1 text-[11px] font-bold text-blue-600 cursor-pointer"
@@ -1091,11 +1291,12 @@ export const ChecklistManager: React.FC<{ activeAdmin: AdminUser | null }> = ({ 
                     <Field label="Description" className="md:col-span-4">
                       <input className={inputCls} value={slot.description} onChange={(e) => setCp((c) => (c.slots[i].description = e.target.value))} />
                     </Field>
-                    <Field label={`${templateId}`} className="md:col-span-2">
+                    <Field label={`${templateId}${scope ? ` • ${scope}` : ''}`} className="md:col-span-2">
                       <FreqSelect
-                        value={entry.slotFrequency[String(slot.index)] || 'daily'}
+                        testId={`slot-freq-${slot.index}`}
+                        value={st.slotFrequency[String(slot.index)] || 'daily'}
                         onChange={(f) =>
-                          setEntry((x) => {
+                          setSetting((x) => {
                             if (f === 'daily') delete x.slotFrequency[String(slot.index)];
                             else x.slotFrequency[String(slot.index)] = f;
                           })
@@ -1115,7 +1316,13 @@ export const ChecklistManager: React.FC<{ activeAdmin: AdminUser | null }> = ({ 
                             update((d) => {
                               const c = d.checkpoints.find((x) => x.id === cp.id)!;
                               c.slots = c.slots.filter((s) => s.index !== slot.index);
-                              d.templates.forEach((t) => t.entries.forEach((e) => e.checkpointId === cp.id && delete e.slotFrequency[String(slot.index)]));
+                              d.templates.forEach((t) =>
+                                t.entries.forEach((e) => {
+                                  if (e.checkpointId !== cp.id) return;
+                                  delete e.slotFrequency[String(slot.index)];
+                                  Object.values(e.branchOverrides || {}).forEach((o) => delete o.slotFrequency[String(slot.index)]);
+                                })
+                              );
                             });
                           }
                         }}
@@ -1347,7 +1554,15 @@ export const ChecklistManager: React.FC<{ activeAdmin: AdminUser | null }> = ({ 
       {view === 'history' && historyView}
       {editor}
       {publishModal}
-      {showPreview && <PhonePreview config={normalizeChecklistConfig(draft)} templateId={templateId} onClose={() => setShowPreview(false)} />}
+      {showPreview && (
+        <PhonePreview
+          config={normalizeChecklistConfig(draft)}
+          templateId={templateId}
+          branches={branchCodes}
+          initialBranch={scope}
+          onClose={() => setShowPreview(false)}
+        />
+      )}
     </div>
   );
 };
