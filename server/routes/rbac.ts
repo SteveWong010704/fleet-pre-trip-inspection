@@ -4,7 +4,16 @@ import {
   getRbacUsers, createRbacUser, updateRbacUser, deleteRbacUser,
 } from '../storage';
 import { ADMIN_FEATURES } from '../../src/types';
-import { requireAdmin } from '../http/security';
+import { requireAdmin, requirePermission } from '../http/security';
+import { RbacForbiddenError, type RbacActor } from '../rbacService';
+
+// The session's own identity: never taken from the request body
+const actorOf = (req: express.Request): RbacActor => {
+  const staff = (req as any).staff;
+  return { username: staff.username, isGlobalAdmin: Boolean(staff.isGlobalAdmin) };
+};
+const errorStatus = (err: any) => (err instanceof RbacForbiddenError ? 403 : 400);
+const requireUsers = requirePermission('users');
 
 export function registerRbacRoutes(app: express.Express) {
   // ================= RBAC & USER MANAGEMENT ENDPOINTS =================
@@ -12,7 +21,7 @@ export function registerRbacRoutes(app: express.Express) {
     res.json({ success: true, features: ADMIN_FEATURES });
   });
 
-  app.get('/api/rbac/roles', requireAdmin, (req, res) => {
+  app.get('/api/rbac/roles', requireUsers, (req, res) => {
     try {
       const roles = getRbacRoles();
       res.json({ success: true, roles });
@@ -21,7 +30,7 @@ export function registerRbacRoutes(app: express.Express) {
     }
   });
 
-  app.post('/api/rbac/roles', requireAdmin, (req, res) => {
+  app.post('/api/rbac/roles', requireUsers, (req, res) => {
     try {
       const { name, description, permissions } = req.body;
       const role = createRbacRole({ name, description, permissions });
@@ -31,7 +40,7 @@ export function registerRbacRoutes(app: express.Express) {
     }
   });
 
-  app.put('/api/rbac/roles/:id', requireAdmin, (req, res) => {
+  app.put('/api/rbac/roles/:id', requireUsers, (req, res) => {
     try {
       const { name, description, permissions } = req.body;
       const role = updateRbacRole(req.params.id, { name, description, permissions });
@@ -41,7 +50,7 @@ export function registerRbacRoutes(app: express.Express) {
     }
   });
 
-  app.delete('/api/rbac/roles/:id', requireAdmin, (req, res) => {
+  app.delete('/api/rbac/roles/:id', requireUsers, (req, res) => {
     try {
       const success = deleteRbacRole(req.params.id);
       res.json({ success });
@@ -50,7 +59,7 @@ export function registerRbacRoutes(app: express.Express) {
     }
   });
 
-  app.get('/api/rbac/users', requireAdmin, (req, res) => {
+  app.get('/api/rbac/users', requireUsers, (req, res) => {
     try {
       const users = getRbacUsers();
       res.json({ success: true, users });
@@ -59,32 +68,32 @@ export function registerRbacRoutes(app: express.Express) {
     }
   });
 
-  app.post('/api/rbac/users', requireAdmin, async (req, res) => {
+  app.post('/api/rbac/users', requireUsers, async (req, res) => {
     try {
       const { username, name, password, role, assignedDepot } = req.body;
-      const user = await createRbacUser({ username, name, password, role, assignedDepot });
+      const user = await createRbacUser({ username, name, password, role, assignedDepot }, actorOf(req));
       res.status(201).json({ success: true, user });
     } catch (err: any) {
-      res.status(400).json({ success: false, error: err.message });
+      res.status(errorStatus(err)).json({ success: false, error: err.message });
     }
   });
 
-  app.put('/api/rbac/users/:username', requireAdmin, async (req, res) => {
+  app.put('/api/rbac/users/:username', requireUsers, async (req, res) => {
     try {
       const { name, password, role, assignedDepot, active } = req.body;
-      const user = await updateRbacUser(req.params.username, { name, password, role, assignedDepot, active });
+      const user = await updateRbacUser(req.params.username, { name, password, role, assignedDepot, active }, actorOf(req));
       res.json({ success: true, user });
     } catch (err: any) {
-      res.status(400).json({ success: false, error: err.message });
+      res.status(errorStatus(err)).json({ success: false, error: err.message });
     }
   });
 
-  app.delete('/api/rbac/users/:username', requireAdmin, (req, res) => {
+  app.delete('/api/rbac/users/:username', requireUsers, (req, res) => {
     try {
-      const success = deleteRbacUser(req.params.username);
+      const success = deleteRbacUser(req.params.username, actorOf(req));
       res.json({ success });
     } catch (err: any) {
-      res.status(400).json({ success: false, error: err.message });
+      res.status(errorStatus(err)).json({ success: false, error: err.message });
     }
   });
 }

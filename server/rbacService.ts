@@ -15,6 +15,54 @@ export interface RbacStoreState {
 
 const ALL_FEATURE_IDS = ADMIN_FEATURES.map(f => f.id);
 
+export const GLOBAL_ADMIN_ROLE = 'Global Admin';
+
+export function isGlobalAdminRoleName(roleName?: string | null): boolean {
+  return String(roleName || '').trim().toLowerCase() === GLOBAL_ADMIN_ROLE.toLowerCase();
+}
+
+function isGlobalAdminUser(user: Pick<RbacUser, 'username' | 'role'>): boolean {
+  return user.username.toLowerCase() === 'steve' || isGlobalAdminRoleName(user.role);
+}
+
+/** Who is making a change in User Management (taken from the verified session, never the request body). */
+export interface RbacActor {
+  username: string;
+  isGlobalAdmin: boolean;
+}
+
+/** An error the API answers with 403 instead of 400. */
+export class RbacForbiddenError extends Error {
+  status = 403;
+}
+
+/**
+ * Current access of a staff account, read from the store on every request, so a deactivated
+ * account or a removed permission stops working immediately instead of at the next login.
+ */
+export function getStaffAccess(username: string): {
+  username: string;
+  name: string;
+  role: string;
+  isGlobalAdmin: boolean;
+  permissions: string[];
+} | null {
+  const clean = String(username || '').trim().toLowerCase();
+  const user = rbacStore.users.find(u => u.username.toLowerCase() === clean);
+  if (!user || !user.active) return null;
+  if (isGlobalAdminUser(user)) {
+    return { username: user.username, name: user.name, role: user.role, isGlobalAdmin: true, permissions: [...ALL_FEATURE_IDS] };
+  }
+  const roleObj = rbacStore.roles.find(r => r.name.toLowerCase() === user.role.toLowerCase());
+  return {
+    username: user.username,
+    name: user.name,
+    role: user.role,
+    isGlobalAdmin: false,
+    permissions: roleObj ? [...roleObj.permissions] : [],
+  };
+}
+
 export const DEFAULT_ROLES: RbacRole[] = [
   {
     id: 'global_admin',
@@ -318,7 +366,7 @@ export async function createRbacUser(data: {
   password?: string;
   role: string;
   assignedDepot: string | string[];
-}): Promise<RbacUser> {
+}, actor?: RbacActor): Promise<RbacUser> {
   const cleanUsername = data.username.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
   if (!cleanUsername || cleanUsername.length < 2) {
     throw new Error('Username must be at least 2 alphanumeric characters');
@@ -342,6 +390,9 @@ export async function createRbacUser(data: {
   // Verify role exists
   const roleMatch = rbacStore.roles.find(r => r.name.toLowerCase() === data.role.trim().toLowerCase());
   const roleName = roleMatch ? roleMatch.name : data.role.trim();
+  if (actor && !actor.isGlobalAdmin && isGlobalAdminRoleName(roleName)) {
+    throw new RbacForbiddenError('Only a Global Admin can create another Global Admin');
+  }
 
   const newUser: RbacUser = {
     username: cleanUsername,
@@ -368,12 +419,21 @@ export async function updateRbacUser(
     role?: string;
     assignedDepot?: string | string[];
     active?: boolean;
-  }
+  },
+  actor?: RbacActor
 ): Promise<Omit<RbacUser, 'password'>> {
   const cleanUsername = username.trim().toLowerCase();
   const user = rbacStore.users.find(u => u.username.toLowerCase() === cleanUsername);
   if (!user) {
     throw new Error(`User "${username}" not found`);
+  }
+  if (actor && !actor.isGlobalAdmin) {
+    if (isGlobalAdminUser(user)) {
+      throw new RbacForbiddenError('Only a Global Admin can change a Global Admin account');
+    }
+    if (updates.role && isGlobalAdminRoleName(updates.role)) {
+      throw new RbacForbiddenError('Only a Global Admin can give the Global Admin role');
+    }
   }
 
   // Work out the resulting role and depots first, so an invalid combination changes nothing
@@ -413,10 +473,14 @@ export async function updateRbacUser(
   return safeUser;
 }
 
-export function deleteRbacUser(username: string): boolean {
+export function deleteRbacUser(username: string, actor?: RbacActor): boolean {
   const cleanUsername = username.trim().toLowerCase();
   if (cleanUsername === 'steve') {
     throw new Error('Primary Global Administrator "steve" cannot be deleted');
+  }
+  const target = rbacStore.users.find(u => u.username.toLowerCase() === cleanUsername);
+  if (actor && !actor.isGlobalAdmin && target && isGlobalAdminUser(target)) {
+    throw new RbacForbiddenError('Only a Global Admin can delete a Global Admin account');
   }
 
   const initialLen = rbacStore.users.length;

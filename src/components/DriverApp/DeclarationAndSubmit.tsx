@@ -1,9 +1,8 @@
   import React, { useState, useEffect } from 'react';
-  import { Vehicle, Driver, InspectionCheckItem, InspectionPhoto, InspectionRecord, isSaturdayInspection, requiresFull15PhotoInspection } from '../../types';
+  import { Vehicle, Driver, InspectionCheckItem, InspectionPhoto, InspectionRecord } from '../../types';
   import { submitInspection } from '../../lib/api';
   import { getCurrentGps } from '../../lib/cameraWatermark';
-  import { getCheckpointRequiredPhotoCount } from '../../lib/checkpointConfig';
-  import { getDefaultSystemChecks } from '../../lib/quickChecklistConfig';
+  import type { ResolvedChecklist } from '../../lib/checklistModel';
   import {
     Gauge,
     Fuel,
@@ -26,6 +25,8 @@
     vehicle: Vehicle;
     driver: Driver;
     items: InspectionCheckItem[];
+    /** Cards and wording from the Checklist Manager */
+    checklist: ResolvedChecklist;
     photos: InspectionPhoto[];
     onInspectionCompleted: (record: InspectionRecord) => void;
   }
@@ -34,9 +35,12 @@
     vehicle,
     driver,
     items,
+    checklist,
     photos,
     onInspectionCompleted,
   }) => {
+    const texts = checklist.texts;
+    const metaOf = (id: string) => checklist.items.find((i) => i.id === id);
     const [odometer, setOdometer] = useState<number>(vehicle.currentOdometer || 120000);
     const [fuelLevel, setFuelLevel] = useState<number>(75);
     const [healthDeclaration, setHealthDeclaration] = useState<boolean>(true);
@@ -69,16 +73,14 @@
       setSubmitError('');
 
       // ENFORCE: Mandatory Photos according to checkpoint requirements (Feeder: 15 photos on weekdays / 16 on Saturday, Sales truck: Mon-Fri 6 photos / Saturday 16 photos)
-      const isSat = isSaturdayInspection();
-      const isFullAudit = requiresFull15PhotoInspection(vehicle, isSat);
       for (const item of items) {
-        const required = getCheckpointRequiredPhotoCount(item.id, isFullAudit);
+        const meta = metaOf(item.id);
+        const required = meta?.requiredPhotos || 0;
         const count = photos.filter(p => p.itemId === item.id).length;
         if (count < required) {
-          if (item.id === 'tires_wheels') {
-            setSubmitError(`Tires inspection requires ${required} photos (${isFullAudit ? '4 tyres + 1 spare' : 'Front-Left & Front-Right'}). Missing ${required - count} photo(s).`);
-          } else if (item.id === 'body_passenger_doors') {
-            setSubmitError(`Cargo & Body inspection requires 4 photos from 4 sides (Front, Rear, Left, Right). Missing ${required - count} photo(s).`);
+          if (required > 1) {
+            const names = (meta?.slots || []).map((s) => s.shortLabel || s.name).join(', ');
+            setSubmitError(`Checkpoint #${item.code} (${item.title}) requires ${required} photos (${names}). Missing ${required - count} photo(s).`);
           } else {
             setSubmitError(`Missing photo for Checkpoint #${item.code} (${item.title})!`);
           }
@@ -126,10 +128,6 @@
           address: 'Balakong Logistics Depot, Selangor',
         };
 
-        const isFeederTruck =
-          vehicle.truckCategory === 'Feeder' ||
-          String(vehicle.model || '').toLowerCase().includes('feeder');
-
         const finalizedItems = items.map((it) => {
           let updated = { ...it };
           if (it.id === 'dashboard_warnings' && !it.dashboardChecks) {
@@ -141,7 +139,9 @@
             };
           }
           if (!it.systemChecks || Object.keys(it.systemChecks).length === 0) {
-            const defaults = getDefaultSystemChecks(it.id, isFeederTruck);
+            const defaults: Record<string, boolean> = Object.fromEntries(
+              (metaOf(it.id)?.subChecks || []).map((c) => [c.key, true])
+            );
             if (Object.keys(defaults).length > 0) {
               updated.systemChecks = defaults;
             }
@@ -165,6 +165,7 @@
           healthDeclaration,
           overallResult,
           items: finalizedItems,
+          checklistVersion: checklist.version,
           defectCount: failItems.length,
           defectSummary,
           photos,
@@ -334,8 +335,8 @@
                 <HeartPulse className="w-5 h-5" />
               </div>
               <div>
-                <h3 className="font-bold text-base text-slate-900">Driver Fitness & Safety Declaration</h3>
-                <p className="text-xs text-slate-500">Statutory fitness to drive and physical verification confirmation</p>
+                <h3 className="font-bold text-base text-slate-900">{texts.declarationTitle}</h3>
+                <p className="text-xs text-slate-500">{texts.declarationSubtitle}</p>
               </div>
             </div>
 
@@ -349,9 +350,9 @@
                 />
                 <div className="text-xs text-slate-600 leading-relaxed">
                   <strong className="text-slate-900 block font-bold mb-1">
-                    Official Road Safety Declaration:
+                    {texts.declarationHeading}
                   </strong>
-                  I hereby declare that I am physically and mentally fit to operate this commercial vehicle. I am free from fatigue, alcoholic influence, and medication side-effects, and have conducted a bona fide physical pre-trip inspection as recorded.
+                  {texts.declarationStatement}
                 </div>
               </label>
 
@@ -363,7 +364,7 @@
                   className="text-xs text-blue-600 hover:text-blue-800 font-semibold underline underline-offset-2 flex items-center gap-1.5 transition cursor-pointer"
                 >
                   <FileText className="w-3.5 h-3.5 text-blue-600" />
-                  <span>View Full Statutory Declaration Checklist & Safety Rules</span>
+                  <span>{texts.declarationLinkLabel}</span>
                   <ExternalLink className="w-3 h-3 text-blue-500" />
                 </button>
                 <span className="text-[11px] text-slate-400 font-mono">Mandatory Driver Standards</span>
@@ -387,9 +388,9 @@
               <ShieldCheck className="w-5 h-5 flex-shrink-0 text-emerald-600 mt-0.5" />
               <div className="text-xs leading-relaxed">
                 <strong className="font-bold text-emerald-900 block">
-                  ALL 10 POINTS VERIFIED PASSED
+                  {texts.passBannerTitle.replace(/\{points\}/g, String(items.length))}
                 </strong>
-                Vehicle will be issued a Digital Road Permit Certificate valid for today&apos;s scheduled routes.
+                {texts.passBannerText}
               </div>
             </div>
           )}
@@ -437,8 +438,8 @@
                     <Shield className="w-5 h-5" />
                   </div>
                   <div>
-                    <h3 className="text-base font-bold text-slate-900">Driver Statutory Declaration Checklist</h3>
-                    <p className="text-xs text-slate-500">APAD & Commercial Road Safety Standards</p>
+                    <h3 className="text-base font-bold text-slate-900">{texts.rulesTitle}</h3>
+                    <p className="text-xs text-slate-500">{texts.rulesSubtitle}</p>
                   </div>
                 </div>
                 <button
@@ -453,57 +454,19 @@
               {/* Checklist Items */}
               <div className="p-5 overflow-y-auto space-y-3 text-xs text-slate-700">
                 <div className="p-3 rounded-xl bg-blue-50 border border-blue-100 text-blue-900 leading-relaxed font-medium">
-                  Prior to trip dispatch, commercial drivers must acknowledge and adhere to each of the following statutory safety requirements:
+                  {texts.rulesIntro}
                 </div>
 
                 <div className="space-y-2.5">
-                  <div className="p-3 rounded-xl border border-slate-200 bg-white flex items-start gap-3">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-                    <div>
-                      <span className="font-bold text-slate-900 block">1. Physical & Mental Fitness</span>
-                      <p className="text-slate-600 mt-0.5">Driver has received adequate rest (minimum 8 hours undisturbed), is alert, and free from fatigue, dizziness, or medical impairment.</p>
+                  {texts.rules.map((rule, i) => (
+                    <div key={i} className="p-3 rounded-xl border border-slate-200 bg-white flex items-start gap-3">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                      <div>
+                        <span className="font-bold text-slate-900 block">{rule.title}</span>
+                        <p className="text-slate-600 mt-0.5">{rule.text}</p>
+                      </div>
                     </div>
-                  </div>
-
-                  <div className="p-3 rounded-xl border border-slate-200 bg-white flex items-start gap-3">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-                    <div>
-                      <span className="font-bold text-slate-900 block">2. Substance-Free Policy (Zero Tolerance)</span>
-                      <p className="text-slate-600 mt-0.5">0.00% Blood Alcohol Concentration (BAC). Zero consumption of alcohol, illegal narcotics, or drowsy pharmaceuticals within 12 hours.</p>
-                    </div>
-                  </div>
-
-                  <div className="p-3 rounded-xl border border-slate-200 bg-white flex items-start gap-3">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-                    <div>
-                      <span className="font-bold text-slate-900 block">3. Statutory Licences & PPE Uniform</span>
-                      <p className="text-slate-600 mt-0.5">Valid Goods Driving Licence (GDL / Class E / D) in possession, wearing high-visibility reflective vest and steel-toe safety footwear.</p>
-                    </div>
-                  </div>
-
-                  <div className="p-3 rounded-xl border border-slate-200 bg-white flex items-start gap-3">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-                    <div>
-                      <span className="font-bold text-slate-900 block">4. Honest Physical Walkaround Verification</span>
-                      <p className="text-slate-600 mt-0.5">Physical inspection executed on-site with live watermarked photo proof of tyres, brakes, fluids, lighting, and cargo body.</p>
-                    </div>
-                  </div>
-
-                  <div className="p-3 rounded-xl border border-slate-200 bg-white flex items-start gap-3">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-                    <div>
-                      <span className="font-bold text-slate-900 block">5. Cargo Security & BDM Weight Limits</span>
-                      <p className="text-slate-600 mt-0.5">Cargo is properly lashed, balanced, and secured. Total vehicle weight is strictly within registered Berat Dengan Muatan (BDM).</p>
-                    </div>
-                  </div>
-
-                  <div className="p-3 rounded-xl border border-slate-200 bg-white flex items-start gap-3">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-                    <div>
-                      <span className="font-bold text-slate-900 block">6. Regulated Driving Hours & Rest Breaks</span>
-                      <p className="text-slate-600 mt-0.5">Maximum continuous driving of 4 hours followed by mandatory 30-minute rest stop. Maximum 8 driving hours per duty shift.</p>
-                    </div>
-                  </div>
+                  ))}
                 </div>
               </div>
 

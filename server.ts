@@ -112,6 +112,7 @@ import {
 } from './server/http/security';
 import { registerOperationsRoutes } from './server/routes/operations';
 import { registerRbacRoutes } from './server/routes/rbac';
+import { registerChecklistRoutes } from './server/routes/checklist';
 import { registerBackupRoutes } from './server/routes/backup';
 import { getClientVersion } from './server/http/version';
 import { registerVehicleRoutes } from './server/routes/vehicles';
@@ -616,6 +617,7 @@ async function startServer() {
 
   registerOperationsRoutes(app);
   registerRbacRoutes(app);
+  registerChecklistRoutes(app);
 
   registerVehicleRoutes(app);
   registerDriverRoutes(app);

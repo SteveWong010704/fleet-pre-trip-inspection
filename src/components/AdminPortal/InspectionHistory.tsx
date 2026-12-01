@@ -36,7 +36,9 @@ import {
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import * as XLSX from 'xlsx';
-import { getCheckpointSystemChecks } from '../../lib/quickChecklistConfig';
+import { getAuditCheckpointDefs, resolveSubChecks, type ChecklistConfig } from '../../lib/checklistModel';
+import { BUILT_IN_CHECKLIST } from '../../lib/checklistDefaults';
+import { loadPublishedChecklistConfig } from '../../lib/checklistClient';
 import { SecurityPasswordModal } from '../SecurityPasswordModal';
 import { UninspectedDriversAudit } from './UninspectedDriversAudit';
 
@@ -130,6 +132,17 @@ export interface InspectionHistoryProps {
 
 export const InspectionHistory: React.FC<InspectionHistoryProps> = ({ onNavigateToQaReport, activeAdmin }) => {
   const [inspections, setInspections] = useState<InspectionRecord[]>([]);
+  // Checkpoint names and audit columns come from the published checklist (built-in until loaded)
+  const [checklistConfig, setChecklistConfig] = useState<ChecklistConfig>(BUILT_IN_CHECKLIST);
+  useEffect(() => {
+    let cancelled = false;
+    loadPublishedChecklistConfig().then((cfg) => {
+      if (!cancelled) setChecklistConfig(cfg);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
   const [masterDepots, setMasterDepots] = useState<DepotItem[]>([]);
   const [masterRoutes, setMasterRoutes] = useState<RouteItem[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
@@ -571,20 +584,8 @@ export const InspectionHistory: React.FC<InspectionHistoryProps> = ({ onNavigate
   };
 
   // Checkpoint definitions for itemized Defect Audit Matrix extraction
-  const AUDIT_CHECKPOINT_DEFS = [
-    { key: 'tires_wheels', code: 1, name: 'Tires & Wheels' },
-    { key: 'brake_system', code: 2, name: 'Brake System & Fluid' },
-    { key: 'lights_indicators', code: 3, name: 'Lights & Indicators' },
-    { key: 'steering_handling', code: 4, name: 'Steering & Handling' },
-    { key: 'radiator_coolant', code: 5, name: 'Radiator & Coolant' },
-    { key: 'fluids_powertrain', code: 6, name: 'Engine Oil & Powertrain' },
-    { key: 'diesel_fuel_cap', code: 7, name: 'Diesel Fuel Cap & Tank' },
-    { key: 'emergency_equipment', code: 8, name: 'Emergency Equipment (APAD)' },
-    { key: 'body_passenger_doors', code: 9, name: 'Cargo & Body' },
-    { key: 'dashboard_warnings', code: 10, name: 'Dashboard & Meter' },
-    // Saturday full set only (11th checkpoint). Weekday records simply show N/A for it.
-    { key: 'puspakum_roadtax', code: 11, name: 'PUSPAKOM & Road Tax' },
-  ];
+  // Every checkpoint ever defined (inactive ones too, so old records keep their columns)
+  const AUDIT_CHECKPOINT_DEFS = useMemo(() => getAuditCheckpointDefs(checklistConfig), [checklistConfig]);
 
   const isBrakeKeyword = (text?: string): boolean => {
     if (!text) return false;
@@ -2570,15 +2571,9 @@ export const InspectionHistory: React.FC<InspectionHistoryProps> = ({ onNavigate
 
             {/* SECTION 5: OTHER SAFETY & MECHANICAL CHECKPOINTS */}
             {(() => {
-              const otherIds = [
-                'brake_system',
-                'lights_indicators',
-                'steering_handling',
-                'fluids_powertrain',
-                'emergency_equipment',
-                'puspakum_roadtax',
-              ];
-              const otherItems = activeRecord.items?.filter((i) => otherIds.includes(i.id)) || [];
+              // Every checkpoint without its own section above (incl. ones added in the Checklist Manager)
+              const ownSectionIds = ['tires_wheels', 'body_passenger_doors', 'dashboard_warnings', 'radiator_coolant', 'diesel_fuel_cap'];
+              const otherItems = activeRecord.items?.filter((i) => !ownSectionIds.includes(i.id)) || [];
               const isFeeder =
                 activeRecord.truckCategory === 'Feeder' ||
                 String(activeRecord.vehicleModel || '').toLowerCase().includes('feeder');
@@ -2602,7 +2597,7 @@ export const InspectionHistory: React.FC<InspectionHistoryProps> = ({ onNavigate
                       const isProminentCheck = item.id === 'lights_indicators' || item.id === 'emergency_equipment';
 
                       // Resolve all statutory verification checks
-                      const configChecks = getCheckpointSystemChecks(item.id, isFeeder);
+                      const configChecks = resolveSubChecks(checklistConfig, isFeeder ? 'Feeder' : 'Small Truck', item.id);
                       const recordedChecks = item.systemChecks || {};
 
                       const resolvedChecks: { key: string; label: string; checked: boolean }[] = [];

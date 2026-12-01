@@ -870,3 +870,63 @@ export async function seedSampleDriverQaAuditsApi(): Promise<{ seededInspections
 
 
 
+
+// ================= Checklist Manager (CMS) =================
+
+export interface ChecklistApiError extends Error {
+  status?: number;
+  details?: string[];
+}
+
+async function checklistCall<T = any>(url: string, init?: RequestInit): Promise<T> {
+  const res = await authFetch(url, init);
+  let d: any = null;
+  try {
+    d = await res.json();
+  } catch {}
+  if (!res.ok || !d?.success) {
+    const err: ChecklistApiError = new Error(d?.error || d?.message || `Request failed (${res.status})`);
+    err.status = res.status;
+    err.details = Array.isArray(d?.details) ? d.details : [];
+    throw err;
+  }
+  return d as T;
+}
+
+const jsonInit = (method: string, body: unknown): RequestInit => ({
+  method,
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify(body),
+});
+
+export function fetchActiveChecklist(): Promise<{
+  version: number;
+  config: import('./checklistModel').ChecklistConfig;
+  today: { date: string; dayOfWeek: number; isWeeklyDay: boolean };
+}> {
+  return checklistCall('/api/checklist/active');
+}
+
+export interface ChecklistAdminState {
+  draft: import('./checklistModel').ChecklistConfig;
+  draftRevision: number;
+  draftUpdatedAt: string;
+  draftUpdatedBy: string;
+  hasUnpublishedChanges: boolean;
+  published: { version: number; publishedAt: string; publishedBy: string; note?: string; config: import('./checklistModel').ChecklistConfig };
+  history: { version: number; publishedAt: string; publishedBy: string; note: string }[];
+  lockedIds: string[];
+  today?: { date: string; dayOfWeek: number };
+}
+
+export const fetchChecklistAdmin = () => checklistCall<ChecklistAdminState>('/api/checklist/admin');
+export const saveChecklistDraftApi = (config: unknown, expectedRevision: number) =>
+  checklistCall<ChecklistAdminState>('/api/checklist/draft', jsonInit('PUT', { config, expectedRevision }));
+export const discardChecklistDraftApi = (expectedRevision: number) =>
+  checklistCall<ChecklistAdminState>('/api/checklist/draft/discard', jsonInit('POST', { expectedRevision }));
+export const restoreChecklistVersionApi = (version: number, expectedRevision: number) =>
+  checklistCall<ChecklistAdminState>('/api/checklist/draft/restore', jsonInit('POST', { version, expectedRevision }));
+export const publishChecklistApi = (expectedRevision: number, note: string) =>
+  checklistCall<ChecklistAdminState>('/api/checklist/publish', jsonInit('POST', { expectedRevision, note }));
+export const uploadChecklistSamplePhotoApi = (dataUrl: string) =>
+  checklistCall<{ url: string }>('/api/checklist/sample-photo', jsonInit('POST', { dataUrl })).then((d) => d.url);

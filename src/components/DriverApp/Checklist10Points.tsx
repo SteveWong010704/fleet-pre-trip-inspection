@@ -1,12 +1,8 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Vehicle, Driver, InspectionCheckItem, InspectionPhoto, CheckStatus, isSaturdayInspection, requiresFull15PhotoInspection } from '../../types';
+import { Vehicle, Driver, InspectionCheckItem, InspectionPhoto, CheckStatus } from '../../types';
 import { getCurrentGps, applyWatermarkToImage } from '../../lib/cameraWatermark';
-import { getCheckpointRequiredPhotoCount, getCheckpointSlots } from '../../lib/checkpointConfig';
-import { CHECKPOINT_EXAMPLES, ExamplePhotoGuide } from '../../lib/checkpointExamples';
-import {
-  getCheckpointSystemChecks,
-  getDefaultSystemChecks,
-} from '../../lib/quickChecklistConfig';
+import type { ExamplePhotoGuide } from '../../lib/checkpointExamples';
+import type { ResolvedChecklist, ResolvedChecklistItem, ChecklistCameraConfirm } from '../../lib/checklistModel';
 import {
   Camera,
   CheckCircle2,
@@ -27,6 +23,10 @@ interface Props {
   vehicle: Vehicle;
   driver: Driver;
   items: InspectionCheckItem[];
+  /** Cards from the Checklist Manager: photo slots, sample photos, sub-checks, texts */
+  checklist: ResolvedChecklist;
+  /** Admin preview: no GPS request */
+  previewMode?: boolean;
   onItemsChange?: (items: InspectionCheckItem[]) => void;
   onChange?: (items: InspectionCheckItem[]) => void;
   photos: InspectionPhoto[];
@@ -45,97 +45,12 @@ interface ActiveTarget {
   slotName?: string;
 }
 
-const COMMON_DEFECT_TAGS: Record<string, string[]> = {
-  tires_wheels: [
-    'Low Air Pressure / Flat Tyre',
-    'Tread Depth < 1.6mm / Bald Tyre',
-    'Sidewall Bulge / Deep Cut',
-    'Wheel Lug Nut Loose / Missing',
-    'Tyre Valve Cap Missing / Leaking',
-    'Spare Tyre Missing / Flat',
-    'Uneven Tyre Wear / Canvas Exposed',
-  ],
-  brake_system: [
-    'Brake Fluid Below Min / Reservoir Leak',
-    'Soft / Spongy Brake Pedal',
-    'Air Pressure Slow to Build (< 6 bar)',
-    'Air Pressure Leak / Hissing Noise',
-    'Parking Handbrake Ineffective / Loose',
-    'Brake Noise / Heavy Grinding',
-    'Brake Pulling to One Side',
-    'Brake Warning Lamp ON',
-  ],
-  lights_indicators: [
-    'Headlight Low/High Beam Failed',
-    'Brake Light Inoperative / Blown',
-    'Turn Signal / Blinker Not Working',
-    'Hazard / Double Signal Faulty',
-    'Reverse Lamp Inactive',
-    'Rear Number Plate Light Faulty',
-    'Clearance / Marker Light Faulty',
-  ],
-  steering_handling: [
-    'Excessive Steering Play (> 30mm)',
-    'Front Vibration / Steering Wobble',
-    'Power Steering Fluid Below Min',
-    'Stiff / Heavy Steering Response',
-    'Power Steering Pump Whine / Noise',
-    'Steering Pulling Strongly to One Side',
-  ],
-  radiator_coolant: [
-    'Coolant Leak Below Radiator',
-    'Expansion Tank Coolant Below Min',
-    'Radiator Pressure Cap Missing / Damaged',
-    'Radiator Hose Swollen / Cracked',
-    'Engine Temperature High / Overheating',
-  ],
-  dashboard_warnings: [
-    'Check Engine MIL Warning Lamp ON',
-    'Brake / ABS Warning Lamp ON',
-    'Alternator / Battery Charging Lamp ON',
-    'Engine Low Oil Pressure Lamp ON',
-    'Speedometer / Odometer Inoperative',
-    'Horn Inoperative / Weak',
-  ],
-  emergency_equipment: [
-    'Fire Extinguisher Gauge in RED',
-    'Fire Extinguisher Missing / Discharged',
-    'Fire Extinguisher Inspection Tag Expired',
-    'Safety Reflective Triangle Missing (x2)',
-    'First Aid Kit Incomplete / Expired',
-    'Safety High-Visibility Vest Missing',
-  ],
-  body_passenger_doors: [
-    'Cargo Door Latch / Lock Broken',
-    'Body Panel Dented / Protruding',
-    'Side Curtain / Canvas Torn',
-    'Roller Shutter Sticking / Jammed',
-    'Cabin Door Does Not Latch Securely',
-    'Side Mirror Broken / Missing Glass',
-    'Windshield Wiper Blade Torn / Damaged',
-  ],
-  diesel_fuel_cap: [
-    'Diesel Filler Cap Missing',
-    'Tank Cap Seal Damaged / Broken Lock',
-    'Diesel Fuel Leak Around Tank / Filter',
-    'Fuel Odor / Diesel Dripping Below',
-    'Fuel Tank Mounting Strap Loose',
-  ],
-  fluids_powertrain: [
-    'Engine Oil Dipstick Level Below Min',
-    'Engine Oil Dark / Contaminated',
-    'Battery Terminals Heavily Corroded',
-    'Transmission / Gearbox Fluid Leak',
-    'Engine Oil Dripping Underneath Engine',
-    'Clutch Fluid Level Below Min',
-    'Excessive Exhaust Smoke / Black Smoke',
-  ],
-};
-
 export const Checklist10Points: React.FC<Props> = ({
   vehicle,
   driver,
   items,
+  checklist,
+  previewMode = false,
   onItemsChange,
   onChange,
   photos,
@@ -166,18 +81,20 @@ export const Checklist10Points: React.FC<Props> = ({
     setActiveSlotIndex(0);
   }, [currentCardIndex]);
 
-  // Meter engine start reminder confirmation modal state
+  // Confirmation pop-up before the camera opens (e.g. "start the engine first" for the meter)
   const [pendingMeterTarget, setPendingMeterTarget] = useState<ActiveTarget | null>(null);
+  const [pendingConfirm, setPendingConfirm] = useState<ChecklistCameraConfirm | null>(null);
 
   // Hidden native camera file input
   const nativeCameraInputRef = useRef<HTMLInputElement | null>(null);
 
-  const isFeeder =
-    vehicle.truckCategory === 'Feeder' ||
-    String(vehicle.model || '').toLowerCase().includes('feeder');
+  const metaOf = (id?: string): ResolvedChecklistItem | undefined => checklist.items.find((i) => i.id === id);
+  const defaultChecksOf = (id: string): Record<string, boolean> =>
+    Object.fromEntries((metaOf(id)?.subChecks || []).map((c) => [c.key, true]));
 
   // Acquire live device GPS on mount
   useEffect(() => {
+    if (previewMode) return;
     getCurrentGps()
       .then((gps) => {
         setGpsInfo(gps);
@@ -202,7 +119,7 @@ export const Checklist10Points: React.FC<Props> = ({
           },
         };
       }
-      const defaultChecks = getDefaultSystemChecks(it.id, isFeeder);
+      const defaultChecks = defaultChecksOf(it.id);
       if (Object.keys(defaultChecks).length > 0 && (!it.systemChecks || Object.keys(it.systemChecks).length === 0)) {
         patch = { ...(patch || {}), systemChecks: defaultChecks };
       }
@@ -219,20 +136,15 @@ export const Checklist10Points: React.FC<Props> = ({
     }
   }, []);
 
-  const isSaturday = isSaturdayInspection();
-  const isFullAudit = requiresFull15PhotoInspection(vehicle, isSaturday);
   const currentItem = items[currentCardIndex] || items[0];
-  const requiredPhotoCount = getCheckpointRequiredPhotoCount(currentItem?.id, isFullAudit);
-  const slots = getCheckpointSlots(currentItem?.id, isFullAudit);
+  const currentMeta = metaOf(currentItem?.id);
+  const requiredPhotoCount = currentMeta?.requiredPhotos || 0;
+  const slots = currentMeta && currentMeta.slots.length > 0 ? currentMeta.slots : null;
   const itemPhotos = photos.filter((p) => p.itemId === currentItem?.id);
-  // Card 3 (Lights & Indicators) and Card 8 (Emergency Equipment) do not need example photos
-  const isExcludedFromExamplePhoto =
-    currentItem?.id === 'lights_indicators' ||
-    currentItem?.id === 'emergency_equipment' ||
-    currentItem?.code === 3 ||
-    currentItem?.code === 8;
-  const exampleGuide: ExamplePhotoGuide | undefined =
-    currentItem && !isExcludedFromExamplePhoto ? CHECKPOINT_EXAMPLES[currentItem.id] : undefined;
+  // Sample photo guide set in the Checklist Manager (none = no example block)
+  const exampleGuide: ExamplePhotoGuide | undefined = currentMeta?.sample;
+  // "Engine start" style card (meter): different banner and capture buttons
+  const isKeyCard = currentMeta?.banner.icon === 'key';
   
   // Resolve slot-specific example photo (e.g. Front-Right tyre vs Front-Left tyre)
   const currentSlot = slots?.find((s) => s.index === activeSlotIndex) || slots?.[0];
@@ -253,8 +165,10 @@ export const Checklist10Points: React.FC<Props> = ({
   };
 
   const triggerNativeCamera = (target: ActiveTarget, existingNote: string = '') => {
-    if (target.id === 'dashboard_warnings') {
-      // Driver MUST start engine before taking meter photo
+    const confirm = metaOf(target.id)?.cameraConfirm;
+    if (confirm) {
+      // e.g. the driver MUST start the engine before taking the meter photo
+      setPendingConfirm(confirm);
       setPendingMeterTarget(target);
       setActiveNote(existingNote);
       return;
@@ -521,13 +435,13 @@ export const Checklist10Points: React.FC<Props> = ({
   const isCardCompleted = (idx: number) => {
     const it = items[idx];
     if (!it) return false;
-    const req = getCheckpointRequiredPhotoCount(it.id, isFullAudit);
+    const req = metaOf(it.id)?.requiredPhotos || 0;
     const count = photos.filter((p) => p.itemId === it.id).length;
     return count >= req;
   };
 
   const getSystemCheckList = () => {
-    return getCheckpointSystemChecks(currentItem.id, isFeeder);
+    return currentMeta?.subChecks || [];
   };
 
   const activeCheckList = getSystemCheckList();
@@ -539,7 +453,7 @@ export const Checklist10Points: React.FC<Props> = ({
   };
 
   return (
-    <div className="max-w-2xl mx-auto h-[calc(100dvh-5.5rem)] min-h-[580px] max-h-[820px] flex flex-col justify-between overflow-hidden">
+    <div className={`max-w-2xl mx-auto ${previewMode ? 'h-full min-h-0' : 'h-[calc(100dvh-5.5rem)] min-h-[580px] max-h-[820px]'} flex flex-col justify-between overflow-hidden`}>
       {/* ================= TOP CARD DECK STEPPER ================= */}
       <div className="bg-white border border-slate-200 rounded-2xl p-2.5 sm:p-3 shadow-xs text-slate-800 space-y-1.5 flex-shrink-0">
         <div className="flex items-center justify-between">
@@ -567,10 +481,8 @@ export const Checklist10Points: React.FC<Props> = ({
 
         {/* Routine Type Label */}
         <div className="flex items-center justify-between text-[10px] font-mono font-bold px-1">
-          <span className={isFullAudit ? 'text-amber-700 font-semibold' : 'text-slate-500'}>
-            {isFullAudit
-              ? (isSaturday ? '⚡ Saturday Deep Audit (Full Set • 16 Photos)' : '🚚 Feeder Daily Audit (Full Set • 15 Photos)')
-              : '🚐 Sales Truck Routine (5 Points • 6 Photos • Meter Last)'}
+          <span className={checklist.isWeeklyDay || checklist.templateId === 'Feeder' ? 'text-amber-700 font-semibold' : 'text-slate-500'}>
+            {checklist.label}
           </span>
           <span className="text-slate-400">
             {currentCardIndex + 1} of {items.length} Checkpoints
@@ -658,18 +570,20 @@ export const Checklist10Points: React.FC<Props> = ({
           )}
         </div>
 
-        {/* PROMINENT MANDATORY NOTICE BANNER */}
-        {currentItem.id === 'dashboard_warnings' ? (
+        {/* PROMINENT MANDATORY NOTICE BANNER (text from the Checklist Manager) */}
+        {isKeyCard ? (
           <div className="bg-amber-400 text-slate-950 p-2.5 rounded-xl text-xs font-black shadow-xs border-2 border-amber-500 flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <span className="text-xl flex-shrink-0">🔑</span>
               <div>
                 <span className="text-[11px] uppercase tracking-wider font-black block">
-                  START ENGINE FIRST (Truck running)
+                  {currentMeta?.banner.title}
                 </span>
-                <span className="text-[10px] font-bold text-slate-900 block">
-                  Keep cluster lit + Flashlight ON (⚡)
-                </span>
+                {currentMeta?.banner.subtitle && (
+                  <span className="text-[10px] font-bold text-slate-900 block">
+                    {currentMeta.banner.subtitle}
+                  </span>
+                )}
               </div>
             </div>
             <div className="bg-slate-950 text-amber-400 px-2.5 py-1 rounded-lg text-[10px] font-black flex items-center gap-1 flex-shrink-0">
@@ -685,11 +599,13 @@ export const Checklist10Points: React.FC<Props> = ({
               </div>
               <div>
                 <span className="text-[11px] uppercase tracking-wider font-black block">
-                  ⚡ MANDATORY: FLASHLIGHT ON (⚡)
+                  {currentMeta?.banner.title}
                 </span>
-                <span className="text-[10px] font-bold text-slate-900 block">
-                  Turn on camera flash before capturing
-                </span>
+                {currentMeta?.banner.subtitle && (
+                  <span className="text-[10px] font-bold text-slate-900 block">
+                    {currentMeta.banner.subtitle}
+                  </span>
+                )}
               </div>
             </div>
           </div>
@@ -752,6 +668,7 @@ export const Checklist10Points: React.FC<Props> = ({
             )}
 
             {/* Clickable Large Example Photo Preview Thumbnail (h-48 sm:h-56 for big, clear visual guide) */}
+            {displayExamplePhoto && (
             <div
               onClick={() =>
                 setPreviewExample({
@@ -769,7 +686,7 @@ export const Checklist10Points: React.FC<Props> = ({
                 alt={displayExampleTitle}
                 onError={(e) => {
                   const target = e.currentTarget;
-                  if (target.src !== exampleGuide.exampleImageSvg) {
+                  if (exampleGuide.exampleImageSvg && target.src !== exampleGuide.exampleImageSvg) {
                     target.src = exampleGuide.exampleImageSvg;
                   }
                 }}
@@ -782,6 +699,7 @@ export const Checklist10Points: React.FC<Props> = ({
                 <span className="text-slate-400 text-[9px]">• Tap to zoom</span>
               </div>
             </div>
+            )}
 
             {/* Short & Simple Guideline Instructions */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-1 pt-0.5">
@@ -872,13 +790,13 @@ export const Checklist10Points: React.FC<Props> = ({
                           })
                         }
                         className={`w-full h-24 border-2 border-dashed rounded-xl flex flex-col items-center justify-center gap-1.5 cursor-pointer transition p-2 active:scale-98 ${
-                          currentItem.id === 'dashboard_warnings'
+                          isKeyCard
                             ? 'border-amber-500 bg-amber-50/70 hover:bg-amber-100 text-amber-950'
                             : 'border-blue-400 bg-blue-50/40 hover:bg-blue-100/60 text-blue-700'
                         }`}
                       >
                         <div className="flex items-center gap-1 bg-amber-400 text-slate-950 px-2 py-0.5 rounded-full text-[9px] font-black shadow-xs">
-                          {currentItem.id === 'dashboard_warnings' ? (
+                          {isKeyCard ? (
                             <>
                               <span>🔑 START ENGINE</span>
                               <span>•</span>
@@ -894,10 +812,10 @@ export const Checklist10Points: React.FC<Props> = ({
                         </div>
                         <div className="flex items-center gap-1.5 text-xs font-black">
                           <Camera className="w-4 h-4 text-blue-600" />
-                          <span>{currentItem.id === 'dashboard_warnings' ? 'Start Engine & Take Meter Photo' : `Capture ${slot.shortLabel || slot.name}`}</span>
+                          <span>{isKeyCard ? 'Start Engine & Take Meter Photo' : `Capture ${slot.shortLabel || slot.name}`}</span>
                         </div>
                         <span className="text-[9px] text-slate-500 font-medium">
-                          {currentItem.id === 'dashboard_warnings' ? 'Start engine + flash ON' : 'Turn ON camera flash (⚡)'}
+                          {isKeyCard ? 'Start engine + flash ON' : 'Turn ON camera flash (⚡)'}
                         </span>
                       </button>
                     )}
@@ -950,13 +868,13 @@ export const Checklist10Points: React.FC<Props> = ({
                   })
                 }
                 className={`w-full h-24 border-2 border-dashed rounded-xl flex flex-col items-center justify-center gap-1.5 cursor-pointer transition p-2 active:scale-98 ${
-                  currentItem.id === 'dashboard_warnings'
+                  isKeyCard
                     ? 'border-amber-500 bg-amber-50/70 hover:bg-amber-100 text-amber-950'
                     : 'border-blue-400 bg-blue-50/40 hover:bg-blue-100/60 text-blue-700'
                 }`}
               >
                 <div className="flex items-center gap-1 bg-amber-400 text-slate-950 px-2.5 py-0.5 rounded-full text-[10px] font-black shadow-xs">
-                  {currentItem.id === 'dashboard_warnings' ? (
+                  {isKeyCard ? (
                     <>
                       <span>🔑 START ENGINE</span>
                       <span>•</span>
@@ -972,10 +890,10 @@ export const Checklist10Points: React.FC<Props> = ({
                 </div>
                 <div className="flex items-center gap-1.5 text-xs font-black">
                   <Camera className="w-4 h-4 text-blue-600" />
-                  <span>{currentItem.id === 'dashboard_warnings' ? 'Start Engine & Open Camera' : 'Launch Camera & Take Photo'}</span>
+                  <span>{isKeyCard ? 'Start Engine & Open Camera' : 'Launch Camera & Take Photo'}</span>
                 </div>
                 <span className="text-[9px] text-slate-500 font-medium">
-                  {currentItem.id === 'dashboard_warnings' ? 'Start engine + flash ON' : 'Turn ON camera flash (⚡)'}
+                  {isKeyCard ? 'Start engine + flash ON' : 'Turn ON camera flash (⚡)'}
                 </span>
               </button>
             )}
@@ -1162,7 +1080,7 @@ export const Checklist10Points: React.FC<Props> = ({
                         .filter(Boolean)
                     : [];
 
-                const availableTags = COMMON_DEFECT_TAGS[currentItem.id] || [];
+                const availableTags = currentMeta?.defectTags || [];
 
                 return (
                   <div className="space-y-3">
@@ -1317,7 +1235,7 @@ export const Checklist10Points: React.FC<Props> = ({
                   alt={previewExample.title}
                   onError={(e) => {
                     const target = e.currentTarget;
-                    if (target.src !== previewExample.exampleImageSvg) {
+                    if (previewExample.exampleImageSvg && target.src !== previewExample.exampleImageSvg) {
                       target.src = previewExample.exampleImageSvg;
                     }
                   }}
@@ -1331,7 +1249,7 @@ export const Checklist10Points: React.FC<Props> = ({
               </div>
 
               {/* MANDATORY FLASHLIGHT & ENGINE NOTICE IN PREVIEW */}
-              {previewExample.id === 'dashboard_warnings' ? (
+              {metaOf(previewExample.id)?.banner.icon === 'key' ? (
                 <div className="bg-amber-400 text-slate-950 p-2.5 rounded-xl border-2 border-amber-500 flex items-center justify-between gap-2 shadow-sm">
                   <div className="flex items-center gap-2">
                     <span className="text-lg">🔑</span>
@@ -1389,7 +1307,7 @@ export const Checklist10Points: React.FC<Props> = ({
       )}
 
       {/* ================= METER START ENGINE MANDATORY CONFIRMATION MODAL ================= */}
-      {pendingMeterTarget && (
+      {pendingMeterTarget && pendingConfirm && (
         <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="w-full max-w-sm bg-slate-900 border-2 border-amber-400 rounded-3xl p-4 text-white shadow-2xl space-y-3">
             <div className="flex items-center gap-2.5">
@@ -1398,32 +1316,30 @@ export const Checklist10Points: React.FC<Props> = ({
               </div>
               <div className="min-w-0">
                 <h3 className="text-sm font-black text-amber-400 leading-tight">
-                  START VEHICLE ENGINE FIRST!
+                  {pendingConfirm.title}
                 </h3>
-                <p className="text-[10px] text-slate-300">
-                  Truck engine must be running
-                </p>
+                {pendingConfirm.subtitle && (
+                  <p className="text-[10px] text-slate-300">
+                    {pendingConfirm.subtitle}
+                  </p>
+                )}
               </div>
             </div>
 
+            {pendingConfirm.steps.length > 0 && (
             <div className="bg-slate-800/90 border border-slate-700 rounded-2xl p-3 space-y-1.5 text-xs">
-              <div className="flex items-center gap-2">
-                <span className="w-4 h-4 rounded-full bg-amber-400 text-slate-950 font-black flex items-center justify-center flex-shrink-0 text-[10px]">
-                  1
-                </span>
-                <p className="text-slate-200 font-medium">
-                  <strong>Start engine:</strong> Dashboard & odometer must be lit.
-                </p>
-              </div>
-              <div className="flex items-center gap-2">
-                <span className="w-4 h-4 rounded-full bg-amber-400 text-slate-950 font-black flex items-center justify-center flex-shrink-0 text-[10px]">
-                  2
-                </span>
-                <p className="text-slate-200 font-medium">
-                  <strong>Flash ON (⚡):</strong> Camera flash required for clear digits.
-                </p>
-              </div>
+              {pendingConfirm.steps.map((step, i) => (
+                <div key={i} className="flex items-center gap-2">
+                  <span className="w-4 h-4 rounded-full bg-amber-400 text-slate-950 font-black flex items-center justify-center flex-shrink-0 text-[10px]">
+                    {i + 1}
+                  </span>
+                  <p className="text-slate-200 font-medium">
+                    {step.title && <strong>{step.title}</strong>}{step.title && step.text ? ' ' : ''}{step.text}
+                  </p>
+                </div>
+              ))}
             </div>
+            )}
 
             <div className="space-y-1.5 pt-1">
               <button
@@ -1431,15 +1347,19 @@ export const Checklist10Points: React.FC<Props> = ({
                 onClick={() => {
                   const target = pendingMeterTarget;
                   setPendingMeterTarget(null);
+                  setPendingConfirm(null);
                   executeNativeCameraLaunch(target);
                 }}
                 className="w-full py-3 bg-amber-400 hover:bg-amber-300 text-slate-950 rounded-xl text-xs font-black transition cursor-pointer flex items-center justify-center gap-1.5 shadow-md active:scale-98"
               >
-                <span>🚗 YES, ENGINE STARTED — OPEN CAMERA</span>
+                <span>{pendingConfirm.confirmLabel}</span>
               </button>
               <button
                 type="button"
-                onClick={() => setPendingMeterTarget(null)}
+                onClick={() => {
+                  setPendingMeterTarget(null);
+                  setPendingConfirm(null);
+                }}
                 className="w-full py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white rounded-xl text-[11px] font-bold transition cursor-pointer"
               >
                 Cancel

@@ -4,6 +4,7 @@ import fs from 'fs';
 import crypto from 'crypto';
 import { logger } from '../logger';
 import { safeEqual } from '../passwordHash';
+import { getStaffAccess } from '../rbacService';
 
 // Moved verbatim from server.ts (rate limiting, JWT tokens, auth middleware, master password).
 
@@ -263,6 +264,29 @@ export function requireAdmin(req: express.Request, res: express.Response, next: 
   }
   (req as any).user = payload;
   next();
+}
+
+/**
+ * Middleware: a staff session that currently holds `feature` (checked against the live RBAC
+ * store on every request). Global Admin always passes. Sets req.user and req.staff.
+ */
+export function requirePermission(...features: string[]) {
+  return (req: express.Request, res: express.Response, next: express.NextFunction) => {
+    requireAdmin(req, res, () => {
+      const user = (req as any).user as AuthTokenPayload;
+      const access = getStaffAccess(user.sub);
+      if (!access) {
+        return res.status(403).json({ success: false, message: 'Access denied: this staff account is inactive or no longer exists' });
+      }
+      const missing = features.filter((f) => !access.permissions.includes(f));
+      if (missing.length > 0) {
+        logger.warn('SECURITY', `Permission denied for ${access.username}: needs [${missing.join(', ')}] on ${req.method} ${req.originalUrl || req.url}`);
+        return res.status(403).json({ success: false, message: `Access denied: your role does not have the "${missing.join('", "')}" permission` });
+      }
+      (req as any).staff = access;
+      next();
+    });
+  };
 }
 
 // Master Security Password Verification (Protects database wipe, delete all, QR reset/edit)
