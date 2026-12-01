@@ -537,6 +537,11 @@ async function runDailyBackup(reason: string): Promise<DailyBackupResult> {
         if (await pathExists(checklistFile)) {
           await fsp.copyFile(checklistFile, path.join(dayFolder, 'checklist_config.json'));
         }
+        // Email report settings, holidays and send log
+        const emailFile = path.join(process.cwd(), 'data', 'email_reports.json');
+        if (await pathExists(emailFile)) {
+          await fsp.copyFile(emailFile, path.join(dayFolder, 'email_reports.json'));
+        }
         const samplePhotoDir = path.join(process.cwd(), 'public', 'sample-photos', 'cms');
         if (await pathExists(samplePhotoDir)) {
           await fsp.cp(samplePhotoDir, path.join(dayFolder, 'checklist_sample_photos'), { recursive: true });

@@ -19,12 +19,13 @@ import { ExecutiveDashboard } from './components/AdminPortal/ExecutiveDashboard'
 import { OperationsManager } from './components/AdminPortal/OperationsManager';
 import { UserManagement } from './components/AdminPortal/UserManagement';
 import { ChecklistManager } from './components/AdminPortal/ChecklistManager';
+import { EmailReports } from './components/AdminPortal/EmailReports';
 import { DriverQaPatternReport } from './components/AdminPortal/DriverQaPatternReport';
 import { fetchVehicleByPlate, checkDriverDailyInspection, checkVehicleDailyInspection, clearAuthToken, setActiveAuthRole } from './lib/api';
 import { syncPublicBaseUrlFromServer } from './lib/publicUrl';
 import { loadResolvedChecklist, builtInResolvedChecklist } from './lib/checklistClient';
 import { createInspectionItems, type ResolvedChecklist } from './lib/checklistModel';
-import { Smartphone, LayoutDashboard, Truck, ClipboardList, Send, FileCheck, ArrowLeft, ArrowRight, ShieldCheck, Users, AlertTriangle, HardDrive, TrendingUp, Route, UserCheck, AlertOctagon, ListChecks } from 'lucide-react';
+import { Smartphone, LayoutDashboard, Truck, ClipboardList, Send, FileCheck, ArrowLeft, ArrowRight, ShieldCheck, Users, AlertTriangle, HardDrive, TrendingUp, Route, UserCheck, AlertOctagon, ListChecks, Mail } from 'lucide-react';
 
 export default function App() {
   // Check if opened from a Driver QR code scan (?plate=XXX or ?view=driver or ?certId=XXX)
@@ -42,7 +43,7 @@ export default function App() {
   // Keep API calls on the token that belongs to the view being shown (admin vs driver)
   setActiveAuthRole(currentView);
 
-  type AdminTab = 'analytics' | 'fleet' | 'drivers' | 'operations' | 'history' | 'qa_pattern' | 'bulk' | 'qr' | 'logs' | 'backup' | 'checklist' | 'users';
+  type AdminTab = 'analytics' | 'fleet' | 'drivers' | 'operations' | 'history' | 'qa_pattern' | 'bulk' | 'qr' | 'logs' | 'backup' | 'checklist' | 'email_reports' | 'users';
 
   const ALL_ADMIN_TABS: { id: AdminTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
     { id: 'analytics', label: 'Executive Analytics', icon: TrendingUp },
@@ -56,6 +57,7 @@ export default function App() {
     { id: 'logs', label: 'Security Audit Logs', icon: ShieldCheck },
     { id: 'backup', label: 'Daily Backup (C:\\ Drive)', icon: HardDrive },
     { id: 'checklist', label: 'Checklist Manager', icon: ListChecks },
+    { id: 'email_reports', label: 'Email Reports', icon: Mail },
     { id: 'users', label: 'User Management & RBAC', icon: UserCheck },
   ];
 
@@ -611,6 +613,17 @@ export default function App() {
                       <span>Checklist Manager</span>
                     </button>
                   )}
+                  {permittedTabs.includes('email_reports') && (
+                    <button
+                      onClick={() => setAdminTab('email_reports')}
+                      className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center space-x-2 cursor-pointer ${
+                        adminTab === 'email_reports' ? 'bg-blue-600 text-white shadow-md shadow-blue-500/20' : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                      }`}
+                    >
+                      <Mail className="w-4 h-4" />
+                      <span>Email Reports</span>
+                    </button>
+                  )}
                   {permittedTabs.includes('users') && (
                     <button
                       onClick={() => setAdminTab('users')}
@@ -641,6 +654,7 @@ export default function App() {
                 {adminTab === 'logs' && <AuditLogViewer />}
                 {adminTab === 'backup' && <BackupRetentionManager />}
                 {adminTab === 'checklist' && permittedTabs.includes('checklist') && <ChecklistManager activeAdmin={activeAdmin} />}
+                {adminTab === 'email_reports' && permittedTabs.includes('email_reports') && <EmailReports />}
                 {adminTab === 'users' && permittedTabs.includes('users') && <UserManagement />}
               </>
             )}

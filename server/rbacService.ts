@@ -135,6 +135,17 @@ function normalizeDepotAssignment(value: string | string[] | undefined, roleName
   return depots;
 }
 
+const EMAIL_RE = /^[^\s@]{1,64}@[^\s@]{1,190}\.[^\s@]{2,20}$/;
+
+/** '' = no email. Anything else must look like an address. */
+export function normalizeStaffEmail(value: unknown): string {
+  const email = String(value ?? '').trim().toLowerCase();
+  if (email && (email.length > 254 || !EMAIL_RE.test(email))) {
+    throw new Error(`"${email}" is not a valid email address`);
+  }
+  return email;
+}
+
 /**
  * Password for the primary Global Admin ("steve") ONLY when that account has none yet
  * (first run, or an empty store). Taken from ADMIN_PASSWORD in .env; if that is unset a
@@ -366,6 +377,8 @@ export async function createRbacUser(data: {
   password?: string;
   role: string;
   assignedDepot: string | string[];
+  email?: string;
+  receiveReports?: boolean;
 }, actor?: RbacActor): Promise<RbacUser> {
   const cleanUsername = data.username.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
   if (!cleanUsername || cleanUsername.length < 2) {
@@ -401,6 +414,8 @@ export async function createRbacUser(data: {
     role: roleName,
     assignedDepot: normalizeDepotAssignment(data.assignedDepot, roleName),
     active: true,
+    ...(normalizeStaffEmail(data.email) ? { email: normalizeStaffEmail(data.email) } : {}),
+    ...(data.receiveReports ? { receiveReports: true } : {}),
     createdAt: new Date().toISOString(),
   };
 
@@ -419,6 +434,8 @@ export async function updateRbacUser(
     role?: string;
     assignedDepot?: string | string[];
     active?: boolean;
+    email?: string;
+    receiveReports?: boolean;
   },
   actor?: RbacActor
 ): Promise<Omit<RbacUser, 'password'>> {
@@ -452,6 +469,7 @@ export async function updateRbacUser(
     updates.assignedDepot !== undefined ? updates.assignedDepot : user.assignedDepot,
     nextRole
   );
+  const nextEmail = updates.email !== undefined ? normalizeStaffEmail(updates.email) : user.email || '';
 
   if (updates.name) {
     user.name = updates.name.trim();
@@ -459,6 +477,12 @@ export async function updateRbacUser(
 
   user.role = nextRole;
   user.assignedDepot = nextDepot;
+  if (nextEmail) user.email = nextEmail;
+  else delete user.email;
+  if (typeof updates.receiveReports === 'boolean') {
+    if (updates.receiveReports) user.receiveReports = true;
+    else delete user.receiveReports;
+  }
 
   if (updates.password && updates.password.trim().length >= 4) {
     user.password = await passwordForStorage(updates.password.trim());

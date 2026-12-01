@@ -113,6 +113,8 @@ import {
 import { registerOperationsRoutes } from './server/routes/operations';
 import { registerRbacRoutes } from './server/routes/rbac';
 import { registerChecklistRoutes } from './server/routes/checklist';
+import { registerEmailReportRoutes } from './server/routes/emailReports';
+import { initEmailReports } from './server/emailReportService';
 import { registerBackupRoutes } from './server/routes/backup';
 import { getClientVersion } from './server/http/version';
 import { registerVehicleRoutes } from './server/routes/vehicles';
@@ -154,6 +156,8 @@ async function startServer() {
   // Initialize storage & automated rolling backup service
   initStore();
   initBackupService();
+  // Daily missing-inspection emails (Malaysia time scheduler)
+  initEmailReports();
 
   const app = express();
   const PORT = Number(process.env.PORT) || 3000;
@@ -618,6 +622,7 @@ async function startServer() {
   registerOperationsRoutes(app);
   registerRbacRoutes(app);
   registerChecklistRoutes(app);
+  registerEmailReportRoutes(app);
 
   registerVehicleRoutes(app);
   registerDriverRoutes(app);

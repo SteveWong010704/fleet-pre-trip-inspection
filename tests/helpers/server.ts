@@ -45,6 +45,10 @@ export async function startServer(extraEnv: Record<string, string> = {}): Promis
       // 'json' is the only value that skips SQL Server: tests must never reach a real database
       DB_TYPE: 'json',
       HASH_PASSWORDS: '',
+      // Tests trigger email reports by hand; messages are built but never sent
+      DISABLE_EMAIL_SCHEDULER: 'true',
+      MAIL_HOST: 'json',
+      MAIL_FROM: 'reports@test.local',
       ...extraEnv,
     },
     stdio: process.env.TEST_SERVER_LOG ? 'inherit' : 'ignore',
