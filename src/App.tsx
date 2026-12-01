@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useVersionCheck } from './lib/useVersionCheck';
-import { Driver, Vehicle, InspectionCheckItem, InspectionPhoto, InspectionRecord, STANDARD_10_POINT_ITEMS, getActiveInspectionItems, isSaturdayInspection, requiresFull15PhotoInspection, AdminUser } from './types';
+import { Driver, Vehicle, InspectionCheckItem, InspectionPhoto, InspectionRecord, AdminUser } from './types';
 import { Navbar } from './components/Navbar';
 import { DriverAuth } from './components/DriverApp/DriverAuth';
 import { QrVehicleConfirm } from './components/DriverApp/QrVehicleConfirm';
@@ -18,12 +18,13 @@ import { BackupRetentionManager } from './components/AdminPortal/BackupRetention
 import { ExecutiveDashboard } from './components/AdminPortal/ExecutiveDashboard';
 import { OperationsManager } from './components/AdminPortal/OperationsManager';
 import { UserManagement } from './components/AdminPortal/UserManagement';
+import { ChecklistManager } from './components/AdminPortal/ChecklistManager';
 import { DriverQaPatternReport } from './components/AdminPortal/DriverQaPatternReport';
 import { fetchVehicleByPlate, checkDriverDailyInspection, checkVehicleDailyInspection, clearAuthToken, setActiveAuthRole } from './lib/api';
 import { syncPublicBaseUrlFromServer } from './lib/publicUrl';
-import { getCheckpointRequiredPhotoCount } from './lib/checkpointConfig';
-import { getDefaultSystemChecks } from './lib/quickChecklistConfig';
-import { Smartphone, LayoutDashboard, Truck, ClipboardList, Send, FileCheck, ArrowLeft, ArrowRight, ShieldCheck, Users, AlertTriangle, HardDrive, TrendingUp, Route, UserCheck, AlertOctagon } from 'lucide-react';
+import { loadResolvedChecklist, builtInResolvedChecklist } from './lib/checklistClient';
+import { createInspectionItems, type ResolvedChecklist } from './lib/checklistModel';
+import { Smartphone, LayoutDashboard, Truck, ClipboardList, Send, FileCheck, ArrowLeft, ArrowRight, ShieldCheck, Users, AlertTriangle, HardDrive, TrendingUp, Route, UserCheck, AlertOctagon, ListChecks } from 'lucide-react';
 
 export default function App() {
   // Check if opened from a Driver QR code scan (?plate=XXX or ?view=driver or ?certId=XXX)
@@ -41,7 +42,7 @@ export default function App() {
   // Keep API calls on the token that belongs to the view being shown (admin vs driver)
   setActiveAuthRole(currentView);
 
-  type AdminTab = 'analytics' | 'fleet' | 'drivers' | 'operations' | 'history' | 'qa_pattern' | 'bulk' | 'qr' | 'logs' | 'backup' | 'users';
+  type AdminTab = 'analytics' | 'fleet' | 'drivers' | 'operations' | 'history' | 'qa_pattern' | 'bulk' | 'qr' | 'logs' | 'backup' | 'checklist' | 'users';
 
   const ALL_ADMIN_TABS: { id: AdminTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
     { id: 'analytics', label: 'Executive Analytics', icon: TrendingUp },
@@ -54,6 +55,7 @@ export default function App() {
     { id: 'qr', label: 'QR Label Generator', icon: FileCheck },
     { id: 'logs', label: 'Security Audit Logs', icon: ShieldCheck },
     { id: 'backup', label: 'Daily Backup (C:\\ Drive)', icon: HardDrive },
+    { id: 'checklist', label: 'Checklist Manager', icon: ListChecks },
     { id: 'users', label: 'User Management & RBAC', icon: UserCheck },
   ];
 
@@ -104,32 +106,14 @@ export default function App() {
     currentView === 'driver' && (driverStep === 'auth' || driverStep === 'scanner')
   );
   
-  // Checklist State helper to ensure systemChecks and dashboardChecks are initialized
-  const createInitialChecklist = (veh?: Vehicle | null): InspectionCheckItem[] => {
-    const isFeeder = veh
-      ? veh.truckCategory === 'Feeder' || String(veh.model || '').toLowerCase().includes('feeder')
-      : false;
+  // The cards of the current inspection (from the published checklist when the vehicle was
+  // chosen). Kept for the whole inspection, so publishing a new version mid-way changes nothing.
+  const [resolvedChecklist, setResolvedChecklist] = useState<ResolvedChecklist>(() => builtInResolvedChecklist(null));
 
-    const activeItems = getActiveInspectionItems(veh);
-
-    return activeItems.map((item) => ({
-      ...item,
-      status: 'Pass' as const,
-      dashboardChecks:
-        item.id === 'dashboard_warnings'
-          ? {
-              engineLightOff: true,
-              doubleSignalOk: true,
-              batteryLightOff: true,
-              oilLightOff: true,
-            }
-          : undefined,
-      systemChecks: getDefaultSystemChecks(item.id, isFeeder),
-    }));
-  };
+  const createInitialChecklist = createInspectionItems;
 
   const [checklistItems, setChecklistItems] = useState<InspectionCheckItem[]>(() =>
-    createInitialChecklist(null)
+    createInitialChecklist(resolvedChecklist)
   );
   const [photos, setPhotos] = useState<InspectionPhoto[]>([]);
   const [completedRecord, setCompletedRecord] = useState<InspectionRecord | null>(null);
@@ -137,9 +121,8 @@ export default function App() {
 
   const handleProceedToDeclaration = () => {
     // Check if every checkpoint has satisfied its photo requirement (Feeder: 15 photos on weekdays / 16 on Saturday, Sales truck: Mon-Fri 6 photos / Saturday 16 photos)
-    const isFullAudit = requiresFull15PhotoInspection(selectedVehicle);
     for (const item of checklistItems) {
-      const required = getCheckpointRequiredPhotoCount(item.id, isFullAudit);
+      const required = resolvedChecklist.items.find((i) => i.id === item.id)?.requiredPhotos || 0;
       const count = photos.filter(p => p.itemId === item.id).length;
       if (count < required) {
         setPhotoAlertMessage(`Checkpoint #${item.code} (${item.title}) requires ${required} photo(s). Currently taken: ${count}`);
@@ -282,8 +265,10 @@ export default function App() {
       }
     } catch {}
 
+    const resolved = await loadResolvedChecklist(vehicle);
+    setResolvedChecklist(resolved);
     setSelectedVehicle(vehicle);
-    setChecklistItems(createInitialChecklist(vehicle));
+    setChecklistItems(createInitialChecklist(resolved));
     setPhotos([]);
     setDriverStep('checklist');
   };
@@ -300,7 +285,9 @@ export default function App() {
     setSelectedVehicle(null);
     setCompletedRecord(null);
     setPhotos([]);
-    setChecklistItems(createInitialChecklist(null));
+    const blank = builtInResolvedChecklist(null);
+    setResolvedChecklist(blank);
+    setChecklistItems(createInitialChecklist(blank));
     setDriverStep('scanner');
   };
 
@@ -442,6 +429,7 @@ export default function App() {
                   vehicle={selectedVehicle}
                   driver={activeDriver}
                   items={checklistItems}
+                  checklist={resolvedChecklist}
                   onItemsChange={setChecklistItems}
                   onChange={setChecklistItems}
                   photos={photos}
@@ -469,6 +457,7 @@ export default function App() {
                   vehicle={selectedVehicle}
                   driver={activeDriver}
                   items={checklistItems}
+                  checklist={resolvedChecklist}
                   photos={photos}
                   onInspectionCompleted={handleInspectionFinished}
                 />
@@ -611,6 +600,17 @@ export default function App() {
                       <span>Daily Backup (C:\ Drive)</span>
                     </button>
                   )}
+                  {permittedTabs.includes('checklist') && (
+                    <button
+                      onClick={() => setAdminTab('checklist')}
+                      className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center space-x-2 cursor-pointer ${
+                        adminTab === 'checklist' ? 'bg-blue-600 text-white shadow-md shadow-blue-500/20' : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                      }`}
+                    >
+                      <ListChecks className="w-4 h-4" />
+                      <span>Checklist Manager</span>
+                    </button>
+                  )}
                   {permittedTabs.includes('users') && (
                     <button
                       onClick={() => setAdminTab('users')}
@@ -640,6 +640,7 @@ export default function App() {
                 {adminTab === 'qr' && <QrCodeGenerator />}
                 {adminTab === 'logs' && <AuditLogViewer />}
                 {adminTab === 'backup' && <BackupRetentionManager />}
+                {adminTab === 'checklist' && permittedTabs.includes('checklist') && <ChecklistManager activeAdmin={activeAdmin} />}
                 {adminTab === 'users' && permittedTabs.includes('users') && <UserManagement />}
               </>
             )}

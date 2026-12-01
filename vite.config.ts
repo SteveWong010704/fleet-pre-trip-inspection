@@ -20,7 +20,7 @@ export default defineConfig(() => {
       watch:
         process.env.DISABLE_HMR === 'true'
           ? null
-          : { ignored: ['**/data/**', '**/uploads/**', '**/backups/**', '**/logs/**', '**/dist/**', '**/ocr-poc/**'] },
+          : { ignored: ['**/data/**', '**/uploads/**', '**/backups/**', '**/logs/**', '**/dist/**', '**/ocr-poc/**', '**/public/sample-photos/cms/**'] },
     },
     build: {
       sourcemap: false,

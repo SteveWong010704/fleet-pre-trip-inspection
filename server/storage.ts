@@ -22,6 +22,7 @@ import {
   parseAssignedDepots,
 } from '../src/types';
 import { INITIAL_VEHICLES, INITIAL_DRIVERS } from './seedData';
+import { initChecklistStore, getPublishedChecklist } from './checklistService';
 import { scheduleDebouncedBackup } from './backupService';
 import { verifyPassword, hashPassword, passwordForStorage, isHashingEnabled } from './passwordHash';
 import { logger } from './logger';
@@ -248,6 +249,8 @@ export function initStore() {
 
     // Initialize Role-Based Access Control & Staff Accounts
     initRbacStore();
+    // Checklist Manager (published checklist, drafts and versions)
+    initChecklistStore();
 
     // Connect to Microsoft SQL Server (SSMS) and synchronize data
     if (process.env.DB_TYPE !== 'json') {
@@ -1451,6 +1454,10 @@ export function addInspection(inspectionData: Omit<InspectionRecord, 'id' | 'tim
     fluids_powertrain: { code: 10, title: 'Fluids_Powertrain' },
     puspakum_roadtax: { code: 11, title: 'Puspakom_RoadTax' }, // Saturday only
   };
+  // Checkpoints added in the Checklist Manager: named after their audit number and audit name
+  for (const cp of getPublishedChecklist().config.checkpoints) {
+    if (!standardCheckpoints[cp.id]) standardCheckpoints[cp.id] = { code: cp.code, title: cp.auditName || cp.title };
+  }
 
   const getCheckpointFilename = (code: number, title?: string, fallbackId?: string, slotIndex?: number, slotName?: string) => {
     const cleanTitle = (slotName || title || fallbackId || `Item_${code}`)

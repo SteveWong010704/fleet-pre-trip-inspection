@@ -85,7 +85,7 @@ export interface AdminUser {
 export interface RbacFeature {
   id: string;
   label: string;
-  category: 'Analytics' | 'Fleet & Assets' | 'Operations' | 'Audits & Security' | 'System';
+  category: 'Analytics' | 'Fleet & Assets' | 'Operations' | 'Audits & Security' | 'Checklist CMS' | 'System';
   description: string;
 }
 
@@ -100,6 +100,9 @@ export const ADMIN_FEATURES: RbacFeature[] = [
   { id: 'qr', label: 'QR Label Generator', category: 'Fleet & Assets', description: 'Physical high-entropy QR windshield decals and printable label sheets' },
   { id: 'logs', label: 'Security Audit Logs', category: 'Audits & Security', description: 'Forensic tamper-evident audit trails, operator logins, and IP tracking' },
   { id: 'backup', label: 'Daily Backup (C:\\ Drive)', category: 'System', description: 'Local offline database backups, automated snapshots, and retention manager' },
+  { id: 'checklist', label: 'Checklist Manager (View)', category: 'Checklist CMS', description: 'View inspection checkpoints, photo slots, sample photos, texts and published versions' },
+  { id: 'checklist_edit', label: 'Checklist Manager (Edit Draft)', category: 'Checklist CMS', description: 'Edit the checklist draft and upload sample photos (needs View). Drivers are not affected until published' },
+  { id: 'checklist_publish', label: 'Checklist Manager (Publish)', category: 'Checklist CMS', description: 'Publish the checklist draft to all drivers (needs View). Every publish is versioned and logged' },
   { id: 'users', label: 'User Management & RBAC', category: 'System', description: 'Staff account provisioning, depot assignment, custom positions, and permission matrix' },
 ];
 
@@ -285,6 +288,8 @@ export interface InspectionRecord {
   checkpoints?: any[];
   defects?: any[];
   signature?: string;
+  /** Checklist Manager version the driver's cards came from (0 = built-in) */
+  checklistVersion?: number;
 }
 
 export interface AuditLog {

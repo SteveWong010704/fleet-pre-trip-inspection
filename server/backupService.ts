@@ -531,6 +531,20 @@ async function runDailyBackup(reason: string): Promise<DailyBackupResult> {
       const storeSnapshotFile = path.join(dayFolder, 'fleet_store_snapshot.json');
       await fsp.writeFile(storeSnapshotFile, storeRaw, 'utf-8');
 
+      // 4b. Checklist Manager: published checklist, draft, versions and uploaded sample photos
+      try {
+        const checklistFile = path.join(process.cwd(), 'data', 'checklist_config.json');
+        if (await pathExists(checklistFile)) {
+          await fsp.copyFile(checklistFile, path.join(dayFolder, 'checklist_config.json'));
+        }
+        const samplePhotoDir = path.join(process.cwd(), 'public', 'sample-photos', 'cms');
+        if (await pathExists(samplePhotoDir)) {
+          await fsp.cp(samplePhotoDir, path.join(dayFolder, 'checklist_sample_photos'), { recursive: true });
+        }
+      } catch (checklistErr) {
+        console.error('[Backup] Could not copy the checklist configuration:', checklistErr);
+      }
+
       // 5. Create human-readable summary text file
       const summaryText = [
         '================================================================================',
