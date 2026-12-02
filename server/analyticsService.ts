@@ -1,4 +1,4 @@
-import { Vehicle, Driver, InspectionRecord, InspectionCheckItem, WEEKDAY_6_POINT_ITEMS, SATURDAY_FULL_ITEMS, APAD_SAFETY_EQUIPMENT_SPEC, DailyDepotMetric, RouteItem } from '../src/types';
+import { Vehicle, Driver, InspectionRecord, InspectionCheckItem, WEEKDAY_6_POINT_ITEMS, SATURDAY_FULL_ITEMS, APAD_SAFETY_EQUIPMENT_SPEC, DailyDepotMetric, RouteDailyMetric, RouteItem } from '../src/types';
 
 export interface DailyTrendPoint {
   date: string;         // YYYY-MM-DD
@@ -66,6 +66,8 @@ export interface ExecutiveAnalyticsResult {
   dailyTrends: DailyTrendPoint[];
   depotRankings: DepotRankingItem[];
   dailyDepotMetrics: DailyDepotMetric[];
+  /** One row per date x route (flat list, for the Excel "Route Detail" sheet) */
+  routeDailyMetrics: RouteDailyMetric[];
   defectHotspots: DefectHotspotItem[];
   recentDefectLogs: {
     id: string;
@@ -883,6 +885,65 @@ export function calculateExecutiveAnalytics(
     });
   });
 
+
+  // 3c. Route detail: one flat row per date x route (BL01, BL02 ...)
+  const routeDailyMetrics: RouteDailyMetric[] = [];
+  {
+    const routeVehicles = new Map<string, Set<string>>(); // "DEPOT|ROUTE" -> plates assigned
+    const routeKeys = new Set<string>();
+    Object.keys(depotRoutesMap).forEach(dep => {
+      if (branchFilter && dep !== branchFilter) return;
+      depotRoutesMap[dep].forEach(r => routeKeys.add(`${dep}|${r}`));
+    });
+    scopedVehicles.forEach(v => {
+      const r = (v.assignedRoute || v.area || '').trim().toUpperCase();
+      if (!r) return;
+      const key = `${(v.branch || 'OTHER').toUpperCase()}|${r}`;
+      routeKeys.add(key);
+      if (!routeVehicles.has(key)) routeVehicles.set(key, new Set());
+      routeVehicles.get(key)!.add(v.vehicleNo);
+    });
+    // date|depot|route -> inspections
+    const byDateRoute = new Map<string, InspectionRecord[]>();
+    scopedInspections.forEach(insp => {
+      const v = vehicleMap[insp.vehicleNo?.replace(/\s+/g, '').toUpperCase()];
+      const r = (insp.route || v?.assignedRoute || v?.area || '').trim().toUpperCase();
+      if (!r) return;
+      const dep = (insp.vehicleBranch || v?.branch || 'OTHER').trim().toUpperCase();
+      routeKeys.add(`${dep}|${r}`);
+      const k = `${getInspectionDateKey(insp)}|${dep}|${r}`;
+      const bucket = byDateRoute.get(k);
+      if (bucket) bucket.push(insp);
+      else byDateRoute.set(k, [insp]);
+    });
+    const sortedRoutes = Array.from(routeKeys).sort((a, b) => a.localeCompare(b));
+    sortedDatesDesc.forEach(dateKey => {
+      const d = new Date(dateKey + 'T00:00:00Z');
+      const hasAny = trendMap[dateKey].inspected > 0;
+      // A Sunday nobody worked would only add "not inspected" noise for every route
+      if (d.getUTCDay() === 0 && !hasAny) return;
+      sortedRoutes.forEach(key => {
+        const [dep, route] = key.split('|');
+        const list = byDateRoute.get(`${dateKey}|${key}`) || [];
+        const plates = Array.from(new Set(list.map(i => i.vehicleNo))).sort();
+        const drivers = Array.from(new Set(list.map(i => i.driverName).filter(Boolean))).sort();
+        const defects = list.filter(i => i.overallResult !== 'Pass').length;
+        routeDailyMetrics.push({
+          date: dateKey,
+          depot: dep,
+          route,
+          assignedVehicles: Array.from(routeVehicles.get(key) || []).sort(),
+          status: list.length > 0 ? 'Inspected' : 'Not inspected',
+          totalInspections: list.length,
+          passedCount: list.length - defects,
+          defectCount: defects,
+          vehiclesInspected: plates,
+          drivers,
+        });
+      });
+    });
+  }
+
   // 4. Defect Hotspots
   const defectAggMap: Record<string, {
     checkpointId: string;
@@ -1007,6 +1068,7 @@ export function calculateExecutiveAnalytics(
     dailyTrends,
     depotRankings,
     dailyDepotMetrics,
+    routeDailyMetrics,
     defectHotspots,
     recentDefectLogs,
     meta: {

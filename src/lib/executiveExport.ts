@@ -94,6 +94,30 @@ export function exportExecutiveSummaryToExcel(data: ExecutiveAnalyticsData): voi
     XLSX.utils.book_append_sheet(wb, wsDailyDepots, 'Daily Depot Breakdown');
   }
 
+  // 2c. Route Detail Sheet: flat list, one row per date x route code
+  if (data.routeDailyMetrics && data.routeDailyMetrics.length > 0) {
+    const routeRows = [
+      ['DETAIL BY ROUTE (one row per date and route code)'],
+      ['Date', 'Depot', 'Route Code', 'Status', 'Inspections', 'Passed', 'Defects', 'Assigned Vehicle(s)', 'Vehicle(s) Inspected', 'Driver(s)'],
+      ...data.routeDailyMetrics.map(r => [
+        r.date,
+        r.depot,
+        r.route,
+        r.status,
+        r.totalInspections,
+        r.passedCount,
+        r.defectCount,
+        r.assignedVehicles.join(', '),
+        r.vehiclesInspected.join(', '),
+        r.drivers.join(', '),
+      ]),
+    ];
+    const wsRoutes = XLSX.utils.aoa_to_sheet(routeRows);
+    wsRoutes['!cols'] = [{ wch: 12 }, { wch: 8 }, { wch: 12 }, { wch: 15 }, { wch: 12 }, { wch: 8 }, { wch: 8 }, { wch: 28 }, { wch: 28 }, { wch: 36 }];
+    wsRoutes['!autofilter'] = { ref: `A2:J${routeRows.length}` };
+    XLSX.utils.book_append_sheet(wb, wsRoutes, 'Route Detail');
+  }
+
   // 3. Daily Compliance Trends Sheet
   const trendRows = [
     ['DAILY PRE-TRIP INSPECTION COMPLIANCE & DEFECT TRENDS'],
