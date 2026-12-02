@@ -103,6 +103,7 @@ export const ADMIN_FEATURES: RbacFeature[] = [
   { id: 'checklist', label: 'Checklist Manager (View)', category: 'Checklist CMS', description: 'View inspection checkpoints, photo slots, sample photos, texts and published versions' },
   { id: 'checklist_edit', label: 'Checklist Manager (Edit Draft)', category: 'Checklist CMS', description: 'Edit the checklist draft and upload sample photos (needs View). Drivers are not affected until published' },
   { id: 'checklist_publish', label: 'Checklist Manager (Publish)', category: 'Checklist CMS', description: 'Publish the checklist draft to all drivers (needs View). Every publish is versioned and logged' },
+  { id: 'email_reports', label: 'Email Reports', category: 'System', description: 'Daily missing-inspection email: schedule, format, working days, holidays, recipients and send log' },
   { id: 'users', label: 'User Management & RBAC', category: 'System', description: 'Staff account provisioning, depot assignment, custom positions, and permission matrix' },
 ];
 
@@ -155,6 +156,10 @@ export interface RbacUser {
   role: string;          // corresponds to role name
   assignedDepot: string; // 'ALL', one depot code ('BL'), or several for Senior / Executive SPV ('BL,KL')
   active: boolean;
+  /** Work email, used for the scheduled email reports */
+  email?: string;
+  /** Receives the daily email reports for their assigned depot(s) */
+  receiveReports?: boolean;
   createdAt: string;
   lastLogin?: string;
 }

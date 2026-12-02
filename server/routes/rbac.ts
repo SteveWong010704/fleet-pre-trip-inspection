@@ -70,8 +70,8 @@ export function registerRbacRoutes(app: express.Express) {
 
   app.post('/api/rbac/users', requireUsers, async (req, res) => {
     try {
-      const { username, name, password, role, assignedDepot } = req.body;
-      const user = await createRbacUser({ username, name, password, role, assignedDepot }, actorOf(req));
+      const { username, name, password, role, assignedDepot, email, receiveReports } = req.body;
+      const user = await createRbacUser({ username, name, password, role, assignedDepot, email, receiveReports }, actorOf(req));
       res.status(201).json({ success: true, user });
     } catch (err: any) {
       res.status(errorStatus(err)).json({ success: false, error: err.message });
@@ -80,8 +80,8 @@ export function registerRbacRoutes(app: express.Express) {
 
   app.put('/api/rbac/users/:username', requireUsers, async (req, res) => {
     try {
-      const { name, password, role, assignedDepot, active } = req.body;
-      const user = await updateRbacUser(req.params.username, { name, password, role, assignedDepot, active }, actorOf(req));
+      const { name, password, role, assignedDepot, active, email, receiveReports } = req.body;
+      const user = await updateRbacUser(req.params.username, { name, password, role, assignedDepot, active, email, receiveReports }, actorOf(req));
       res.json({ success: true, user });
     } catch (err: any) {
       res.status(errorStatus(err)).json({ success: false, error: err.message });

@@ -752,6 +752,8 @@ export async function createRbacUserApi(data: {
   password?: string;
   role: string;
   assignedDepot: string;
+  email?: string;
+  receiveReports?: boolean;
 }): Promise<RbacUser> {
   const res = await authFetch('/api/rbac/users', {
     method: 'POST',
@@ -771,6 +773,8 @@ export async function updateRbacUserApi(
     role?: string;
     assignedDepot?: string;
     active?: boolean;
+    email?: string;
+    receiveReports?: boolean;
   }
 ): Promise<RbacUser> {
   const res = await authFetch(`/api/rbac/users/${encodeURIComponent(username)}`, {
@@ -930,3 +934,41 @@ export const publishChecklistApi = (expectedRevision: number, note: string) =>
   checklistCall<ChecklistAdminState>('/api/checklist/publish', jsonInit('POST', { expectedRevision, note }));
 export const uploadChecklistSamplePhotoApi = (dataUrl: string) =>
   checklistCall<{ url: string }>('/api/checklist/sample-photo', jsonInit('POST', { dataUrl })).then((d) => d.url);
+
+// ================= Email reports =================
+
+async function emailCall<T = any>(url: string, init?: RequestInit): Promise<T> {
+  const res = await authFetch(url, init);
+  let d: any = null;
+  try {
+    d = await res.json();
+  } catch {}
+  if (!res.ok || !d?.success) throw new Error(d?.error || d?.message || `Request failed (${res.status})`);
+  return d as T;
+}
+const emailJson = (method: string, body: unknown): RequestInit => ({
+  method,
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify(body),
+});
+
+export const fetchEmailReports = () => emailCall('/api/email-reports');
+export const saveEmailReportSettingsApi = (settings: unknown) => emailCall('/api/email-reports/settings', emailJson('PUT', { settings }));
+export const previewEmailReportApi = (date: string, depots: string, scheduleId?: string) =>
+  emailCall('/api/email-reports/preview', emailJson('POST', { date, depots, scheduleId }));
+export const sendTestEmailApi = (to: string) => emailCall('/api/email-reports/test', emailJson('POST', { to }));
+export const sendEmailReportNowApi = (scheduleId: string, date: string, to?: string, ignoreNonWorkingDay?: boolean) =>
+  emailCall('/api/email-reports/send-now', emailJson('POST', { scheduleId, date, to, ignoreNonWorkingDay }));
+
+/** Downloads the report file (needs the session token, so not a plain link) */
+export async function downloadEmailReportFile(date: string, depots: string, format: 'xlsx' | 'csv') {
+  const res = await authFetch(`/api/email-reports/download?date=${encodeURIComponent(date)}&depots=${encodeURIComponent(depots)}&format=${format}`);
+  if (!res.ok) throw new Error(`Download failed (${res.status})`);
+  const name = /filename="([^"]+)"/.exec(res.headers.get('Content-Disposition') || '')?.[1] || `missing_inspection_${date}.${format}`;
+  const url = URL.createObjectURL(await res.blob());
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+}

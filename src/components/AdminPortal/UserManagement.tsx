@@ -68,6 +68,8 @@ export const UserManagement: React.FC = () => {
     active: true,
     // Editing: the password is only changed when the admin explicitly ticks "Change password"
     changePassword: false,
+    email: '',
+    receiveReports: false,
   });
   const [showPassword, setShowPassword] = useState<boolean>(false);
   const [userModalSubmitting, setUserModalSubmitting] = useState<boolean>(false);
@@ -152,6 +154,8 @@ export const UserManagement: React.FC = () => {
       assignedDepot: '',
       active: true,
       changePassword: true,
+      email: '',
+      receiveReports: false,
     });
     setShowPassword(false);
     setShowUserModal(true);
@@ -168,6 +172,8 @@ export const UserManagement: React.FC = () => {
       assignedDepot: user.assignedDepot || 'ALL',
       active: user.active,
       changePassword: false,
+      email: user.email || '',
+      receiveReports: Boolean(user.receiveReports),
     });
     setShowPassword(false);
     setShowUserModal(true);
@@ -190,6 +196,10 @@ export const UserManagement: React.FC = () => {
       alert('Password must be at least 4 characters long');
       return;
     }
+    if (userFormData.receiveReports && !userFormData.email.trim()) {
+      alert('Enter an email address to receive the daily reports');
+      return;
+    }
     if (!userFormData.role) {
       alert('Select a Position / Role');
       return;
@@ -208,6 +218,8 @@ export const UserManagement: React.FC = () => {
           role: userFormData.role,
           assignedDepot: userFormData.assignedDepot,
           active: userFormData.active,
+          email: userFormData.email.trim(),
+          receiveReports: userFormData.receiveReports,
         });
         showNotification(`User account @${editingUser.username} updated successfully!`);
       } else {
@@ -217,6 +229,8 @@ export const UserManagement: React.FC = () => {
           password: userFormData.password.trim(),
           role: userFormData.role,
           assignedDepot: userFormData.assignedDepot,
+          email: userFormData.email.trim(),
+          receiveReports: userFormData.receiveReports,
         });
         showNotification(`New user @${userFormData.username.trim()} provisioned successfully!`);
       }
@@ -653,6 +667,11 @@ export const UserManagement: React.FC = () => {
                           <Building2 className="w-3 h-3 text-slate-500" />
                           <span>{parseAssignedDepots(user.assignedDepot).join(', ') || 'ALL'}</span>
                         </span>
+                        {user.receiveReports && user.email && (
+                          <div className="mt-1 text-[10px] font-semibold text-emerald-700" title={user.email}>
+                            ✉ Daily report
+                          </div>
+                        )}
                       </td>
 
                       {/* Status */}
@@ -918,6 +937,37 @@ export const UserManagement: React.FC = () => {
                   className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 font-medium"
                 />
               </div>
+
+              {/* Email + daily report toggle */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+                <div className="space-y-1 sm:col-span-2">
+                  <label className="block font-bold text-slate-700">Email (optional)</label>
+                  <input
+                    type="email"
+                    value={userFormData.email}
+                    autoComplete="off"
+                    data-testid="user-email"
+                    onChange={(e) => setUserFormData((prev) => ({ ...prev, email: e.target.value }))}
+                    placeholder="e.g. name@company.com.my"
+                    className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 font-medium"
+                  />
+                </div>
+                <label className="flex items-center gap-2 cursor-pointer select-none rounded-xl border border-slate-200 bg-slate-50 px-3 py-2">
+                  <input
+                    type="checkbox"
+                    data-testid="user-receive-reports"
+                    checked={userFormData.receiveReports}
+                    onChange={(e) => setUserFormData((prev) => ({ ...prev, receiveReports: e.target.checked }))}
+                    className="w-4 h-4 text-blue-600 rounded focus:ring-blue-500"
+                  />
+                  <span className="font-semibold text-slate-800 text-xs">Email daily reports</span>
+                </label>
+              </div>
+              {userFormData.receiveReports && (
+                <p className="-mt-2 text-[10px] text-slate-500">
+                  Gets the daily missing-inspection report for the depot(s) assigned below (ALL = every depot).
+                </p>
+              )}
 
               {/* Password: required when creating; when editing, only changed on request so the
                   admin never has to type (or accidentally overwrite) the user's own password */}

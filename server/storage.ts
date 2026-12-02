@@ -373,11 +373,20 @@ export function initStore() {
         }
       }).catch(err => {
         console.warn('[MSSQL Connection Warning] Startup connection failed, running on local cache:', err);
+      }).finally(() => {
+        startupSyncFinished = true;
       });
     }
   } catch (err) {
     console.error('[Storage Error]', err);
   }
+}
+
+// False while the start-up sync with SQL Server is still running. Scheduled emails wait for it,
+// so a report is never built from half-loaded data.
+let startupSyncFinished = process.env.DB_TYPE === 'json';
+export function isStartupSyncFinished(): boolean {
+  return startupSyncFinished;
 }
 
 let saveDebounceTimer: NodeJS.Timeout | null = null;
@@ -2354,6 +2363,32 @@ export interface UninspectedDriversReportResult {
       phone: string;
     }[];
   }[];
+}
+
+/**
+ * "When did this driver last inspect?" for reports: latest Malaysia calendar date on or before
+ * `onOrBefore`, looked up by any identity (employee ID, login ID or name). Built once per call.
+ */
+export function getLatestInspectionDateIndex(onOrBefore: string): (identities: string[]) => string | undefined {
+  const norm = (value: unknown) =>
+    String(value ?? '').normalize('NFKC').trim().toUpperCase().replace(/\.0+$/, '').replace(/[^A-Z0-9]/g, '');
+  const latest = new Map<string, string>();
+  for (const insp of memoryStore.inspections) {
+    const d = getCalendarDateString(insp);
+    if (!d || d > onOrBefore) continue;
+    for (const id of [insp.driverId, insp.driverName]) {
+      const key = norm(id);
+      if (key && (latest.get(key) || '') < d) latest.set(key, d);
+    }
+  }
+  return (identities) => {
+    let best: string | undefined;
+    for (const id of identities) {
+      const d = latest.get(norm(id));
+      if (d && (!best || d > best)) best = d;
+    }
+    return best;
+  };
 }
 
 export function getUninspectedDriversReport(filters?: {
