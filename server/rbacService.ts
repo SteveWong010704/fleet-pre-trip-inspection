@@ -407,6 +407,10 @@ export async function createRbacUser(data: {
     throw new RbacForbiddenError('Only a Global Admin can create another Global Admin');
   }
 
+  if (data.receiveReports && !normalizeStaffEmail(data.email)) {
+    throw new Error('Enter an email address to receive the daily reports');
+  }
+
   const newUser: RbacUser = {
     username: cleanUsername,
     name: cleanName,
@@ -470,6 +474,10 @@ export async function updateRbacUser(
     nextRole
   );
   const nextEmail = updates.email !== undefined ? normalizeStaffEmail(updates.email) : user.email || '';
+  const nextReports = typeof updates.receiveReports === 'boolean' ? updates.receiveReports : Boolean(user.receiveReports);
+  if (nextReports && !nextEmail) {
+    throw new Error('Enter an email address to receive the daily reports');
+  }
 
   if (updates.name) {
     user.name = updates.name.trim();

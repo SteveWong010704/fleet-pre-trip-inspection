@@ -373,11 +373,20 @@ export function initStore() {
         }
       }).catch(err => {
         console.warn('[MSSQL Connection Warning] Startup connection failed, running on local cache:', err);
+      }).finally(() => {
+        startupSyncFinished = true;
       });
     }
   } catch (err) {
     console.error('[Storage Error]', err);
   }
+}
+
+// False while the start-up sync with SQL Server is still running. Scheduled emails wait for it,
+// so a report is never built from half-loaded data.
+let startupSyncFinished = process.env.DB_TYPE === 'json';
+export function isStartupSyncFinished(): boolean {
+  return startupSyncFinished;
 }
 
 let saveDebounceTimer: NodeJS.Timeout | null = null;

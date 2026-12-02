@@ -57,6 +57,30 @@ Copy `.env.example` to `.env` if needed:
 cp .env.example .env
 ```
 
+### Daily email report (who did not do the inspection)
+
+The **Email Reports** tab and the **Email daily reports** toggle in User Management send each person the
+missing-inspection report for the depot(s) assigned to them. To really send mail, add the mailbox that
+sends it to `.env` (the password is never shown in the web app) and restart:
+
+```
+MAIL_HOST=smtp.office365.com     # your mail provider's SMTP server
+MAIL_PORT=587
+MAIL_SECURE=false                # true only for port 465
+MAIL_USER=sender@your-company.com
+MAIL_PASSWORD=...
+MAIL_FROM=sender@your-company.com
+MAIL_FROM_NAME=Fleet Inspection System
+```
+
+- Microsoft 365: the mailbox needs "Authenticated SMTP" turned on (and an App Password if MFA is on).
+- `MAIL_HOST=json` is a test mode: messages are built and logged but never sent.
+- Default: every day 07:00 Malaysia time, about the day before, Monday-Saturday, Excel attached. Sundays and the
+  public holidays you enter are not reported (so there is no email on Monday morning).
+- A send that fails is retried every 10 minutes (4 tries); nobody gets the same email twice. A new or changed
+  schedule starts at its next time. Use "Send now" for an immediate send.
+- Settings and the send log are in `data/email_reports.json` (also in the daily backup).
+
 ### Running the Application
 
 ```bash

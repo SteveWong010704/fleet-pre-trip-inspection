@@ -57,11 +57,18 @@ interface LogEntry {
   status: 'sent' | 'failed' | 'skipped';
   detail: string;
 }
+interface RunInfo {
+  date: string;
+  sent: string[];
+  attempts: number;
+  done: boolean;
+  note?: string;
+}
 interface State {
   settings: Settings;
-  lastRun: Record<string, string>;
+  runs: Record<string, RunInfo>;
   log: LogEntry[];
-  mail: { configured: boolean; host: string; port: number; from: string; user: string; hasPassword: boolean };
+  mail: { configured: boolean; testMode: boolean; host: string; port: number; from: string; user: string; hasPassword: boolean };
   recipients: Record<string, { email: string; depots: string[]; source: string }[]>;
   depots: string[];
   now: { date: string; time: string; dayOfWeek: number };
@@ -257,13 +264,26 @@ export const EmailReports: React.FC = () => {
           icon={Mail}
           subtitle="Set in the server's .env file (MAIL_HOST, MAIL_USER, MAIL_PASSWORD). The password is never shown here."
           right={
-            mail.configured ? (
+            mail.testMode ? (
+              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-violet-100 text-violet-800 border border-violet-200">TEST mode</span>
+            ) : mail.configured ? (
               <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">Set up</span>
             ) : (
               <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-200">Not set up</span>
             )
           }
         >
+          {mail.testMode && (
+            <p className="text-[11px] font-bold text-violet-800 bg-violet-50 border border-violet-200 rounded-lg p-2" data-testid="mail-test-mode">
+              TEST mode (MAIL_HOST=json): emails are made and logged but NOT really sent. Change MAIL_HOST in .env to send for real.
+            </p>
+          )}
+          {!mail.configured && (
+            <p className="text-[11px] font-bold text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-2" data-testid="mail-not-set-up">
+              Nothing can be sent yet. Add MAIL_HOST, MAIL_USER, MAIL_PASSWORD (and MAIL_FROM) to the server&apos;s .env and restart. Until then the schedule
+              only writes a note to the log; when it is fixed the same day&apos;s report is sent after the restart.
+            </p>
+          )}
           <dl className="grid grid-cols-3 gap-2 text-xs">
             <div>
               <dt className="text-[10px] font-bold text-slate-400 uppercase">Server</dt>
@@ -358,7 +378,12 @@ export const EmailReports: React.FC = () => {
             key={s.id}
             title={s.name}
             icon={Clock}
-            subtitle={`Last run: ${state.lastRun[s.id] || 'never'}`}
+            subtitle={(() => {
+              const run = state.runs[s.id];
+              if (!run) return 'Not run yet';
+              const status = run.done ? (run.note ? run.note : `done, ${run.sent.length} handled`) : `in progress, try ${run.attempts} of 4`;
+              return `Last run: ${run.date} (${status})`;
+            })()}
             right={
               <label className="flex items-center gap-1.5 text-xs font-bold cursor-pointer select-none">
                 <input type="checkbox" checked={s.enabled} onChange={(e) => setSchedule(i, { enabled: e.target.checked })} className="w-4 h-4 accent-blue-600" />
@@ -415,6 +440,11 @@ export const EmailReports: React.FC = () => {
                 <input type="checkbox" checked={s.sendWhenAllDone} onChange={(e) => setSchedule(i, { sendWhenAllDone: e.target.checked })} className="w-4 h-4 accent-blue-600" />
                 Send even when all completed
               </label>
+              <p className="md:col-span-4 -mt-1 text-[10px] text-slate-500">
+                A new or changed schedule starts at its next time: nothing is sent for a time that has already passed today (use &quot;Send now&quot; below for that).
+                If a send fails it is tried again every 10 minutes, up to 4 times, and nobody gets the same email twice.
+                The report is about the working day before, so there is none on Monday morning (Sunday is not a working day); Saturday&apos;s report comes on Sunday.
+              </p>
               <Field label="Subject" className="md:col-span-4" hint="{date} {depots} {missing} {total} are filled in automatically.">
                 <input className={inputCls} value={s.subject} onChange={(e) => setSchedule(i, { subject: e.target.value })} />
               </Field>

@@ -94,6 +94,25 @@ test('staff email: invalid addresses are refused; the toggle is saved', async ()
   await api(srv.base, 'PUT', '/api/rbac/users/ze1boss', { token: admin, body: { receiveReports: true } });
 });
 
+test('the daily-report toggle needs an email address (server side too)', async () => {
+  const noEmail = await api(srv.base, 'POST', '/api/rbac/users', {
+    token: admin,
+    body: { username: 'noaddr', name: 'No Addr', password: 'noaddr-pass-1', role: 'Logistic Admin', assignedDepot: 'ZE1', receiveReports: true },
+  });
+  assert.equal(noEmail.status, 400);
+  assert.match(noEmail.json.error, /email address/);
+  // removing the address while the toggle is on is refused as well, and changes nothing
+  const bad = await api(srv.base, 'PUT', '/api/rbac/users/ze1boss', { token: admin, body: { email: '' } });
+  assert.equal(bad.status, 400);
+  const u = (await api(srv.base, 'GET', '/api/rbac/users', { token: admin })).json.users.find((x: any) => x.username === 'ze1boss');
+  assert.equal(u.email, 'boss.ze1@example.com');
+  assert.equal(u.receiveReports, true);
+  // turning the toggle off and the address off together is fine
+  const ok = await api(srv.base, 'PUT', '/api/rbac/users/ze1boss', { token: admin, body: { email: '', receiveReports: false } });
+  assert.equal(ok.status, 200);
+  await api(srv.base, 'PUT', '/api/rbac/users/ze1boss', { token: admin, body: { email: 'boss.ze1@example.com', receiveReports: true } });
+});
+
 test('the report lists who did not inspect, per depot, every designation', async () => {
   const r = await api(srv.base, 'POST', '/api/email-reports/preview', { token: admin, body: { date: today, depots: 'ZE1,ZE2,ZE3' } });
   assert.equal(r.status, 200, JSON.stringify(r.json));
@@ -164,4 +183,71 @@ test('test email: built and logged', async () => {
   const r = await api(srv.base, 'POST', '/api/email-reports/test', { token: admin, body: { to: 'it@example.com' } });
   assert.equal(r.status, 200);
   assert.equal(r.json.entry.status, 'sent');
+});
+
+// ---------------- report content fixes ----------------
+
+test('a driver covering several depots is listed under each but counted once in the total', async () => {
+  await driver('M10', 'ZE5');
+  const spv = await api(srv.base, 'POST', '/api/drivers/create', {
+    token: admin,
+    body: { loginId: 'M11', employeeId: 'EM11', name: 'Shared Senior', password: 'pw-M11', designation: 'SENIOR SPV', depot: 'ZE5', depots: 'ZE5,ZE6' },
+  });
+  assert.equal(spv.status, 200);
+  await driver('M12', 'ZE6');
+  const r = await api(srv.base, 'POST', '/api/email-reports/preview', { token: admin, body: { date: today, depots: 'ZE5,ZE6' } });
+  const rep = r.json.report;
+  const by = Object.fromEntries(rep.depots.map((d: any) => [d.depot, d]));
+  assert.equal(by.ZE5.totalDrivers, 2); // M10 + the senior
+  assert.equal(by.ZE6.totalDrivers, 2); // M12 + the senior
+  assert.equal(rep.totals.drivers, 3); // not 4
+  assert.equal(rep.totals.missing, 3);
+  assert.equal(rep.hasSharedDrivers, true);
+  assert.match(r.json.html, /counted once in the total/);
+  assert.match(r.json.html, /<b>Total<\/b>/);
+  // the Excel summary carries the same total row
+  const res = await fetch(`${srv.base}/api/email-reports/download?date=${today}&depots=ZE5,ZE6&format=xlsx`, { headers: { Authorization: `Bearer ${admin}` } });
+  const book = XLSX.read(Buffer.from(await res.arrayBuffer()), { type: 'buffer' });
+  const total = XLSX.utils.sheet_to_json<any>(book.Sheets['Summary']).find((x) => x.Depot === 'TOTAL');
+  assert.equal(total.Drivers, 3);
+});
+
+test('a depot with no active driver is skipped, not mailed as "all completed"', async () => {
+  await saveSettings((s) => (s.schedules[0].extraRecipients = [{ email: 'nobody-depot@example.com', depots: 'ZZNONE' }]));
+  const r = await api(srv.base, 'POST', '/api/email-reports/send-now', { token: admin, body: { scheduleId: 'daily_missing_inspection', date: today } });
+  const entry = r.json.results.find((x: any) => x.to === 'nobody-depot@example.com');
+  assert.equal(entry.status, 'skipped');
+  assert.match(entry.detail, /No active drivers/);
+  await saveSettings((s) => (s.schedules[0].extraRecipients = []));
+});
+
+test('CSV: names that Excel would run as a formula are stored as text; phone numbers are untouched', async () => {
+  const bad = await api(srv.base, 'POST', '/api/drivers/create', {
+    token: admin,
+    body: { loginId: 'M20', employeeId: 'EM20', name: '=HYPERLINK("http://evil.example","x")', password: 'pw-M20', designation: 'DRIVER', depot: 'ZE8', phone: '+60 12-345 6789' },
+  });
+  assert.equal(bad.status, 200);
+  const res = await fetch(`${srv.base}/api/email-reports/download?date=${today}&depots=ZE8&format=csv`, { headers: { Authorization: `Bearer ${admin}` } });
+  const csv = await res.text();
+  assert.match(csv, /'=HYPERLINK/);
+  assert.doesNotMatch(csv, /(^|,)"?=HYPERLINK/m);
+  assert.match(csv, /\+60 12-345 6789/);
+  assert.doesNotMatch(csv, /'\+60/);
+});
+
+test('the subject says "N depots" when there are many, and never breaks on odd input', async () => {
+  const { reportSubject } = await import('../server/emailReportService');
+  const many: any = { date: '2026-12-07', depots: ['A', 'B', 'C', 'D', 'E', 'F'].map((d) => ({ depot: d })), totals: { missing: 7, drivers: 40 } };
+  assert.equal(reportSubject('{date} — {depots}: {missing}/{total}', many), '07/12/2026 — 6 depots: 7/40');
+  const few: any = { date: '2026-12-07', depots: [{ depot: 'BL' }, { depot: 'KL' }], totals: { missing: 1, drivers: 9 } };
+  assert.equal(reportSubject('{depots}', few), 'BL, KL');
+  assert.equal(reportSubject('{depots}', { ...few, depots: [] }), 'No depots');
+});
+
+test('the settings screen can tell whether mail is in test mode', async () => {
+  const s = await state();
+  assert.equal(s.mail.testMode, true); // the test server runs with MAIL_HOST=json
+  assert.equal(s.mail.configured, true);
+  assert.equal(s.mail.hasPassword, false);
+  assert.ok(!JSON.stringify(s.mail).includes('MAIL_PASSWORD'));
 });
