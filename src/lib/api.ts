@@ -954,17 +954,26 @@ const emailJson = (method: string, body: unknown): RequestInit => ({
 
 export const fetchEmailReports = () => emailCall('/api/email-reports');
 export const saveEmailReportSettingsApi = (settings: unknown) => emailCall('/api/email-reports/settings', emailJson('PUT', { settings }));
-export const previewEmailReportApi = (date: string, depots: string, scheduleId?: string) =>
-  emailCall('/api/email-reports/preview', emailJson('POST', { date, depots, scheduleId }));
-export const sendTestEmailApi = (to: string) => emailCall('/api/email-reports/test', emailJson('POST', { to }));
-export const sendEmailReportNowApi = (scheduleId: string, date: string, to?: string, ignoreNonWorkingDay?: boolean) =>
-  emailCall('/api/email-reports/send-now', emailJson('POST', { scheduleId, date, to, ignoreNonWorkingDay }));
+export const saveEmailTemplateApi = (template: unknown) => emailCall('/api/email-reports/templates', emailJson('POST', { template }));
+export const deleteEmailTemplateApi = (id: string) => emailCall(`/api/email-reports/templates/${encodeURIComponent(id)}`, { method: 'DELETE' });
+export const previewEmailTemplateApi = (body: { template: unknown; scope: unknown; period: unknown; username?: string; subject?: string }) =>
+  emailCall('/api/email-reports/preview', emailJson('POST', body));
+/** A test email goes to a staff member who has an email address (never to a typed address) */
+export const sendTestEmailApi = (username: string) => emailCall('/api/email-reports/test', emailJson('POST', { username }));
+export const sendEmailReportNowApi = (scheduleId: string, opts: { username?: string; period?: unknown } = {}) =>
+  emailCall('/api/email-reports/send-now', emailJson('POST', { scheduleId, ...opts }));
 
 /** Downloads the report file (needs the session token, so not a plain link) */
-export async function downloadEmailReportFile(date: string, depots: string, format: 'xlsx' | 'csv') {
-  const res = await authFetch(`/api/email-reports/download?date=${encodeURIComponent(date)}&depots=${encodeURIComponent(depots)}&format=${format}`);
-  if (!res.ok) throw new Error(`Download failed (${res.status})`);
-  const name = /filename="([^"]+)"/.exec(res.headers.get('Content-Disposition') || '')?.[1] || `missing_inspection_${date}.${format}`;
+export async function downloadEmailReportFile(body: { scheduleId?: string; template?: unknown; scope: unknown; period: unknown; username?: string; format: 'xlsx' | 'csv' }) {
+  const res = await authFetch('/api/email-reports/export', emailJson('POST', body));
+  if (!res.ok) {
+    let msg = `Download failed (${res.status})`;
+    try {
+      msg = (await res.json())?.error || msg;
+    } catch {}
+    throw new Error(msg);
+  }
+  const name = /filename="([^"]+)"/.exec(res.headers.get('Content-Disposition') || '')?.[1] || `report.${body.format}`;
   const url = URL.createObjectURL(await res.blob());
   const a = document.createElement('a');
   a.href = url;
