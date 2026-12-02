@@ -668,6 +668,20 @@ export interface DailyDepotMetric {
   statusTier: 'Exceptional' | 'Compliant' | 'Needs Attention';
 }
 
+export interface RouteDailyMetric {
+  date: string;
+  depot: string;
+  /** Route code, e.g. BL01 */
+  route: string;
+  assignedVehicles: string[];
+  status: 'Inspected' | 'Not inspected';
+  totalInspections: number;
+  passedCount: number;
+  defectCount: number;
+  vehiclesInspected: string[];
+  drivers: string[];
+}
+
 export interface ExecutiveAnalyticsData {
   summary: {
     totalInspections: number;
@@ -689,6 +703,7 @@ export interface ExecutiveAnalyticsData {
   dailyTrends: DailyTrendPoint[];
   depotRankings: DepotRankingItem[];
   dailyDepotMetrics: DailyDepotMetric[];
+  routeDailyMetrics?: RouteDailyMetric[];
   defectHotspots: DefectHotspotItem[];
   recentDefectLogs: {
     id: string;
