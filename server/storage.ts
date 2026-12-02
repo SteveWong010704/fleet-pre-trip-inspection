@@ -2366,29 +2366,16 @@ export interface UninspectedDriversReportResult {
 }
 
 /**
- * "When did this driver last inspect?" for reports: latest Malaysia calendar date on or before
- * `onOrBefore`, looked up by any identity (employee ID, login ID or name). Built once per call.
+ * The one rule for matching an inspection to a driver: employee ID, login ID or name, ignoring
+ * case, spaces and punctuation (the same rule as the Uninspected Drivers audit).
  */
-export function getLatestInspectionDateIndex(onOrBefore: string): (identities: string[]) => string | undefined {
-  const norm = (value: unknown) =>
-    String(value ?? '').normalize('NFKC').trim().toUpperCase().replace(/\.0+$/, '').replace(/[^A-Z0-9]/g, '');
-  const latest = new Map<string, string>();
-  for (const insp of memoryStore.inspections) {
-    const d = getCalendarDateString(insp);
-    if (!d || d > onOrBefore) continue;
-    for (const id of [insp.driverId, insp.driverName]) {
-      const key = norm(id);
-      if (key && (latest.get(key) || '') < d) latest.set(key, d);
-    }
-  }
-  return (identities) => {
-    let best: string | undefined;
-    for (const id of identities) {
-      const d = latest.get(norm(id));
-      if (d && (!best || d > best)) best = d;
-    }
-    return best;
-  };
+export function normalizeIdentityKey(value: unknown): string {
+  return String(value ?? '').normalize('NFKC').trim().toUpperCase().replace(/\.0+$/, '').replace(/[^A-Z0-9]/g, '');
+}
+
+/** Read-only access to the live data for reports. Callers must not change what they get. */
+export function getReportingSnapshot(): { drivers: Driver[]; vehicles: Vehicle[]; inspections: InspectionRecord[] } {
+  return { drivers: memoryStore.drivers, vehicles: memoryStore.vehicles, inspections: memoryStore.inspections };
 }
 
 export function getUninspectedDriversReport(filters?: {
@@ -2439,13 +2426,7 @@ export function getUninspectedDriversReport(filters?: {
   // or punctuation still match the current driver.
   // Keep the calendar date as a separate key so an inspection on another day
   // can never satisfy the selected date.
-  const normalizeInspectionIdentity = (value: unknown): string =>
-    String(value ?? '')
-      .normalize('NFKC')
-      .trim()
-      .toUpperCase()
-      .replace(/\.0+$/, '')
-      .replace(/[^A-Z0-9]/g, '');
+  const normalizeInspectionIdentity = normalizeIdentityKey;
 
   const inspectionMap = new Map<string, Set<string>>();
 

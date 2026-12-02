@@ -24,10 +24,17 @@ before(async () => {
   process.env.DB_TYPE = 'json';
   process.env.MAIL_HOST = 'json';
   process.env.MAIL_FROM = 'reports@test.local';
+  process.env.ADMIN_PASSWORD = 'test-admin-pass-123';
   svc = await import('../server/emailReportService');
   const storage = await import('../server/storage');
+  const rbac = await import('../server/rbacService');
   // One driver who never inspects, in depot ZS1
   storage.createDriver({ loginId: 'S1', employeeId: 'ES1', name: 'Sched Driver', password: 'x', designation: 'SALESMAN', depot: 'ZS1' });
+  // Recipients are staff accounts: two people for depot ZS1 who receive the daily report
+  rbac.initRbacStore();
+  for (const u of ['good', 'bad']) {
+    await rbac.createRbacUser({ username: u, name: u.toUpperCase(), password: `${u}-pass-123`, role: 'Logistic Admin', assignedDepot: 'ZS1', email: `${u}@example.com`, receiveReports: true });
+  }
   svc.setMailSenderForTests(async (m) => {
     if (failFor.has(m.to)) throw new Error('SMTP connection refused');
     sent.push({ to: m.to, subject: m.subject });
@@ -44,22 +51,13 @@ after(() => {
   });
 });
 
-const withRecipients = (settings = svc.getEmailReportState().settings) => {
-  const s = JSON.parse(JSON.stringify(settings));
-  s.schedules[0].extraRecipients = [
-    { email: 'good@example.com', depots: 'ZS1' },
-    { email: 'bad@example.com', depots: 'ZS1' },
-  ];
-  return s;
-};
-
 test('first start: a send time that has already passed today is NOT sent retroactively', async () => {
   const now = at('2026-12-07T23:05:00Z'); // Tuesday 08 Dec 07:05 Malaysia
   svc.loadEmailReportState(now);
   assert.equal(run().done, true);
   assert.match(run().note || '', /First start/);
-  svc.saveEmailReportSettings(withRecipients(), now); // recipients are not "timing": still no catch-up
-  await svc.runDueSchedules(now);
+  await svc.runDueSchedules(now); // the two staff members already have the toggle on: still no catch-up
+  assert.equal(svc.getEmailReportState().recipients.daily_missing_inspection.length, 2);
   assert.equal(sent.length, 0);
 });
 

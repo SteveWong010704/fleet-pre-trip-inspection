@@ -1,68 +1,65 @@
 /**
- * Email reports: the daily "who did not do an inspection" report per depot.
+ * Email reports: schedules, templates, recipients and sending.
  *
- * - Settings, per-day run state and the send log live in data/email_reports.json.
+ * - Settings, custom templates, per-day run state and the send log live in data/email_reports.json.
  * - Mail is sent through SMTP configured in .env (MAIL_HOST, MAIL_USER, MAIL_PASSWORD ...);
  *   the password is never stored in the web app or in git.
+ * - Recipients are always staff accounts (their email is kept in User Management): a schedule
+ *   either mails everybody with the "Email daily reports" toggle on, or only the staff ticked in
+ *   it. Each person only receives the depots assigned to him, whatever the template asks for.
  * - A scheduler checks once a minute (Malaysia time). A schedule runs at most once a day.
- *   Recipients whose mail failed are retried (every 10 minutes, at most 4 tries) and nobody
- *   who already got the mail gets it twice. If the server was off at the set time the
- *   report goes out when it is back (the same day); a freshly installed or just-edited
- *   schedule never sends retroactively.
+ *   Recipients whose mail failed are retried (every 10 minutes, at most 4 tries) and nobody who
+ *   already got the mail gets it twice. If the server was off at the set time the report goes out
+ *   when it is back (the same day); a freshly installed or just-edited schedule never sends
+ *   retroactively.
  */
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
-import nodemailer from 'nodemailer';
+import nodemailer, { type Transporter } from 'nodemailer';
 import * as XLSX from 'xlsx';
-import { getUninspectedDriversReport, getLatestInspectionDateIndex, getDrivers, isStartupSyncFinished } from './storage';
-import { getDepots } from './operationsService';
-import { getRbacUsers, normalizeStaffEmail } from './rbacService';
-import { getDriverDepots, parseAssignedDepots } from '../src/types';
+import { getDrivers, isStartupSyncFinished } from './storage';
+import { getDepots, getRegions } from './operationsService';
+import { getRbacUsers } from './rbacService';
+import { parseAssignedDepots } from '../src/types';
+import {
+  BUILT_IN_TEMPLATES,
+  DEFAULT_SUBJECT,
+  DEFAULT_TEMPLATE_ID,
+  LIMITS,
+  MAX_RECIPIENTS,
+  SCHEDULE_PERIODS,
+  defaultPeriod,
+  defaultScope,
+  fillVariables,
+  normalizePeriod,
+  normalizeScope,
+  normalizeTemplate,
+  templateProblems,
+  type EmailPolicy,
+  type EmailReportSettings,
+  type EmailSchedule,
+  type EmailTemplate,
+  type PeriodFilter,
+  type ReportAttachment,
+  type ScheduleFrequency,
+  type ScopeFilter,
+} from '../src/lib/emailTemplateModel';
+import { ReportEngine, depotSetFromAssigned, resolvePeriod, type ReportPeriod } from './emailReportData';
+import { renderEmail, type ExportTable, type RenderedEmail } from './emailRender';
+import { dayOfWeek, malaysiaNow, WEEKDAY_NAMES, dateRange } from './malaysiaTime';
+
+export { malaysiaNow, addDays, dayOfWeek } from './malaysiaTime';
+export { DEFAULT_SUBJECT } from '../src/lib/emailTemplateModel';
+export type { EmailSchedule, EmailReportSettings, EmailPolicy } from '../src/lib/emailTemplateModel';
 
 const DATA_DIR = path.join(process.cwd(), 'data');
 const STORE_FILE = path.join(DATA_DIR, 'email_reports.json');
 const LOG_LIMIT = 500;
 const MAX_ATTEMPTS = 4;
 const RETRY_AFTER_MS = 10 * 60_000;
-const UNASSIGNED = 'NO DEPOT';
 
 // ---------------------------------------------------------------- types
-
-export type ReportAttachment = 'xlsx' | 'csv' | 'none';
-export type ScheduleFrequency = 'daily' | 'weekly' | 'monthly';
-
-export interface EmailSchedule {
-  id: string;
-  name: string;
-  enabled: boolean;
-  reportType: 'missing_inspection';
-  /** HH:MM, Malaysia time */
-  time: string;
-  frequency: ScheduleFrequency;
-  /** weekly: 0 = Sunday ... 6 = Saturday */
-  weekday: number;
-  /** monthly: 1 - 28 */
-  monthDay: number;
-  /** Which day the report is about */
-  dataDay: 'yesterday' | 'today';
-  includeBodyTable: boolean;
-  attachment: ReportAttachment;
-  /** Also send when every driver inspected ("All completed") */
-  sendWhenAllDone: boolean;
-  /** {date} {depots} {missing} {total} are replaced */
-  subject: string;
-  /** People without a staff login: depots 'ALL' or 'BL,KL' */
-  extraRecipients: { email: string; depots: string }[];
-}
-
-export interface EmailReportSettings {
-  schedules: EmailSchedule[];
-  /** Days that count as working days (0 = Sunday ... 6 = Saturday) */
-  workDays: number[];
-  /** Days with no inspection expected (public holidays) */
-  holidays: { date: string; name: string }[];
-}
 
 export interface EmailSendLog {
   id: string;
@@ -90,6 +87,8 @@ export interface RunState {
 
 interface StoreState {
   settings: EmailReportSettings;
+  /** Templates made by the users (the built-in ones live in code) */
+  templates: EmailTemplate[];
   runs: Record<string, RunState>;
   /** Malaysia date on which "mail is not set up" was last written to the log */
   mailWarnDate: string;
@@ -102,34 +101,39 @@ export class EmailReportError extends Error {
   }
 }
 
+// ---------------------------------------------------------------- email addresses
+
+const EMAIL_RE = /^[^\s@]{1,64}@[^\s@]{1,190}\.[^\s@]{2,20}$/;
+
 // ---------------------------------------------------------------- defaults & store
 
-export const DEFAULT_SUBJECT = '[Missing Inspection] {date} — {depots}: {missing} not done';
+export const defaultPolicy = (): EmailPolicy => ({ hidePhoneNumbers: false, maxRowsPerTable: 100 });
 
 function defaultSchedule(): EmailSchedule {
   return {
     id: 'daily_missing_inspection',
     name: 'Daily missing inspection',
     enabled: true,
-    reportType: 'missing_inspection',
+    templateId: DEFAULT_TEMPLATE_ID,
+    scope: defaultScope(),
+    period: defaultPeriod(),
     time: '07:00',
     frequency: 'daily',
     weekday: 1,
     monthDay: 1,
-    dataDay: 'yesterday',
-    includeBodyTable: true,
     attachment: 'xlsx',
-    sendWhenAllDone: true,
     subject: DEFAULT_SUBJECT,
-    extraRecipients: [],
+    sendWhenNothingFound: true,
+    recipientMode: 'toggle',
+    recipientUsers: [],
   };
 }
 
 export function defaultEmailSettings(): EmailReportSettings {
-  return { schedules: [defaultSchedule()], workDays: [1, 2, 3, 4, 5, 6], holidays: [] };
+  return { schedules: [defaultSchedule()], workDays: [1, 2, 3, 4, 5, 6], holidays: [], policy: defaultPolicy() };
 }
 
-let state: StoreState = { settings: defaultEmailSettings(), runs: {}, mailWarnDate: '', log: [] };
+let state: StoreState = { settings: defaultEmailSettings(), templates: [], runs: {}, mailWarnDate: '', log: [] };
 
 function persist() {
   if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -154,15 +158,67 @@ function load() {
         ...(r.note ? { note: String(r.note).slice(0, 200) } : {}),
       };
     }
+    const templates = (Array.isArray(raw?.templates) ? raw.templates : [])
+      .slice(0, LIMITS.templates)
+      .map((t: any) => normalizeTemplate(t))
+      .filter((t: EmailTemplate) => !BUILT_IN_TEMPLATES.some((b) => b.id === t.id));
     state = {
-      settings: normalizeEmailSettings(raw?.settings || defaultEmailSettings()),
+      settings: normalizeEmailSettings(raw?.settings || defaultEmailSettings(), new Set([...BUILT_IN_TEMPLATES.map((t) => t.id), ...templates.map((t: EmailTemplate) => t.id)])),
+      templates,
       runs,
       mailWarnDate: String(raw?.mailWarnDate || ''),
       log: Array.isArray(raw?.log) ? raw.log.slice(0, LOG_LIMIT) : [],
     };
+    // The first version let people type extra addresses; recipients are staff accounts now. Say so in
+    // the log (once: the file is rewritten right away without them) so nobody silently stops receiving.
+    const legacy = (Array.isArray(raw?.settings?.schedules) ? raw.settings.schedules : []).flatMap((s: any) =>
+      (Array.isArray(s?.extraRecipients) ? s.extraRecipients : []).map((r: any) => ({ schedule: String(s?.name || s?.id || ''), email: String(r?.email || '') }))
+    ).filter((x: { email: string }) => x.email);
+    for (const x of legacy) {
+      addLog({
+        scheduleId: '-', scheduleName: x.schedule, reportDate: malaysiaNow().date, trigger: 'schedule', to: x.email, depots: '-', status: 'skipped',
+        detail: 'This typed-in address is no longer used. Add it to a staff account in User Management and turn on "Email daily reports" (or tick that person in the report).',
+      });
+    }
+    if (legacy.length) persist();
   } catch (err) {
     console.error('[Email Reports] Could not read email_reports.json, using defaults:', err);
   }
+}
+
+// ---------------------------------------------------------------- templates
+
+export const getAllTemplates = (): EmailTemplate[] => [...BUILT_IN_TEMPLATES, ...state.templates];
+const templateIds = () => new Set(getAllTemplates().map((t) => t.id));
+
+export function getTemplate(id: string): EmailTemplate | undefined {
+  return getAllTemplates().find((t) => t.id === id);
+}
+
+export function saveTemplate(input: unknown): EmailTemplate {
+  const template = normalizeTemplate(input);
+  if (BUILT_IN_TEMPLATES.some((b) => b.id === template.id)) {
+    throw new EmailReportError('The built-in templates cannot be changed. Make a copy and change the copy.');
+  }
+  const problems = templateProblems(template);
+  if (problems.length) throw new EmailReportError(problems.join(' '));
+  template.updatedAt = new Date().toISOString();
+  const index = state.templates.findIndex((t) => t.id === template.id);
+  if (index < 0 && state.templates.length >= LIMITS.templates) throw new EmailReportError(`At most ${LIMITS.templates} templates.`);
+  if (index >= 0) state.templates[index] = template;
+  else state.templates.push(template);
+  persist();
+  return template;
+}
+
+export function deleteTemplate(id: string) {
+  if (BUILT_IN_TEMPLATES.some((b) => b.id === id)) throw new EmailReportError('The built-in templates cannot be deleted.');
+  const user = state.settings.schedules.find((s) => s.templateId === id);
+  if (user) throw new EmailReportError(`The template is used by the report "${user.name}". Change that report first.`);
+  const before = state.templates.length;
+  state.templates = state.templates.filter((t) => t.id !== id);
+  if (state.templates.length === before) throw new EmailReportError('Template not found.', 404);
+  persist();
 }
 
 // ---------------------------------------------------------------- cleaning & validation
@@ -171,42 +227,44 @@ const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const str = (v: unknown, max: number) => String(v ?? '').trim().slice(0, max);
 
-/** Copies known fields with types enforced; throws EmailReportError with a readable message. */
-export function normalizeEmailSettings(input: any): EmailReportSettings {
+/**
+ * Copies known fields with types enforced; throws EmailReportError with a readable message.
+ * Also reads the first version of the settings (one schedule, extra email addresses): those
+ * addresses are not kept, recipients are staff accounts now.
+ */
+export function normalizeEmailSettings(input: any, knownTemplates: Set<string> = templateIds()): EmailReportSettings {
   const schedules: EmailSchedule[] = (Array.isArray(input?.schedules) ? input.schedules : []).slice(0, 10).map((s: any, i: number) => {
     const time = str(s?.time, 5) || '07:00';
-    if (!TIME_RE.test(time)) throw new EmailReportError(`Schedule ${i + 1}: the time must be HH:MM (24-hour).`);
+    if (!TIME_RE.test(time)) throw new EmailReportError(`Report ${i + 1}: the time must be HH:MM (24-hour).`);
+    const templateId = str(s?.templateId, 60) || DEFAULT_TEMPLATE_ID;
+    if (!knownTemplates.has(templateId)) throw new EmailReportError(`Report ${i + 1}: the template no longer exists.`);
     const frequency: ScheduleFrequency = s?.frequency === 'weekly' || s?.frequency === 'monthly' ? s.frequency : 'daily';
     const weekday = Math.trunc(Number(s?.weekday));
     const monthDay = Math.trunc(Number(s?.monthDay));
-    const extras = (Array.isArray(s?.extraRecipients) ? s.extraRecipients : []).slice(0, 50).map((r: any) => {
-      let email: string;
-      try {
-        email = normalizeStaffEmail(r?.email);
-      } catch (err: any) {
-        throw new EmailReportError(`Schedule ${i + 1}: ${err.message}.`);
-      }
-      const depots = parseAssignedDepots(str(r?.depots, 200));
-      return { email, depots: depots.length ? depots.join(',') : 'ALL' };
-    }).filter((r: { email: string }) => r.email);
+    // the first version had dataDay: 'yesterday' | 'today'
+    const period: PeriodFilter = s?.period ? normalizePeriod(s.period) : { type: s?.dataDay === 'today' ? 'today' : 'yesterday' };
+    if (!SCHEDULE_PERIODS.includes(period.type)) period.type = 'yesterday';
+    const recipientUsers = Array.from(new Set((Array.isArray(s?.recipientUsers) ? s.recipientUsers : []).map((u: any) => str(u, 40).toLowerCase()).filter(Boolean))) as string[];
+    if (recipientUsers.length > MAX_RECIPIENTS) throw new EmailReportError(`Report ${i + 1}: at most ${MAX_RECIPIENTS} recipients.`);
     return {
-      id: /^[a-z0-9_]{2,40}$/.test(String(s?.id || '')) ? String(s.id) : `schedule_${i + 1}`,
-      name: str(s?.name, 80) || `Schedule ${i + 1}`,
+      id: /^[a-z0-9_]{2,40}$/.test(String(s?.id || '')) ? String(s.id) : `schedule_${i + 1}_${Date.now().toString(36)}`,
+      name: str(s?.name, 80) || `Report ${i + 1}`,
       enabled: s?.enabled !== false,
-      reportType: 'missing_inspection' as const,
+      templateId,
+      scope: normalizeScope(s?.scope),
+      period,
       time,
       frequency,
       weekday: weekday >= 0 && weekday <= 6 ? weekday : 1,
       monthDay: monthDay >= 1 && monthDay <= 28 ? monthDay : 1,
-      dataDay: s?.dataDay === 'today' ? ('today' as const) : ('yesterday' as const),
-      includeBodyTable: s?.includeBodyTable !== false,
-      attachment: s?.attachment === 'csv' || s?.attachment === 'none' ? s.attachment : ('xlsx' as const),
-      sendWhenAllDone: s?.sendWhenAllDone !== false,
+      attachment: (s?.attachment === 'csv' || s?.attachment === 'none' ? s.attachment : 'xlsx') as ReportAttachment,
       subject: str(s?.subject, 200) || DEFAULT_SUBJECT,
-      extraRecipients: extras,
-    };
+      sendWhenNothingFound: s?.sendWhenNothingFound !== undefined ? s.sendWhenNothingFound !== false : s?.sendWhenAllDone !== false,
+      recipientMode: s?.recipientMode === 'pick' ? 'pick' : 'toggle',
+      recipientUsers,
+    } satisfies EmailSchedule;
   });
-  if (schedules.length === 0) throw new EmailReportError('There must be at least one schedule.');
+  if (schedules.length === 0) throw new EmailReportError('There must be at least one report.');
   const ids = new Set<string>();
   for (const s of schedules) {
     if (ids.has(s.id)) s.id = `${s.id}_${ids.size + 1}`;
@@ -224,323 +282,64 @@ export function normalizeEmailSettings(input: any): EmailReportSettings {
     return { date, name: str(h?.name, 80) || 'Public holiday' };
   });
   holidays.sort((a: { date: string }, b: { date: string }) => a.date.localeCompare(b.date));
-  return { schedules, workDays, holidays };
+  const rows = Math.trunc(Number(input?.policy?.maxRowsPerTable));
+  const policy: EmailPolicy = {
+    hidePhoneNumbers: Boolean(input?.policy?.hidePhoneNumbers),
+    maxRowsPerTable: Number.isFinite(rows) ? Math.min(LIMITS.rows, Math.max(5, rows)) : 100,
+  };
+  return { schedules, workDays, holidays, policy };
 }
 
-// ---------------------------------------------------------------- Malaysia time
-
-const KL_PARTS = new Intl.DateTimeFormat('en-CA', {
-  timeZone: 'Asia/Kuala_Lumpur',
-  year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
-});
-
-export function malaysiaNow(now: Date = new Date()) {
-  const p = Object.fromEntries(KL_PARTS.formatToParts(now).map((x) => [x.type, x.value]));
-  const date = `${p.year}-${p.month}-${p.day}`;
-  return { date, time: `${p.hour}:${p.minute}`, dayOfWeek: dayOfWeek(date), dayOfMonth: Number(p.day) };
-}
-
-export const dayOfWeek = (date: string) => new Date(`${date}T00:00:00Z`).getUTCDay();
-export const addDays = (date: string, days: number) =>
-  new Date(Date.parse(`${date}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
-const WEEKDAY = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+// ---------------------------------------------------------------- working days
 
 /** null when the date is a working day, otherwise why not */
 export function nonWorkingReason(date: string, settings: EmailReportSettings = state.settings): string | null {
   const holiday = settings.holidays.find((h) => h.date === date);
   if (holiday) return `Public holiday (${holiday.name})`;
-  if (!settings.workDays.includes(dayOfWeek(date))) return `${WEEKDAY[dayOfWeek(date)]} is not a working day`;
+  if (!settings.workDays.includes(dayOfWeek(date))) return `${WEEKDAY_NAMES[dayOfWeek(date)]} is not a working day`;
   return null;
 }
 
-// ---------------------------------------------------------------- the report
-
-export interface MissingDriverRow {
-  depot: string;
-  name: string;
-  employeeId: string;
-  loginId: string;
-  designation: string;
-  phone: string;
-  /** The truck this driver inspected most recently (not necessarily on the report day) */
-  lastVehicle: string;
-  lastInspection: string;
-}
-
-export interface DepotReport {
-  depot: string;
-  depotName: string;
-  totalDrivers: number;
-  inspected: number;
-  missing: MissingDriverRow[];
-  rate: number;
-}
-
-export interface MissingInspectionReport {
-  date: string;
-  depots: DepotReport[];
-  /** Every driver counted once, even when he covers several depots */
-  totals: { drivers: number; inspected: number; missing: number; rate: number };
-  /** Some driver (Senior / Executive SPV) appears under more than one depot */
-  hasSharedDrivers: boolean;
-}
-
-interface FullDriver {
-  key: string;
-  depots: string[];
-  missing: boolean;
-  row: Omit<MissingDriverRow, 'depot'>;
-}
-interface FullReport {
-  date: string;
-  drivers: FullDriver[];
-}
-
-/** Every depot that has drivers or exists in Manage Route, Depo, Region */
-export function getAllDepotCodes(): string[] {
-  const codes = new Set<string>();
-  try {
-    getDepots().forEach((d: any) => {
-      const c = String(d.code || d.id || '').trim().toUpperCase();
-      if (c) codes.add(c);
-    });
-  } catch {}
-  getDrivers({ status: 'A' }).forEach((d) => getDriverDepots(d).forEach((c) => codes.add(c)));
-  return [...codes].sort();
-}
-
-function depotNameOf(code: string): string {
-  try {
-    const d: any = getDepots().find((x: any) => String(x.code || x.id || '').toUpperCase() === code);
-    return (d?.name && String(d.name)) || code;
-  } catch {
-    return code;
-  }
-}
-
-/**
- * One scan of the inspections for `date`: every active driver, with the depots he covers and
- * whether he did an inspection. Built once per run and sliced per recipient, because the scan
- * reads every stored inspection.
- */
-export function buildFullReport(date: string): FullReport {
-  const lastDate = getLatestInspectionDateIndex(date);
-  const r = getUninspectedDriversReport({ dateFrom: date, dateTo: date, sortBy: 'name', sortOrder: 'asc' });
-  return {
-    date,
-    drivers: r.drivers.map((d) => {
-      const depots = String(d.depot || '').split(',').map((c) => c.trim().toUpperCase()).filter(Boolean);
-      return {
-        key: String(d.employeeId || d.loginId || d.name).toUpperCase(),
-        depots: depots.length ? depots : [UNASSIGNED],
-        missing: d.missedCount > 0,
-        row: {
-          name: d.name,
-          employeeId: d.employeeId,
-          loginId: d.loginId,
-          designation: d.designation,
-          phone: d.phone || '',
-          lastVehicle: d.assignedVehicle || '',
-          lastInspection: lastDate([d.employeeId, d.loginId, d.name]) || 'Never',
-        },
-      };
-    }),
-  };
-}
-
-/** The report for some depots (empty = every depot). Depots with no active driver are left out. */
-export function sliceReport(full: FullReport, depots: string[] = []): MissingInspectionReport {
-  const wanted = depots.length ? new Set(depots.map((d) => d.toUpperCase())) : null;
-  const codes = new Set<string>();
-  for (const d of full.drivers) for (const c of d.depots) if (!wanted || wanted.has(c)) codes.add(c);
-
-  const depotReports: DepotReport[] = [...codes].sort().map((code) => {
-    const inDepot = full.drivers.filter((d) => d.depots.includes(code));
-    const missing = inDepot.filter((d) => d.missing).map((d) => ({ depot: code, ...d.row }));
-    return {
-      depot: code,
-      depotName: depotNameOf(code),
-      totalDrivers: inDepot.length,
-      inspected: inDepot.length - missing.length,
-      missing,
-      rate: Math.round(((inDepot.length - missing.length) / inDepot.length) * 100),
-    };
-  });
-
-  let drivers = 0;
-  let missing = 0;
-  let hasSharedDrivers = false;
-  for (const d of full.drivers) {
-    const inside = d.depots.filter((c) => codes.has(c));
-    if (inside.length === 0) continue;
-    drivers += 1;
-    if (d.missing) missing += 1;
-    if (inside.length > 1) hasSharedDrivers = true;
-  }
-  return {
-    date: full.date,
-    depots: depotReports,
-    totals: { drivers, inspected: drivers - missing, missing, rate: drivers ? Math.round(((drivers - missing) / drivers) * 100) : 100 },
-    hasSharedDrivers,
-  };
-}
-
-export function buildMissingInspectionReport(date: string, depots: string[] = []): MissingInspectionReport {
-  return sliceReport(buildFullReport(date), depots);
-}
-
-const esc = (s: unknown) =>
-  String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
-const ddmmyyyy = (date: string) => date.split('-').reverse().join('/');
-
-export function reportSubject(template: string, report: MissingInspectionReport): string {
-  const codes = report.depots.map((d) => d.depot);
-  const depots = codes.length === 0 ? 'No depots' : codes.length > 4 ? `${codes.length} depots` : codes.join(', ');
-  return template
-    .replace(/\{date\}/g, ddmmyyyy(report.date))
-    .replace(/\{depots\}/g, depots)
-    .replace(/\{missing\}/g, String(report.totals.missing))
-    .replace(/\{total\}/g, String(report.totals.drivers));
-}
-
-/** Email body (inline styles only: email programs ignore <style>) */
-export function reportHtml(report: MissingInspectionReport, opts: { includeTable: boolean; attachmentName?: string }): string {
-  const th = 'style="text-align:left;padding:6px 8px;background:#f1f5f9;border:1px solid #e2e8f0;font-size:12px"';
-  const td = 'style="padding:6px 8px;border:1px solid #e2e8f0;font-size:12px"';
-  const parts: string[] = [];
-  parts.push(`<div style="font-family:Segoe UI,Arial,sans-serif;color:#0f172a;max-width:900px">`);
-  parts.push(`<h2 style="margin:0 0 4px;font-size:18px">Missing pre-trip inspection — ${esc(ddmmyyyy(report.date))} (${esc(WEEKDAY[dayOfWeek(report.date)])})</h2>`);
-  if (report.totals.missing === 0) {
-    parts.push(`<p style="margin:8px 0;padding:10px;background:#ecfdf5;border:1px solid #a7f3d0;color:#065f46;font-weight:bold">All completed ✓ 全部完成 — every driver did the inspection.</p>`);
-  } else {
-    parts.push(`<p style="margin:8px 0;color:#9f1239;font-weight:bold">${report.totals.missing} of ${report.totals.drivers} drivers did not do the inspection.</p>`);
-  }
-  if (opts.includeTable) {
-    parts.push(`<table style="border-collapse:collapse;margin:8px 0 16px"><tr><th ${th}>Depot</th><th ${th}>Drivers</th><th ${th}>Inspected</th><th ${th}>Not done</th><th ${th}>Completed</th></tr>`);
-    for (const d of report.depots) {
-      const color = d.missing.length ? '#9f1239' : '#065f46';
-      parts.push(
-        `<tr><td ${td}><b>${esc(d.depot)}</b>${d.depotName !== d.depot ? ` ${esc(d.depotName)}` : ''}</td><td ${td}>${d.totalDrivers}</td><td ${td}>${d.inspected}</td>` +
-          `<td ${td}><b style="color:${color}">${d.missing.length}</b></td><td ${td}>${d.missing.length ? `${d.rate}%` : 'All completed ✓'}</td></tr>`
-      );
-    }
-    if (report.depots.length > 1) {
-      parts.push(
-        `<tr><td ${td}><b>Total</b></td><td ${td}><b>${report.totals.drivers}</b></td><td ${td}><b>${report.totals.inspected}</b></td>` +
-          `<td ${td}><b>${report.totals.missing}</b></td><td ${td}><b>${report.totals.rate}%</b></td></tr>`
-      );
-    }
-    parts.push(`</table>`);
-    for (const d of report.depots.filter((x) => x.missing.length)) {
-      parts.push(`<h3 style="margin:12px 0 4px;font-size:14px">${esc(d.depot)} — not done (${d.missing.length})</h3>`);
-      parts.push(`<table style="border-collapse:collapse"><tr><th ${th}>Name</th><th ${th}>Employee ID</th><th ${th}>Designation</th><th ${th}>Phone</th><th ${th}>Last vehicle</th><th ${th}>Last inspection</th></tr>`);
-      for (const m of d.missing) {
-        parts.push(
-          `<tr><td ${td}>${esc(m.name)}</td><td ${td}>${esc(m.employeeId)}</td><td ${td}>${esc(m.designation)}</td><td ${td}>${esc(m.phone)}</td><td ${td}>${esc(m.lastVehicle)}</td>` +
-            `<td ${td}>${esc(m.lastInspection === 'Never' ? 'Never' : ddmmyyyy(m.lastInspection))}</td></tr>`
-        );
-      }
-      parts.push(`</table>`);
-    }
-  }
-  if (report.hasSharedDrivers) {
-    parts.push(`<p style="font-size:11px;color:#475569;margin-top:10px">Drivers who cover several depots (Senior / Executive SPV) are listed under each of their depots but counted once in the total.</p>`);
-  }
-  if (opts.attachmentName) parts.push(`<p style="font-size:12px;color:#475569">Attached: ${esc(opts.attachmentName)}</p>`);
-  parts.push(`<p style="font-size:11px;color:#94a3b8;margin-top:16px">Sent automatically by the Fleet Pre-Trip Inspection System. Only working days are reported: Sundays and public holidays are not.</p></div>`);
-  return parts.join('');
-}
-
-/** A cell that Excel would run as a formula (= @, or +/- not followed by a digit) is stored as text */
-const csvSafe = (v: unknown) => {
-  const s = String(v ?? '');
-  return /^[=@]/.test(s) || /^[+-](?![\d\s])/.test(s) ? `'${s}` : s;
-};
-
-function missingRows(report: MissingInspectionReport, safe: (v: unknown) => string = (v) => String(v ?? '')) {
-  return report.depots.flatMap((d) =>
-    d.missing.map((m) => ({
-      Date: ddmmyyyy(report.date),
-      Depot: m.depot,
-      Name: safe(m.name),
-      'Employee ID': safe(m.employeeId),
-      'Login ID': safe(m.loginId),
-      Designation: safe(m.designation),
-      Phone: safe(m.phone),
-      'Last vehicle': safe(m.lastVehicle),
-      'Last inspection': m.lastInspection === 'Never' ? 'Never' : ddmmyyyy(m.lastInspection),
-    }))
-  );
-}
-
-export function reportFile(report: MissingInspectionReport, format: 'xlsx' | 'csv'): { filename: string; content: Buffer; contentType: string } {
-  const depots = report.depots.map((d) => d.depot.replace(/[^A-Z0-9_-]/gi, '')).join('-') || 'ALL';
-  const base = `missing_inspection_${depots.length > 40 ? 'ALL' : depots}_${report.date}`;
-  if (format === 'csv') {
-    const rows = missingRows(report, csvSafe);
-    const sheet = XLSX.utils.json_to_sheet(rows.length ? rows : [{ Date: ddmmyyyy(report.date), Depot: '', Name: 'All completed' }]);
-    return { filename: `${base}.csv`, content: Buffer.from('﻿' + XLSX.utils.sheet_to_csv(sheet), 'utf-8'), contentType: 'text/csv' };
-  }
-  const rows = missingRows(report);
-  const summary: Record<string, unknown>[] = report.depots.map((d) => ({
-    Date: ddmmyyyy(report.date),
-    Depot: d.depot,
-    'Depot name': d.depotName,
-    Drivers: d.totalDrivers,
-    Inspected: d.inspected,
-    'Not done': d.missing.length,
-    'Completed %': d.rate,
-  }));
-  if (report.depots.length > 1) {
-    summary.push({
-      Date: ddmmyyyy(report.date),
-      Depot: 'TOTAL',
-      'Depot name': 'Each driver counted once',
-      Drivers: report.totals.drivers,
-      Inspected: report.totals.inspected,
-      'Not done': report.totals.missing,
-      'Completed %': report.totals.rate,
-    });
-  }
-  const book = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(book, XLSX.utils.json_to_sheet(summary), 'Summary');
-  XLSX.utils.book_append_sheet(
-    book,
-    XLSX.utils.json_to_sheet(rows.length ? rows : [{ Date: ddmmyyyy(report.date), Depot: '', Name: 'All completed ✓' }]),
-    'Not done'
-  );
-  return {
-    filename: `${base}.xlsx`,
-    content: XLSX.write(book, { type: 'buffer', bookType: 'xlsx' }) as Buffer,
-    contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-  };
-}
+const isWorkingDay = (date: string) => nonWorkingReason(date) === null;
 
 // ---------------------------------------------------------------- recipients
 
-export interface Recipient {
+export interface StaffEntry {
+  username: string;
+  name: string;
   email: string;
-  /** [] = every depot */
-  depots: string[];
-  source: string;
+  assignedDepot: string;
+  receiveReports: boolean;
 }
 
-/** Staff with the toggle on (their assigned depots) + the schedule's extra addresses, one entry per email */
-export function resolveRecipients(schedule: EmailSchedule): Recipient[] {
-  const byEmail = new Map<string, Recipient>();
-  const add = (email: string, depots: string[], source: string) => {
-    const key = email.toLowerCase();
-    const prev = byEmail.get(key);
-    if (!prev) return byEmail.set(key, { email: key, depots, source });
-    // ALL wins; otherwise combine the depots
-    prev.depots = prev.depots.length === 0 || depots.length === 0 ? [] : [...new Set([...prev.depots, ...depots])].sort();
-    prev.source = `${prev.source}, ${source}`;
-  };
-  for (const u of getRbacUsers()) {
-    if (u.active && u.receiveReports && u.email) add(u.email, parseAssignedDepots(u.assignedDepot), `staff @${u.username}`);
-  }
-  for (const r of schedule.extraRecipients) add(r.email, parseAssignedDepots(r.depots), 'extra address');
-  return [...byEmail.values()].sort((a, b) => a.email.localeCompare(b.email));
+const usableEmail = (e?: string) => Boolean(e && EMAIL_RE.test(e));
+
+/** Active staff with an email address (who can receive anything) */
+export function listStaffWithEmail(): StaffEntry[] {
+  return getRbacUsers()
+    .filter((u) => u.active && usableEmail(u.email))
+    .map((u) => ({ username: u.username, name: u.name, email: u.email!, assignedDepot: u.assignedDepot || 'ALL', receiveReports: Boolean(u.receiveReports) }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** Everybody who may be ticked, also those without an email (shown greyed out) */
+export function listStaffForPicker() {
+  return getRbacUsers()
+    .filter((u) => u.active)
+    .map((u) => ({ username: u.username, name: u.name, email: u.email || '', assignedDepot: u.assignedDepot || 'ALL', receiveReports: Boolean(u.receiveReports) }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+export function resolveRecipients(schedule: EmailSchedule): StaffEntry[] {
+  const picked = new Set(schedule.recipientUsers.map((u) => u.toLowerCase()));
+  return listStaffWithEmail().filter((u) => (schedule.recipientMode === 'pick' ? picked.has(u.username.toLowerCase()) : u.receiveReports));
+}
+
+/** A staff member with an email address: the only kind of person a test or a manual send can go to */
+export function findStaff(username: string): StaffEntry {
+  const u = listStaffWithEmail().find((x) => x.username.toLowerCase() === String(username || '').toLowerCase());
+  if (!u) throw new EmailReportError('Choose a staff member who has an email address (add it in User Management).');
+  return u;
 }
 
 // ---------------------------------------------------------------- mail transport
@@ -561,10 +360,10 @@ export function getMailStatus() {
   };
 }
 
-let transporter: nodemailer.Transporter | null = null;
+let transporter: Transporter | null = null;
 let transporterKey = '';
 
-function getTransporter(): nodemailer.Transporter {
+function getTransporter(): Transporter {
   const s = getMailStatus();
   if (!s.configured) {
     throw new EmailReportError('Email is not set up on the server yet (MAIL_HOST / MAIL_USER / MAIL_PASSWORD in .env).', 503);
@@ -590,6 +389,7 @@ interface MailMessage {
   to: string;
   subject: string;
   html: string;
+  text?: string;
   attachments?: { filename: string; content: Buffer; contentType: string }[];
 }
 
@@ -607,6 +407,99 @@ async function sendMail(message: MailMessage): Promise<string> {
   return info.messageId || 'sent';
 }
 
+// ---------------------------------------------------------------- building a report
+
+const csvSafe = (v: unknown) => {
+  const s = String(v ?? '');
+  return typeof v === 'string' && (/^[=@]/.test(s) || /^[+-](?![\d\s])/.test(s)) ? `'${s}` : s;
+};
+
+/** The attachment for the tables of a rendered email */
+export function buildAttachment(tables: ExportTable[], format: 'xlsx' | 'csv', baseName: string) {
+  const asObjects = (t: ExportTable, safe: (v: unknown) => unknown = (v) => v) =>
+    t.rows.map((r) => Object.fromEntries(t.columns.map((c, i) => [c.label, safe(r[i])])));
+  if (format === 'csv') {
+    const t = tables.find((x) => x.kind === 'missingDrivers') || tables[0];
+    const rows = t ? asObjects(t, csvSafe) : [];
+    const sheet = XLSX.utils.json_to_sheet(rows.length ? rows : [{ Result: 'All completed' }]);
+    return { filename: `${baseName}.csv`, content: Buffer.from('﻿' + XLSX.utils.sheet_to_csv(sheet), 'utf-8'), contentType: 'text/csv' };
+  }
+  const book = XLSX.utils.book_new();
+  for (const t of tables) {
+    const rows = asObjects(t);
+    XLSX.utils.book_append_sheet(book, XLSX.utils.json_to_sheet(rows.length ? rows : [Object.fromEntries(t.columns.map((c, i) => [c.label, i === 0 ? 'Nothing to report ✓' : '']))]), t.name);
+  }
+  if (tables.length === 0) XLSX.utils.book_append_sheet(book, XLSX.utils.json_to_sheet([{ Result: 'This report has no tables' }]), 'Report');
+  return {
+    filename: `${baseName}.xlsx`,
+    content: XLSX.write(book, { type: 'buffer', bookType: 'xlsx' }) as Buffer,
+    contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  };
+}
+
+const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 40) || 'report';
+
+function regionNamesOf(scope: ScopeFilter): string {
+  if (scope.mode !== 'regions') return '';
+  const wanted = new Set(scope.regions);
+  return getRegions().filter((r: any) => wanted.has(String(r.id).toUpperCase())).map((r: any) => String(r.name || r.id)).join(', ');
+}
+
+interface BuiltEmail {
+  rendered: RenderedEmail;
+  subject: string;
+  period: ReportPeriod;
+  fileBase: string;
+}
+
+/** Builds the email one person would get (nothing is sent) */
+export function buildEmailFor(
+  engine: ReportEngine,
+  template: EmailTemplate,
+  opts: {
+    scope: ScopeFilter;
+    period: PeriodFilter;
+    subject: string;
+    attachment: ReportAttachment;
+    /** The person's assigned depots ([] = ALL) and name */
+    assigned: string[];
+    name: string;
+    today: string;
+    forceWorkingDays?: boolean;
+  }
+): BuiltEmail {
+  const settings = state.settings;
+  const resolve = (p: PeriodFilter) => {
+    const r = resolvePeriod(p, opts.today, isWorkingDay);
+    // A day or range chosen by hand is reported even if it is a Sunday or a holiday
+    if (opts.forceWorkingDays && r.dates.length === 0) r.dates = dateRange(r.from, r.to);
+    return r;
+  };
+  const period = resolve(opts.period);
+  let fileBase = '';
+  const rendered = renderEmail(template, {
+    engine,
+    today: opts.today,
+    schedulePeriod: period,
+    resolvePeriod: resolve,
+    scheduleScope: opts.scope,
+    cap: depotSetFromAssigned(opts.assigned),
+    recipientName: opts.name,
+    regionNames: regionNamesOf(opts.scope),
+    policy: settings.policy,
+    appUrl: (process.env.APP_URL || '').trim(),
+    attachmentName: (vars) => {
+      if (opts.attachment === 'none') return undefined;
+      const depots = vars.depots.replace(/[^A-Za-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'ALL';
+      fileBase = `${slug(template.name)}_${depots.slice(0, 40)}_${period.from}${period.single ? '' : `_to_${period.to}`}`;
+      return `${fileBase}.${opts.attachment}`;
+    },
+  });
+  return { rendered, subject: fillVariables(opts.subject, rendered.variables), period, fileBase };
+}
+
+const newEngine = () => new ReportEngine(isWorkingDay);
+
 // ---------------------------------------------------------------- sending
 
 function addLog(entry: Omit<EmailSendLog, 'id' | 'at'>): EmailSendLog {
@@ -615,72 +508,91 @@ function addLog(entry: Omit<EmailSendLog, 'id' | 'at'>): EmailSendLog {
   return full;
 }
 
-export function getScheduleReportDate(schedule: EmailSchedule, today: string = malaysiaNow().date): string {
-  return schedule.dataDay === 'today' ? today : addDays(today, -1);
-}
+const periodText = (p: ReportPeriod) => (p.from === p.to ? p.from : `${p.from}..${p.to}`);
 
 /**
- * Builds and sends one schedule's report to every recipient (or only `onlyTo`).
- * Non-working days are logged as skipped, never sent. `alreadyDone` recipients are left out
- * (a retry must not mail anybody twice) and `onDone` is told about each one handled.
+ * Builds and sends one schedule to every recipient (or only `onlyUsername`). A period with no
+ * working day is logged as skipped, never sent. `alreadyDone` recipients are left out (a retry
+ * must not mail anybody twice) and `onDone` is told about each one handled.
  */
 export async function runSchedule(
   schedule: EmailSchedule,
   opts: {
-    reportDate: string;
+    today?: string;
+    /** Instead of the schedule's own dates (send now) */
+    period?: PeriodFilter;
     trigger: 'schedule' | 'manual';
-    onlyTo?: string;
+    onlyUsername?: string;
     ignoreNonWorkingDay?: boolean;
     alreadyDone?: Set<string>;
     onDone?: (email: string) => void;
   }
 ): Promise<EmailSendLog[]> {
   const results: EmailSendLog[] = [];
-  const base = { scheduleId: schedule.id, scheduleName: schedule.name, reportDate: opts.reportDate, trigger: opts.trigger };
-  const reason = nonWorkingReason(opts.reportDate);
-  if (reason && !opts.ignoreNonWorkingDay) {
-    results.push(addLog({ ...base, to: '-', depots: '-', status: 'skipped', detail: `${reason}: no report` }));
+  const today = opts.today || malaysiaNow().date;
+  const periodFilter = opts.period || schedule.period;
+  const period = resolvePeriod(periodFilter, today, isWorkingDay);
+  const base = { scheduleId: schedule.id, scheduleName: schedule.name, reportDate: periodText(period), trigger: opts.trigger };
+  const skip = (to: string, depots: string, detail: string) => results.push(addLog({ ...base, to, depots, status: 'skipped', detail }));
+
+  const template = getTemplate(schedule.templateId);
+  if (!template) {
+    results.push(addLog({ ...base, to: '-', depots: '-', status: 'failed', detail: 'The template of this report no longer exists' }));
+    persist();
+    return results;
+  }
+  if (period.dates.length === 0 && !opts.ignoreNonWorkingDay) {
+    skip('-', '-', `${period.single ? nonWorkingReason(period.from) || 'Not a working day' : 'No working day in this period'}: no report`);
     persist();
     return results;
   }
   let recipients = resolveRecipients(schedule);
-  if (opts.onlyTo) {
-    const only = normalizeStaffEmail(opts.onlyTo);
-    const match = recipients.find((r) => r.email === only);
-    recipients = [{ email: only, depots: match ? match.depots : [], source: 'manual' }];
-  }
+  if (opts.onlyUsername) recipients = [findStaff(opts.onlyUsername)];
   if (recipients.length === 0) {
-    results.push(addLog({ ...base, to: '-', depots: '-', status: 'skipped', detail: 'Nobody receives this report yet (turn on "Email daily reports" in User Management)' }));
+    skip('-', '-', schedule.recipientMode === 'pick'
+      ? 'Nobody is ticked for this report (or the ticked people have no email address)'
+      : 'Nobody receives this report yet (turn on "Email daily reports" in User Management, or tick people in the report)');
     persist();
     return results;
   }
-  let full: FullReport | null = null;
+  if (recipients.length > MAX_RECIPIENTS) {
+    skip('-', '-', `More than ${MAX_RECIPIENTS} recipients: only the first ${MAX_RECIPIENTS} get this report`);
+    recipients = recipients.slice(0, MAX_RECIPIENTS);
+  }
+
+  const engine = newEngine();
   for (const r of recipients) {
     if (opts.alreadyDone?.has(r.email)) continue;
-    const depotLabel = r.depots.length ? r.depots.join(',') : 'ALL';
+    const assigned = parseAssignedDepots(r.assignedDepot);
+    const depotLabel = assigned.length ? assigned.join(',') : 'ALL';
     try {
-      full = full || buildFullReport(opts.reportDate);
-      const report = sliceReport(full, r.depots);
-      if (report.depots.length === 0) {
-        results.push(addLog({ ...base, to: r.email, depots: depotLabel, status: 'skipped', detail: 'No active drivers in these depots' }));
+      const built = buildEmailFor(engine, template, {
+        scope: schedule.scope, period: periodFilter, subject: schedule.subject, attachment: schedule.attachment,
+        assigned, name: r.name, today, forceWorkingDays: opts.ignoreNonWorkingDay,
+      });
+      const { rendered } = built;
+      if (rendered.blockedReason || !rendered.hasData) {
+        skip(r.email, depotLabel, rendered.blockedReason || 'Nothing to report: no active drivers or trucks in these depots');
         opts.onDone?.(r.email);
         continue;
       }
-      if (report.totals.missing === 0 && !schedule.sendWhenAllDone) {
-        results.push(addLog({ ...base, to: r.email, depots: depotLabel, status: 'skipped', detail: 'All completed and "send when all done" is off' }));
+      if (!rendered.hasFindings && !schedule.sendWhenNothingFound) {
+        skip(r.email, depotLabel, 'Nothing to report and "send even when nothing is found" is off');
         opts.onDone?.(r.email);
         continue;
       }
-      const file = schedule.attachment === 'none' ? undefined : reportFile(report, schedule.attachment);
+      const file = schedule.attachment === 'none' ? undefined : buildAttachment(rendered.tables, schedule.attachment, built.fileBase);
       const messageId = await sendMail({
         to: r.email,
-        subject: reportSubject(schedule.subject, report),
-        html: reportHtml(report, { includeTable: schedule.includeBodyTable, attachmentName: file?.filename }),
+        subject: built.subject,
+        html: rendered.html,
+        text: rendered.text,
         attachments: file ? [file] : undefined,
       });
-      results.push(
-        addLog({ ...base, to: r.email, depots: depotLabel, status: 'sent', detail: `${report.totals.missing} not done of ${report.totals.drivers} (${messageId})` })
-      );
+      results.push(addLog({
+        ...base, to: r.email, depots: depotLabel, status: 'sent',
+        detail: `${rendered.totals.missing} not done of ${rendered.totals.drivers} (${messageId})`,
+      }));
       opts.onDone?.(r.email);
     } catch (err: any) {
       results.push(addLog({ ...base, to: r.email, depots: depotLabel, status: 'failed', detail: String(err?.message || err).slice(0, 300) }));
@@ -691,15 +603,15 @@ export async function runSchedule(
   return results;
 }
 
-export async function sendTestEmail(to: string): Promise<EmailSendLog> {
-  const email = normalizeStaffEmail(to);
-  if (!email) throw new EmailReportError('Enter an email address.');
-  const base = { scheduleId: '-', scheduleName: 'Test email', reportDate: malaysiaNow().date, trigger: 'test' as const, to: email, depots: '-' };
+export async function sendTestEmail(username: string): Promise<EmailSendLog> {
+  const staff = findStaff(username);
+  const base = { scheduleId: '-', scheduleName: 'Test email', reportDate: malaysiaNow().date, trigger: 'test' as const, to: staff.email, depots: '-' };
   try {
     const id = await sendMail({
-      to: email,
+      to: staff.email,
       subject: 'Fleet Inspection System — test email',
-      html: '<p style="font-family:Arial,sans-serif">This is a test from the Fleet Pre-Trip Inspection System. If you can read this, the daily reports can be emailed.</p>',
+      html: '<p style="font-family:Arial,sans-serif">This is a test from the Fleet Pre-Trip Inspection System. If you can read this, the reports can be emailed.</p>',
+      text: 'This is a test from the Fleet Pre-Trip Inspection System. If you can read this, the reports can be emailed.',
     });
     const entry = addLog({ ...base, status: 'sent', detail: id });
     persist();
@@ -709,6 +621,52 @@ export async function sendTestEmail(to: string): Promise<EmailSendLog> {
     persist();
     return entry;
   }
+}
+
+// ---------------------------------------------------------------- preview & export (admin screen)
+
+export function previewTemplate(input: {
+  template: unknown;
+  scope: unknown;
+  period: unknown;
+  username?: string;
+  subject?: string;
+}) {
+  const template = normalizeTemplate(input.template);
+  const scope = normalizeScope(input.scope);
+  const period = normalizePeriod(input.period, true);
+  const staff = input.username ? findStaff(input.username) : null;
+  const built = buildEmailFor(newEngine(), template, {
+    scope, period, subject: input.subject || DEFAULT_SUBJECT, attachment: 'none',
+    assigned: staff ? parseAssignedDepots(staff.assignedDepot) : [], name: staff ? staff.name : 'Preview',
+    today: malaysiaNow().date, forceWorkingDays: period.type === 'custom',
+  });
+  return {
+    template,
+    problems: templateProblems(template),
+    html: built.rendered.html,
+    text: built.rendered.text,
+    subject: built.subject,
+    variables: built.rendered.variables,
+    totals: built.rendered.totals,
+    hasFindings: built.rendered.hasFindings,
+    blockedReason: built.rendered.blockedReason || (built.rendered.hasData ? '' : 'Nothing to show: no active drivers or trucks in these depots'),
+    period: { from: built.period.from, to: built.period.to, workingDays: built.period.dates.length, label: built.period.label },
+    nonWorkingReason: built.period.dates.length === 0 && built.period.single ? nonWorkingReason(built.period.from) : null,
+  };
+}
+
+export function exportReport(input: { scheduleId?: string; template?: unknown; scope: unknown; period: unknown; username?: string; format: 'xlsx' | 'csv' }) {
+  const template = input.scheduleId ? getTemplate(getSchedule(input.scheduleId).templateId) : normalizeTemplate(input.template);
+  if (!template) throw new EmailReportError('Template not found.', 404);
+  const staff = input.username ? findStaff(input.username) : null;
+  const period = normalizePeriod(input.period, true);
+  const built = buildEmailFor(newEngine(), template, {
+    scope: normalizeScope(input.scope), period, subject: DEFAULT_SUBJECT, attachment: input.format,
+    assigned: staff ? parseAssignedDepots(staff.assignedDepot) : [], name: staff ? staff.name : 'Export',
+    today: malaysiaNow().date, forceWorkingDays: period.type === 'custom',
+  });
+  return buildAttachment(built.rendered.tables, input.format, built.fileBase || slug(template.name));
 }
 
 // ---------------------------------------------------------------- scheduler
@@ -745,7 +703,7 @@ export async function runDueSchedules(now: Date = new Date()): Promise<void> {
         if (state.mailWarnDate !== kl.date) {
           state.mailWarnDate = kl.date;
           addLog({
-            scheduleId: s.id, scheduleName: s.name, reportDate: getScheduleReportDate(s, kl.date), trigger: 'schedule',
+            scheduleId: s.id, scheduleName: s.name, reportDate: kl.date, trigger: 'schedule',
             to: '-', depots: '-', status: 'failed', detail: 'Email is not set up on the server (MAIL_HOST / MAIL_USER / MAIL_PASSWORD in .env): nothing sent',
           });
         }
@@ -758,7 +716,7 @@ export async function runDueSchedules(now: Date = new Date()): Promise<void> {
       run.lastAttemptAt = now.toISOString();
       persist();
       const results = await runSchedule(s, {
-        reportDate: getScheduleReportDate(s, kl.date),
+        today: kl.date,
         trigger: 'schedule',
         alreadyDone: new Set(run.sent),
         onDone: (email) => {
@@ -773,7 +731,7 @@ export async function runDueSchedules(now: Date = new Date()): Promise<void> {
         run.done = true;
         run.note = `${failed} email(s) could not be sent after ${run.attempts} tries`;
         addLog({
-          scheduleId: s.id, scheduleName: s.name, reportDate: getScheduleReportDate(s, kl.date), trigger: 'schedule',
+          scheduleId: s.id, scheduleName: s.name, reportDate: kl.date, trigger: 'schedule',
           to: '-', depots: '-', status: 'failed', detail: `Gave up after ${run.attempts} tries (${failed} not sent). Use "Send now" after fixing the mail settings.`,
         });
       }
@@ -820,14 +778,32 @@ export function initEmailReports() {
 
 // ---------------------------------------------------------------- admin API helpers
 
+function listDepotInfo() {
+  const byCode = new Map<string, { code: string; name: string; regionId: string }>();
+  try {
+    getDepots().forEach((d: any) => {
+      const code = String(d.code || d.id || '').trim().toUpperCase();
+      if (code) byCode.set(code, { code, name: String(d.name || code), regionId: String(d.regionId || '').toUpperCase() });
+    });
+  } catch {}
+  getDrivers({ status: 'A' }).forEach((d) => {
+    const code = String(d.depot || '').trim().toUpperCase();
+    if (code && !byCode.has(code)) byCode.set(code, { code, name: code, regionId: '' });
+  });
+  return [...byCode.values()].sort((a, b) => a.code.localeCompare(b.code));
+}
+
 export function getEmailReportState() {
   return {
     settings: state.settings,
+    templates: getAllTemplates(),
     runs: state.runs,
     log: state.log.slice(0, 200),
     mail: getMailStatus(),
-    recipients: Object.fromEntries(state.settings.schedules.map((s) => [s.id, resolveRecipients(s)])),
-    depots: getAllDepotCodes(),
+    recipients: Object.fromEntries(state.settings.schedules.map((s) => [s.id, resolveRecipients(s).map((r) => ({ username: r.username, name: r.name, email: r.email, assignedDepot: r.assignedDepot }))])),
+    staff: listStaffForPicker(),
+    depots: listDepotInfo(),
+    regions: getRegions().map((r: any) => ({ id: String(r.id).toUpperCase(), name: String(r.name || r.id) })),
     now: malaysiaNow(),
   };
 }
@@ -854,6 +830,6 @@ export function saveEmailReportSettings(input: unknown, now: Date = new Date()) 
 
 export function getSchedule(id: string): EmailSchedule {
   const s = state.settings.schedules.find((x) => x.id === id);
-  if (!s) throw new EmailReportError('Schedule not found.', 404);
+  if (!s) throw new EmailReportError('Report not found.', 404);
   return s;
 }

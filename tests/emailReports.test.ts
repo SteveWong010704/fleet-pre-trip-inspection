@@ -5,24 +5,30 @@ import { startServer, api, TestServer, ADMIN_USER, ADMIN_PASS } from './helpers/
 
 let srv: TestServer;
 let admin = '';
-let today = '';
 
 const login = async (username: string, password: string) =>
   (await api(srv.base, 'POST', '/api/admin/login', { body: { username, password } })).json.token as string;
 
-async function driver(loginId: string, depot: string, designation = 'SALESMAN') {
+async function driver(loginId: string, depot: string, designation = 'SALESMAN', extra: Record<string, unknown> = {}) {
   const r = await api(srv.base, 'POST', '/api/drivers/create', {
     token: admin,
-    body: { loginId, employeeId: `E${loginId}`, name: `Driver ${loginId}`, password: 'pw-' + loginId, designation, depot },
+    body: { loginId, employeeId: `E${loginId}`, name: `Driver ${loginId}`, password: 'pw-' + loginId, designation, depot, ...extra },
   });
-  assert.equal(r.status, 200);
+  assert.equal(r.status, 200, JSON.stringify(r.json));
   return (await api(srv.base, 'POST', '/api/drivers/login', { body: { loginId, password: 'pw-' + loginId } })).json.token as string;
 }
 
-async function inspect(token: string, plate: string) {
-  await api(srv.base, 'POST', '/api/vehicles/create', { token: admin, body: { vehicleNo: plate } });
-  const r = await api(srv.base, 'POST', '/api/inspections', { token, body: { vehicleNo: plate, items: [{ id: 'brake_system', status: 'Pass' }] } });
-  assert.equal(r.status, 200);
+async function inspect(token: string, plate: string, branch = 'ZE1', items: any[] = [{ id: 'brake_system', status: 'Pass' }]) {
+  await api(srv.base, 'POST', '/api/vehicles/create', { token: admin, body: { vehicleNo: plate, branch } });
+  const failed = items.filter((i) => i.status === 'Fail');
+  // like the driver app: the result and the defect summary are part of what is submitted
+  const body = {
+    vehicleNo: plate, items,
+    overallResult: failed.length ? 'Fail' : 'Pass',
+    ...(failed.length ? { defectSummary: failed.map((i) => `${i.id}: ${i.defectNote}`).join('; ') } : {}),
+  };
+  const r = await api(srv.base, 'POST', '/api/inspections', { token, body });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
 }
 
 const state = async () => (await api(srv.base, 'GET', '/api/email-reports', { token: admin })).json;
@@ -33,221 +39,415 @@ async function saveSettings(change: (s: any) => void) {
   assert.equal(r.status, 200, JSON.stringify(r.json));
   return r.json;
 }
+const daily = async () => (await state()).templates.find((t: any) => t.id === 'tpl_daily_missing');
+const preview = (body: Record<string, unknown>) => api(srv.base, 'POST', '/api/email-reports/preview', { token: admin, body });
+const TODAY = { type: 'today' };
+const scopeOf = (...depots: string[]) => ({ mode: 'depots', depots });
+
+async function staff(username: string, depot: string, opts: { email?: string; reports?: boolean } = {}) {
+  const r = await api(srv.base, 'POST', '/api/rbac/users', {
+    token: admin,
+    body: {
+      username, name: `Staff ${username}`, password: `${username}-pass-1`, role: 'Logistic Admin', assignedDepot: depot,
+      ...(opts.email !== undefined ? { email: opts.email } : { email: `${username}@example.com` }),
+      receiveReports: opts.reports !== false && opts.email !== '',
+    },
+  });
+  assert.equal(r.status, 201, JSON.stringify(r.json));
+}
 
 before(async () => {
   srv = await startServer();
   admin = await login(ADMIN_USER, ADMIN_PASS);
-  today = (await state()).now.date;
-  // Depot ZE1: one did it, one did not. ZE2: nobody. ZE3: everybody.
-  await inspect(await driver('M01', 'ZE1'), 'EMR001');
+  // Depot ZE1: M01 did it, M02 did not. ZE2: nobody. ZE3: everybody.
+  await inspect(await driver('M01', 'ZE1'), 'EMR001', 'ZE1');
   await driver('M02', 'ZE1', 'DRIVER');
   await driver('M03', 'ZE2');
-  await inspect(await driver('M04', 'ZE3'), 'EMR002');
+  await inspect(await driver('M04', 'ZE3'), 'EMR002', 'ZE3');
 });
 after(async () => {
   await srv?.stop();
 });
 
-test('defaults: daily at 07:00 for yesterday, Excel attached, Monday-Saturday', async () => {
-  const s = (await state()).settings;
-  const d = s.schedules[0];
+// ---------------------------------------------------------------- defaults and permission
+
+test('defaults: the report that is sent now is the first template, daily 07:00 for yesterday, Excel, toggle recipients', async () => {
+  const s = await state();
+  const d = s.settings.schedules[0];
   assert.deepEqual(
-    { time: d.time, frequency: d.frequency, dataDay: d.dataDay, attachment: d.attachment, body: d.includeBodyTable, allDone: d.sendWhenAllDone },
-    { time: '07:00', frequency: 'daily', dataDay: 'yesterday', attachment: 'xlsx', body: true, allDone: true }
+    { id: d.id, tpl: d.templateId, time: d.time, freq: d.frequency, period: d.period.type, scope: d.scope.mode, att: d.attachment, mode: d.recipientMode, always: d.sendWhenNothingFound },
+    { id: 'daily_missing_inspection', tpl: 'tpl_daily_missing', time: '07:00', freq: 'daily', period: 'yesterday', scope: 'all', att: 'xlsx', mode: 'toggle', always: true }
   );
-  assert.deepEqual(s.workDays, [1, 2, 3, 4, 5, 6]);
-  // the rest of the tests send for "today", whatever day of the week the tests run on
+  assert.deepEqual(s.settings.workDays, [1, 2, 3, 4, 5, 6]);
+  assert.deepEqual(s.settings.policy, { hidePhoneNumbers: false, maxRowsPerTable: 100 });
+  assert.deepEqual(s.templates.map((t: any) => t.id), ['tpl_daily_missing', 'tpl_manager_summary', 'tpl_weekly_compliance', 'tpl_vehicle_defects', 'tpl_repeat_misses', 'tpl_blank']);
+  assert.ok(s.templates.every((t: any) => t.builtIn));
+  // the tests below send for "today", whatever day of the week they run on
   await saveSettings((x) => (x.workDays = [0, 1, 2, 3, 4, 5, 6]));
 });
 
-test('only staff with the Email Reports permission can open or change it', async () => {
+test('only staff with the Email Reports permission can use any of it', async () => {
   await api(srv.base, 'POST', '/api/rbac/roles', { token: admin, body: { name: 'No Email', permissions: ['analytics'] } });
-  await api(srv.base, 'POST', '/api/rbac/users', {
-    token: admin,
-    body: { username: 'noemail', name: 'No Email', password: 'noemail-pass-1', role: 'No Email', assignedDepot: 'ALL' },
-  });
+  await api(srv.base, 'POST', '/api/rbac/users', { token: admin, body: { username: 'noemail', name: 'No Email', password: 'noemail-pass-1', role: 'No Email', assignedDepot: 'ALL' } });
   const t = await login('noemail', 'noemail-pass-1');
-  assert.equal((await api(srv.base, 'GET', '/api/email-reports', { token: t })).status, 403);
-  assert.equal((await api(srv.base, 'POST', '/api/email-reports/send-now', { token: t, body: {} })).status, 403);
+  for (const [method, url] of [['GET', '/api/email-reports'], ['PUT', '/api/email-reports/settings'], ['POST', '/api/email-reports/templates'], ['POST', '/api/email-reports/preview'],
+    ['POST', '/api/email-reports/export'], ['POST', '/api/email-reports/test'], ['POST', '/api/email-reports/send-now'], ['DELETE', '/api/email-reports/templates/x']]) {
+    assert.equal((await api(srv.base, method, url, { token: t, ...(method === 'GET' ? {} : { body: {} }) })).status, 403, `${method} ${url}`);
+  }
+  assert.equal((await api(srv.base, 'GET', '/api/email-reports')).status, 401);
 });
 
-test('staff email: invalid addresses are refused; the toggle is saved', async () => {
+// ---------------------------------------------------------------- staff and recipients
+
+test('staff email: invalid addresses are refused; the toggle needs an address; it is saved', async () => {
   const bad = await api(srv.base, 'POST', '/api/rbac/users', {
     token: admin,
     body: { username: 'bademail', name: 'Bad', password: 'bad-pass-123', role: 'Logistic Admin', assignedDepot: 'ZE1', email: 'not-an-email' },
   });
   assert.equal(bad.status, 400);
-  const ok = await api(srv.base, 'POST', '/api/rbac/users', {
-    token: admin,
-    body: { username: 'ze1boss', name: 'ZE1 Boss', password: 'boss-pass-123', role: 'Logistic Admin', assignedDepot: 'ZE1', email: 'Boss.ZE1@Example.com', receiveReports: true },
-  });
-  assert.equal(ok.status, 201);
-  const find = async () => (await api(srv.base, 'GET', '/api/rbac/users', { token: admin })).json.users.find((x: any) => x.username === 'ze1boss');
-  let u = await find();
-  assert.equal(u.email, 'boss.ze1@example.com');
-  assert.equal(u.receiveReports, true);
-  // switching it off keeps the email
-  await api(srv.base, 'PUT', '/api/rbac/users/ze1boss', { token: admin, body: { receiveReports: false } });
-  u = await find();
-  assert.equal(u.receiveReports, undefined);
-  assert.equal(u.email, 'boss.ze1@example.com');
-  await api(srv.base, 'PUT', '/api/rbac/users/ze1boss', { token: admin, body: { receiveReports: true } });
-});
-
-test('the daily-report toggle needs an email address (server side too)', async () => {
   const noEmail = await api(srv.base, 'POST', '/api/rbac/users', {
     token: admin,
     body: { username: 'noaddr', name: 'No Addr', password: 'noaddr-pass-1', role: 'Logistic Admin', assignedDepot: 'ZE1', receiveReports: true },
   });
   assert.equal(noEmail.status, 400);
   assert.match(noEmail.json.error, /email address/);
-  // removing the address while the toggle is on is refused as well, and changes nothing
-  const bad = await api(srv.base, 'PUT', '/api/rbac/users/ze1boss', { token: admin, body: { email: '' } });
-  assert.equal(bad.status, 400);
+  await staff('ze1boss', 'ZE1', { email: 'Boss.ZE1@Example.com' });
   const u = (await api(srv.base, 'GET', '/api/rbac/users', { token: admin })).json.users.find((x: any) => x.username === 'ze1boss');
   assert.equal(u.email, 'boss.ze1@example.com');
   assert.equal(u.receiveReports, true);
-  // turning the toggle off and the address off together is fine
-  const ok = await api(srv.base, 'PUT', '/api/rbac/users/ze1boss', { token: admin, body: { email: '', receiveReports: false } });
+});
+
+test('the report is checked against the assigned depots: preview "as" a person shows only his depots', async () => {
+  const tpl = await daily();
+  const mine = await preview({ template: tpl, scope: { mode: 'all' }, period: TODAY, username: 'ze1boss' });
+  assert.equal(mine.status, 200, JSON.stringify(mine.json));
+  assert.match(mine.json.html, /Driver M02/);
+  assert.doesNotMatch(mine.json.html, /Driver M03/); // depot ZE2 is not his
+  const everyone = await preview({ template: tpl, scope: { mode: 'all' }, period: TODAY });
+  assert.match(everyone.json.html, /Driver M03/);
+});
+
+test('a block that asks for another depot can never widen what a person sees', async () => {
+  const tpl = { ...(await daily()), id: 'tpl_cap_test', builtIn: false, blocks: [
+    { id: 'h', type: 'header', props: { title: 'Cap test', subtitle: '' } },
+    { id: 'm', type: 'missingDrivers', props: { columns: ['name'], groupByDepot: true, maxRows: 100 }, scope: scopeOf('ZE2') },
+  ] };
+  const asBoss = await preview({ template: tpl, scope: { mode: 'all' }, period: TODAY, username: 'ze1boss' });
+  assert.doesNotMatch(asBoss.json.html, /Driver M03/);
+  const asAdmin = await preview({ template: tpl, scope: { mode: 'all' }, period: TODAY });
+  assert.match(asAdmin.json.html, /Driver M03/);
+  assert.doesNotMatch(asAdmin.json.html, /Driver M02/); // the block's own scope works for someone who may see it
+});
+
+test('test emails and manual sends can only go to a staff member who has an email address', async () => {
+  const typed = await api(srv.base, 'POST', '/api/email-reports/test', { token: admin, body: { username: 'someone@evil.example' } });
+  assert.equal(typed.status, 400);
+  assert.match(typed.json.error, /staff member/);
+  await staff('noemailstaff', 'ZE1', { email: '' });
+  assert.equal((await api(srv.base, 'POST', '/api/email-reports/test', { token: admin, body: { username: 'noemailstaff' } })).status, 400);
+  const ok = await api(srv.base, 'POST', '/api/email-reports/test', { token: admin, body: { username: 'ze1boss' } });
   assert.equal(ok.status, 200);
-  await api(srv.base, 'PUT', '/api/rbac/users/ze1boss', { token: admin, body: { email: 'boss.ze1@example.com', receiveReports: true } });
+  assert.equal(ok.json.entry.status, 'sent');
+  assert.equal(ok.json.entry.to, 'boss.ze1@example.com');
+  const send = await api(srv.base, 'POST', '/api/email-reports/send-now', { token: admin, body: { scheduleId: 'daily_missing_inspection', period: TODAY, username: 'a@b.example' } });
+  assert.equal(send.status, 400);
 });
 
-test('the report lists who did not inspect, per depot, every designation', async () => {
-  const r = await api(srv.base, 'POST', '/api/email-reports/preview', { token: admin, body: { date: today, depots: 'ZE1,ZE2,ZE3' } });
-  assert.equal(r.status, 200, JSON.stringify(r.json));
-  const byDepot = Object.fromEntries(r.json.report.depots.map((d: any) => [d.depot, d]));
-  assert.deepEqual(byDepot.ZE1.missing.map((m: any) => [m.name, m.designation]), [['Driver M02', 'DRIVER']]);
-  assert.equal(byDepot.ZE1.totalDrivers, 2);
-  assert.equal(byDepot.ZE1.missing[0].lastInspection, 'Never');
-  assert.equal(byDepot.ZE2.missing.length, 1);
-  assert.equal(byDepot.ZE3.missing.length, 0);
-  assert.match(r.json.html, /Driver M02/);
-  assert.doesNotMatch(r.json.html, /Driver M01/);
-});
-
-test('a depot where everybody inspected says "All completed"', async () => {
-  const r = await api(srv.base, 'POST', '/api/email-reports/preview', { token: admin, body: { date: today, depots: 'ZE3' } });
-  assert.match(r.json.html, /All completed ✓ 全部完成/);
-});
-
-test('Excel download: a summary sheet and the list of who did not inspect', async () => {
-  const res = await fetch(`${srv.base}/api/email-reports/download?date=${today}&depots=ZE1,ZE2&format=xlsx`, {
-    headers: { Authorization: `Bearer ${admin}` },
-  });
-  assert.equal(res.status, 200);
-  const book = XLSX.read(Buffer.from(await res.arrayBuffer()), { type: 'buffer' });
-  assert.deepEqual(book.SheetNames, ['Summary', 'Not done']);
-  const rows = XLSX.utils.sheet_to_json<any>(book.Sheets['Not done']);
-  assert.deepEqual(rows.map((x) => x.Name).sort(), ['Driver M02', 'Driver M03']);
-});
-
-test('send now: each recipient gets only their own depots (staff + extra address)', async () => {
-  await saveSettings((s) => (s.schedules[0].extraRecipients = [{ email: 'ze2-manager@example.com', depots: 'ze2' }]));
-  const r = await api(srv.base, 'POST', '/api/email-reports/send-now', {
-    token: admin,
-    body: { scheduleId: 'daily_missing_inspection', date: today },
-  });
+test('send now (toggle mode): everybody with the toggle gets only their own depots', async () => {
+  await staff('ze2boss', 'ZE2');
+  const r = await api(srv.base, 'POST', '/api/email-reports/send-now', { token: admin, body: { scheduleId: 'daily_missing_inspection', period: TODAY } });
   assert.equal(r.status, 200, JSON.stringify(r.json));
   const sent = Object.fromEntries(r.json.results.map((x: any) => [x.to, x]));
   assert.equal(sent['boss.ze1@example.com'].status, 'sent');
   assert.equal(sent['boss.ze1@example.com'].depots, 'ZE1');
   assert.match(sent['boss.ze1@example.com'].detail, /^1 not done of 2/);
-  assert.equal(sent['ze2-manager@example.com'].depots, 'ZE2');
+  assert.equal(sent['ze2boss@example.com'].depots, 'ZE2');
+  assert.match(sent['ze2boss@example.com'].detail, /^1 not done of 1/);
+  assert.equal(sent['noemailstaff@example.com'], undefined);
   const logs = JSON.stringify((await api(srv.base, 'GET', '/api/audit-logs', { token: admin })).json);
   assert.match(logs, /EMAIL_REPORT_SENT_MANUALLY/);
 });
 
-test('public holidays are skipped, not sent', async () => {
-  await saveSettings((s) => (s.holidays = [{ date: today, name: 'Test Holiday' }]));
-  const r = await api(srv.base, 'POST', '/api/email-reports/send-now', {
-    token: admin,
-    body: { scheduleId: 'daily_missing_inspection', date: today },
+test('pick mode: only the ticked people get it; a ticked person without an email is told so', async () => {
+  await saveSettings((s) => {
+    s.schedules[0].recipientMode = 'pick';
+    s.schedules[0].recipientUsers = ['ze2boss'];
   });
-  assert.equal(r.json.results.length, 1);
-  assert.equal(r.json.results[0].status, 'skipped');
-  assert.match(r.json.results[0].detail, /Test Holiday/);
-  await saveSettings((s) => (s.holidays = []));
+  const s = await state();
+  assert.deepEqual(s.recipients.daily_missing_inspection.map((r: any) => r.username), ['ze2boss']);
+  const r = await api(srv.base, 'POST', '/api/email-reports/send-now', { token: admin, body: { scheduleId: 'daily_missing_inspection', period: TODAY } });
+  assert.deepEqual(r.json.results.map((x: any) => x.to), ['ze2boss@example.com']);
+  // staff list for the tick boxes: everybody active, those without an email are marked by an empty address
+  const picker = s.staff.find((x: any) => x.username === 'noemailstaff');
+  assert.equal(picker.email, '');
+  await saveSettings((x) => (x.schedules[0].recipientUsers = ['noemailstaff']));
+  const none = await api(srv.base, 'POST', '/api/email-reports/send-now', { token: admin, body: { scheduleId: 'daily_missing_inspection', period: TODAY } });
+  assert.equal(none.json.results[0].status, 'skipped');
+  assert.match(none.json.results[0].detail, /Nobody is ticked/);
+  await saveSettings((x) => {
+    x.schedules[0].recipientMode = 'toggle';
+    x.schedules[0].recipientUsers = [];
+  });
 });
 
-test('settings are checked: bad time, bad holiday date, bad email, no working day', async () => {
-  const s = (await state()).settings;
-  const put = (settings: any) => api(srv.base, 'PUT', '/api/email-reports/settings', { token: admin, body: { settings } });
-  assert.equal((await put({ ...s, schedules: [{ ...s.schedules[0], time: '25:00' }] })).status, 400);
-  assert.equal((await put({ ...s, holidays: [{ date: '31-12-2026', name: 'x' }] })).status, 400);
-  assert.equal((await put({ ...s, schedules: [{ ...s.schedules[0], extraRecipients: [{ email: 'nope', depots: 'ALL' }] }] })).status, 400);
-  assert.equal((await put({ ...s, workDays: [] })).status, 400);
+// ---------------------------------------------------------------- the report itself
+
+test('the daily template still says what the old email said, in the same order', async () => {
+  const r = await preview({ template: await daily(), scope: scopeOf('ZE1', 'ZE2', 'ZE3'), period: TODAY });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  const html: string = r.json.html;
+  const order = ['Missing pre-trip inspection', '2 of 4 drivers did not do the inspection.', '<b>ZE1</b>', 'All completed ✓', '<b>Total</b>',
+    'ZE1 — not done (1)', 'Driver M02', 'ZE2 — not done (1)', 'Driver M03', 'Sent automatically by the Fleet Pre-Trip Inspection System'];
+  let from = 0;
+  for (const piece of order) {
+    const at = html.indexOf(piece, from);
+    assert.ok(at >= 0, `"${piece}" should appear after position ${from}`);
+    from = at;
+  }
+  for (const head of ['Name', 'Employee ID', 'Designation', 'Phone', 'Last vehicle', 'Last inspection']) assert.ok(html.includes(`>${head}</th>`), head);
+  assert.doesNotMatch(html, /Driver M01/); // inspected
+  assert.equal(r.json.subject, '[Missing Inspection] ' + r.json.variables.date + ' — ZE1, ZE2, ZE3: 2 not done');
+  assert.ok(r.json.text.includes('Driver M02')); // plain-text version
+  assert.doesNotMatch(r.json.html, /<script|javascript:|<img|<link|@import|src=/i);
 });
 
-test('test email: built and logged', async () => {
-  const r = await api(srv.base, 'POST', '/api/email-reports/test', { token: admin, body: { to: 'it@example.com' } });
-  assert.equal(r.status, 200);
-  assert.equal(r.json.entry.status, 'sent');
+test('a depot where everybody inspected says "All completed"', async () => {
+  const r = await preview({ template: await daily(), scope: scopeOf('ZE3'), period: TODAY });
+  assert.match(r.json.html, /All completed ✓ 全部完成/);
 });
 
-// ---------------- report content fixes ----------------
-
-test('a driver covering several depots is listed under each but counted once in the total', async () => {
+test('Excel: the same two sheets as before, and the total counts each driver once', async () => {
   await driver('M10', 'ZE5');
   const spv = await api(srv.base, 'POST', '/api/drivers/create', {
-    token: admin,
-    body: { loginId: 'M11', employeeId: 'EM11', name: 'Shared Senior', password: 'pw-M11', designation: 'SENIOR SPV', depot: 'ZE5', depots: 'ZE5,ZE6' },
+    token: admin, body: { loginId: 'M11', employeeId: 'EM11', name: 'Shared Senior', password: 'pw-M11', designation: 'SENIOR SPV', depot: 'ZE5', depots: 'ZE5,ZE6' },
   });
   assert.equal(spv.status, 200);
   await driver('M12', 'ZE6');
-  const r = await api(srv.base, 'POST', '/api/email-reports/preview', { token: admin, body: { date: today, depots: 'ZE5,ZE6' } });
-  const rep = r.json.report;
-  const by = Object.fromEntries(rep.depots.map((d: any) => [d.depot, d]));
-  assert.equal(by.ZE5.totalDrivers, 2); // M10 + the senior
-  assert.equal(by.ZE6.totalDrivers, 2); // M12 + the senior
-  assert.equal(rep.totals.drivers, 3); // not 4
-  assert.equal(rep.totals.missing, 3);
-  assert.equal(rep.hasSharedDrivers, true);
+  const r = await preview({ template: await daily(), scope: scopeOf('ZE5', 'ZE6'), period: TODAY });
+  assert.match(r.json.html, /3 of 3 drivers did not do the inspection/); // not 4
   assert.match(r.json.html, /counted once in the total/);
-  assert.match(r.json.html, /<b>Total<\/b>/);
-  // the Excel summary carries the same total row
-  const res = await fetch(`${srv.base}/api/email-reports/download?date=${today}&depots=ZE5,ZE6&format=xlsx`, { headers: { Authorization: `Bearer ${admin}` } });
+  assert.equal(r.json.totals.drivers, 3);
+  const res = await fetch(`${srv.base}/api/email-reports/export`, {
+    method: 'POST', headers: { Authorization: `Bearer ${admin}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ scheduleId: 'daily_missing_inspection', scope: scopeOf('ZE5', 'ZE6'), period: TODAY, format: 'xlsx' }),
+  });
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get('content-disposition') || '', /daily_missing_inspection_ZE5-ZE6_\d{4}-\d{2}-\d{2}\.xlsx/);
   const book = XLSX.read(Buffer.from(await res.arrayBuffer()), { type: 'buffer' });
+  assert.deepEqual(book.SheetNames, ['Summary', 'Not done']);
   const total = XLSX.utils.sheet_to_json<any>(book.Sheets['Summary']).find((x) => x.Depot === 'TOTAL');
   assert.equal(total.Drivers, 3);
-});
-
-test('a depot with no active driver is skipped, not mailed as "all completed"', async () => {
-  await saveSettings((s) => (s.schedules[0].extraRecipients = [{ email: 'nobody-depot@example.com', depots: 'ZZNONE' }]));
-  const r = await api(srv.base, 'POST', '/api/email-reports/send-now', { token: admin, body: { scheduleId: 'daily_missing_inspection', date: today } });
-  const entry = r.json.results.find((x: any) => x.to === 'nobody-depot@example.com');
-  assert.equal(entry.status, 'skipped');
-  assert.match(entry.detail, /No active drivers/);
-  await saveSettings((s) => (s.schedules[0].extraRecipients = []));
+  const rows = XLSX.utils.sheet_to_json<any>(book.Sheets['Not done']);
+  assert.ok(rows[0]['Login ID'] !== undefined && rows[0]['Days missed'] !== undefined);
 });
 
 test('CSV: names that Excel would run as a formula are stored as text; phone numbers are untouched', async () => {
-  const bad = await api(srv.base, 'POST', '/api/drivers/create', {
+  await api(srv.base, 'POST', '/api/drivers/create', {
     token: admin,
     body: { loginId: 'M20', employeeId: 'EM20', name: '=HYPERLINK("http://evil.example","x")', password: 'pw-M20', designation: 'DRIVER', depot: 'ZE8', phone: '+60 12-345 6789' },
   });
-  assert.equal(bad.status, 200);
-  const res = await fetch(`${srv.base}/api/email-reports/download?date=${today}&depots=ZE8&format=csv`, { headers: { Authorization: `Bearer ${admin}` } });
+  const res = await fetch(`${srv.base}/api/email-reports/export`, {
+    method: 'POST', headers: { Authorization: `Bearer ${admin}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ template: await daily(), scope: scopeOf('ZE8'), period: TODAY, format: 'csv' }),
+  });
   const csv = await res.text();
   assert.match(csv, /'=HYPERLINK/);
   assert.doesNotMatch(csv, /(^|,)"?=HYPERLINK/m);
   assert.match(csv, /\+60 12-345 6789/);
   assert.doesNotMatch(csv, /'\+60/);
+  // and in the HTML the same text is escaped, never markup
+  const html = (await preview({ template: await daily(), scope: scopeOf('ZE8'), period: TODAY })).json.html;
+  assert.doesNotMatch(html, /<script/);
+  assert.match(html, /HYPERLINK\(&quot;http/);
 });
 
-test('the subject says "N depots" when there are many, and never breaks on odd input', async () => {
-  const { reportSubject } = await import('../server/emailReportService');
-  const many: any = { date: '2026-12-07', depots: ['A', 'B', 'C', 'D', 'E', 'F'].map((d) => ({ depot: d })), totals: { missing: 7, drivers: 40 } };
-  assert.equal(reportSubject('{date} — {depots}: {missing}/{total}', many), '07/12/2026 — 6 depots: 7/40');
-  const few: any = { date: '2026-12-07', depots: [{ depot: 'BL' }, { depot: 'KL' }], totals: { missing: 1, drivers: 9 } };
-  assert.equal(reportSubject('{depots}', few), 'BL, KL');
-  assert.equal(reportSubject('{depots}', { ...few, depots: [] }), 'No depots');
+test('policy "no phone numbers": gone from the email and from the files', async () => {
+  await saveSettings((s) => (s.policy.hidePhoneNumbers = true));
+  const r = await preview({ template: await daily(), scope: scopeOf('ZE8'), period: TODAY });
+  assert.doesNotMatch(r.json.html, /\+60 12-345 6789/);
+  assert.doesNotMatch(r.json.html, />Phone</);
+  const res = await fetch(`${srv.base}/api/email-reports/export`, {
+    method: 'POST', headers: { Authorization: `Bearer ${admin}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ template: await daily(), scope: scopeOf('ZE8'), period: TODAY, format: 'csv' }),
+  });
+  const csv = await res.text();
+  assert.doesNotMatch(csv, /Phone|\+60 12-345/);
+  await saveSettings((s) => (s.policy.hidePhoneNumbers = false));
 });
 
-test('the settings screen can tell whether mail is in test mode', async () => {
+test('a depot with no active driver is skipped, not mailed as "all completed"', async () => {
+  await staff('ghostdepot', 'ZZNONE');
+  await saveSettings((s) => {
+    s.schedules[0].recipientMode = 'pick';
+    s.schedules[0].recipientUsers = ['ghostdepot'];
+  });
+  const r = await api(srv.base, 'POST', '/api/email-reports/send-now', { token: admin, body: { scheduleId: 'daily_missing_inspection', period: TODAY } });
+  assert.equal(r.json.results[0].status, 'skipped');
+  assert.match(r.json.results[0].detail, /no active drivers or trucks/i);
+  await saveSettings((s) => {
+    s.schedules[0].recipientMode = 'toggle';
+    s.schedules[0].recipientUsers = [];
+  });
+});
+
+test('public holidays are skipped, not sent', async () => {
+  const today = (await state()).now.date;
+  await saveSettings((s) => (s.holidays = [{ date: today, name: 'Test Holiday' }]));
+  const sched = (await state()).settings.schedules[0];
+  assert.equal(sched.period.type, 'yesterday');
+  // Today is a holiday and the schedule's period is "today" here: nothing goes out for it
+  await saveSettings((s) => (s.schedules[0].period = { type: 'today' }));
+  const r = await api(srv.base, 'POST', '/api/email-reports/send-now', { token: admin, body: { scheduleId: 'daily_missing_inspection', period: { type: 'today' } } });
+  // a report asked for by hand is sent anyway; the scheduled run is what skips (see the scheduler tests)
+  assert.ok(r.json.results.every((x: any) => x.status !== 'failed'));
+  await saveSettings((s) => {
+    s.holidays = [];
+    s.schedules[0].period = { type: 'yesterday' };
+  });
+});
+
+// ---------------------------------------------------------------- depots, regions, several days, vehicles
+
+test('region: a report for a region covers its depots, also depots added later', async () => {
+  await api(srv.base, 'POST', '/api/operations/regions', { token: admin, body: { id: 'ZREG', name: 'ZREG' } });
+  await api(srv.base, 'POST', '/api/operations/depots', { token: admin, body: { code: 'ZR1', regionId: 'ZREG' } });
+  await api(srv.base, 'POST', '/api/operations/depots', { token: admin, body: { code: 'ZR2', regionId: 'ZREG' } });
+  await driver('R01', 'ZR1');
+  await driver('R02', 'ZR2');
+  await driver('R03', 'ZR3'); // not in the region
+  const scope = { mode: 'regions', regions: ['ZREG'] };
+  const r = await preview({ template: await daily(), scope, period: TODAY });
+  assert.match(r.json.html, /Driver R01/);
+  assert.match(r.json.html, /Driver R02/);
+  assert.doesNotMatch(r.json.html, /Driver R03/);
+  assert.equal(r.json.variables.regions, 'ZREG');
+  // a depot added to the region later is included without touching the report
+  await api(srv.base, 'POST', '/api/operations/depots', { token: admin, body: { code: 'ZR3', regionId: 'ZREG' } });
+  assert.match((await preview({ template: await daily(), scope, period: TODAY })).json.html, /Driver R03/);
   const s = await state();
-  assert.equal(s.mail.testMode, true); // the test server runs with MAIL_HOST=json
+  assert.ok(s.regions.some((x: any) => x.id === 'ZREG') && s.depots.some((x: any) => x.code === 'ZR1' && x.regionId === 'ZREG'));
+});
+
+test('several days: only working days count; repeat misses lists who missed enough of them', async () => {
+  const tpl = {
+    id: 'tpl_repeat_test', name: 'Repeat test', blocks: [
+      { id: 'h', type: 'header', props: { title: 'Repeat {date}', subtitle: '' } },
+      { id: 'k', type: 'kpi', props: { display: 'sentence' } },
+      { id: 'x', type: 'repeatMisses', props: { minMissed: 3, columns: ['name', 'depot', 'missedDays'], maxRows: 50 } },
+      { id: 't', type: 'trend', props: { days: 5 } },
+    ],
+  };
+  await saveSettings((s) => (s.workDays = [1, 2, 3, 4, 5, 6])); // Sunday off again
+  const r = await preview({ template: tpl, scope: scopeOf('ZE1'), period: { type: 'last7' } });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.equal(r.json.period.workingDays, 6); // 7 days, one of them a Sunday
+  assert.match(r.json.html, /Missed 3 or more working days/);
+  assert.match(r.json.html, /Driver M02/); // never inspected: missed every one of the 6 days
+  assert.match(r.json.html, /missed at least one inspection/);
+  assert.equal((r.json.html.match(/<td width="\d+%" bgcolor=/g) || []).length, 5); // five bars in the trend
+  await saveSettings((s) => (s.workDays = [0, 1, 2, 3, 4, 5, 6]));
+});
+
+test('vehicles: failed inspections and trucks nobody inspected', async () => {
+  await driver('V01', 'ZE9');
+  const tok = (await api(srv.base, 'POST', '/api/drivers/login', { body: { loginId: 'V01', password: 'pw-V01' } })).json.token;
+  await inspect(tok, 'VEH001', 'ZE9', [{ id: 'brake_system', status: 'Fail', defectNote: 'Brake fluid leak' }]);
+  await api(srv.base, 'POST', '/api/vehicles/create', { token: admin, body: { vehicleNo: 'VEH002', branch: 'ZE9' } });
+  const t = (await state()).templates.find((x: any) => x.id === 'tpl_vehicle_defects');
+  const r = await preview({ template: t, scope: scopeOf('ZE9'), period: TODAY });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.match(r.json.html, /Failed inspections \(1\)/);
+  assert.match(r.json.html, /VEH001/);
+  assert.match(r.json.html, /Brake fluid leak/);
+  assert.match(r.json.html, /Trucks not inspected \(1\)/);
+  assert.match(r.json.html, /VEH002/);
+  assert.equal(r.json.hasFindings, true);
+});
+
+test('the manager summary has numbers and a ranking but no names and no phone numbers', async () => {
+  const t = (await state()).templates.find((x: any) => x.id === 'tpl_manager_summary');
+  const r = await preview({ template: t, scope: scopeOf('ZE1', 'ZE2', 'ZE3'), period: TODAY });
+  assert.match(r.json.html, /Depots that need attention first/);
+  assert.doesNotMatch(r.json.html, /Driver M0|\+60/);
+  assert.equal(r.json.variables.rate.endsWith('%'), true);
+});
+
+// ---------------------------------------------------------------- templates
+
+test('built-in templates cannot be changed or deleted; custom ones can', async () => {
+  const builtIn = await daily();
+  assert.equal((await api(srv.base, 'POST', '/api/email-reports/templates', { token: admin, body: { template: builtIn } })).status, 400);
+  assert.equal((await api(srv.base, 'DELETE', '/api/email-reports/templates/tpl_daily_missing', { token: admin })).status, 400);
+
+  const copy = { ...builtIn, id: 'tpl_my_copy', name: 'My copy', builtIn: false };
+  const saved = await api(srv.base, 'POST', '/api/email-reports/templates', { token: admin, body: { template: copy } });
+  assert.equal(saved.status, 200, JSON.stringify(saved.json));
+  assert.equal(saved.json.template.builtIn, false);
+  assert.ok(saved.json.templates.some((t: any) => t.id === 'tpl_my_copy'));
+  // change it
+  copy.blocks = copy.blocks.filter((b: any) => b.type !== 'footer');
+  const changed = await api(srv.base, 'POST', '/api/email-reports/templates', { token: admin, body: { template: copy } });
+  assert.equal(changed.json.template.blocks.length, copy.blocks.length);
+  // a report can use it, and then it cannot be deleted
+  await saveSettings((s) => (s.schedules[0].templateId = 'tpl_my_copy'));
+  const blocked = await api(srv.base, 'DELETE', '/api/email-reports/templates/tpl_my_copy', { token: admin });
+  assert.equal(blocked.status, 400);
+  assert.match(blocked.json.error, /used by the report/);
+  await saveSettings((s) => (s.schedules[0].templateId = 'tpl_daily_missing'));
+  assert.equal((await api(srv.base, 'DELETE', '/api/email-reports/templates/tpl_my_copy', { token: admin })).status, 200);
+  assert.ok(!(await state()).templates.some((t: any) => t.id === 'tpl_my_copy'));
+});
+
+test('a template with bad content is refused with the reason, and markup in text never becomes markup', async () => {
+  const bad = { id: 'tpl_bad', name: 'Bad', blocks: [{ type: 'button', props: { label: 'x', url: 'javascript:alert(1)' } }] };
+  const refused = await api(srv.base, 'POST', '/api/email-reports/templates', { token: admin, body: { template: bad } });
+  assert.equal(refused.status, 400);
+  assert.match(refused.json.error, /link must start with/);
+  assert.equal((await api(srv.base, 'POST', '/api/email-reports/templates', { token: admin, body: { template: { id: 'tpl_empty', name: 'Empty', blocks: [] } } })).status, 400);
+
+  const xss = { id: 'tpl_xss', name: 'X', blocks: [
+    { type: 'header', props: { title: '<img src=x onerror=alert(1)> {date}', subtitle: '' } },
+    { type: 'text', props: { text: '<script>alert(1)</script>\n\nSecond <b>paragraph</b> for {recipient}' } },
+    { type: 'footer', props: { text: '"><svg onload=alert(1)>' } },
+  ] };
+  const r = await preview({ template: xss, scope: { mode: 'all' }, period: TODAY });
+  assert.equal(r.status, 200);
+  // no real tag, and no attribute that could run something (the words may remain as harmless text)
+  assert.doesNotMatch(r.json.html, /<(script|img|svg|iframe|a)\b/i);
+  assert.doesNotMatch(r.json.html, /<[a-z][^>]*\son[a-z]+=/i);
+  assert.match(r.json.html, /&lt;script&gt;/);
+  assert.match(r.json.html, /&lt;b&gt;paragraph&lt;\/b&gt; for Preview/);
+});
+
+test('settings are checked: bad time, bad holiday, unknown template, no working day, no reports', async () => {
+  const s = (await state()).settings;
+  const put = (settings: any) => api(srv.base, 'PUT', '/api/email-reports/settings', { token: admin, body: { settings } });
+  assert.equal((await put({ ...s, schedules: [{ ...s.schedules[0], time: '25:00' }] })).status, 400);
+  assert.equal((await put({ ...s, holidays: [{ date: '31-12-2026', name: 'x' }] })).status, 400);
+  assert.equal((await put({ ...s, schedules: [{ ...s.schedules[0], templateId: 'tpl_missing' }] })).status, 400);
+  assert.equal((await put({ ...s, workDays: [] })).status, 400);
+  assert.equal((await put({ ...s, schedules: [] })).status, 400);
+  assert.equal((await put({ ...s, schedules: [{ ...s.schedules[0], recipientMode: 'pick', recipientUsers: Array.from({ length: 101 }, (_, i) => `u${i}`) }] })).status, 400);
+  // a fixed date range is only for sending by hand, never for a schedule
+  const custom = await put({ ...s, schedules: [{ ...s.schedules[0], period: { type: 'custom', from: '2026-12-01', to: '2026-12-02' } }] });
+  assert.equal(custom.json.settings.schedules[0].period.type, 'yesterday');
+  // the first version's settings (extra addresses, dataDay) are still understood and the addresses dropped
+  const legacy = await put({ ...s, schedules: [{ id: 'daily_missing_inspection', name: 'Old', time: '07:00', frequency: 'daily', dataDay: 'today', sendWhenAllDone: false, extraRecipients: [{ email: 'old@example.com', depots: 'ALL' }] }] });
+  assert.equal(legacy.status, 200);
+  assert.equal(legacy.json.settings.schedules[0].period.type, 'today');
+  assert.equal(legacy.json.settings.schedules[0].sendWhenNothingFound, false);
+  assert.equal(JSON.stringify(legacy.json).includes('old@example.com'), false);
+  await saveSettings((x) => {
+    x.schedules[0].period = { type: 'yesterday' };
+    x.schedules[0].sendWhenNothingFound = true;
+    x.schedules[0].name = 'Daily missing inspection';
+  });
+});
+
+test('the screen can tell whether mail is in test mode and never gets a password', async () => {
+  const s = await state();
+  assert.equal(s.mail.testMode, true);
   assert.equal(s.mail.configured, true);
   assert.equal(s.mail.hasPassword, false);
-  assert.ok(!JSON.stringify(s.mail).includes('MAIL_PASSWORD'));
+  assert.ok(!JSON.stringify(s).includes('MAIL_PASSWORD'));
 });

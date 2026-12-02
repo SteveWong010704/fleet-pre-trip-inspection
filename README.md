@@ -75,11 +75,23 @@ MAIL_FROM_NAME=Fleet Inspection System
 
 - Microsoft 365: the mailbox needs "Authenticated SMTP" turned on (and an App Password if MFA is on).
 - `MAIL_HOST=json` is a test mode: messages are built and logged but never sent.
+- **Recipients are staff accounts, never typed addresses.** Add the email address to the person in User Management,
+  then either turn on "Email daily reports" for them, or tick them in a report ("Pick people"). Each person only
+  receives the depots assigned to them, whatever the report is set to.
+- **Templates** (Email Reports > Templates): drag blocks (key numbers, depot summary, who did not inspect, depot
+  ranking, repeat misses, failed inspections, trucks not inspected, trend, text, button...) into the order you want.
+  Six ready-made templates are included; copy one and change the copy. Templates hold no HTML, only blocks and a few
+  style choices, so they cannot inject anything.
+- **Reports** (Email Reports > Reports): a report = template + depots / region + dates (yesterday, last working
+  day, last 7 days...) + time + people + attachment. You can have several. Preview shows the real email (desktop /
+  mobile) without sending anything.
 - Default: every day 07:00 Malaysia time, about the day before, Monday-Saturday, Excel attached. Sundays and the
-  public holidays you enter are not reported (so there is no email on Monday morning).
+  public holidays you enter are not reported (so there is no email on Monday morning; "Last working day" sends
+  Saturday's report on Monday instead).
+- Settings > "Leave phone numbers out" removes phone numbers from every email and file.
 - A send that fails is retried every 10 minutes (4 tries); nobody gets the same email twice. A new or changed
-  schedule starts at its next time. Use "Send now" for an immediate send.
-- Settings and the send log are in `data/email_reports.json` (also in the daily backup).
+  schedule starts at its next time. Use "Send to everybody now" or send to one person for an immediate send.
+- Settings, templates and the send log are in `data/email_reports.json` (also in the daily backup).
 
 ### Running the Application
 
