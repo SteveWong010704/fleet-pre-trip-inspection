@@ -3,6 +3,7 @@ import { Vehicle, FleetStats, DepotItem, RouteItem, RegionItem } from '../../typ
 import { fetchVehicles, fetchStats, updateVehicleStatus, updateVehicle, createVehicle, deleteVehicle, regenerateVehicleQrToken, fetchDepots, fetchRoutes, fetchRegions } from '../../lib/api';
 import { exportVehiclesToCsv } from '../../lib/csvParser';
 import { buildVehicleDeepLink, getPublicBaseUrl } from '../../lib/publicUrl';
+import { klDate } from '../../lib/klTime';
 import {
   Truck,
   CheckCircle2,
@@ -48,13 +49,7 @@ export const FleetOverview: React.FC = () => {
   const [selectedBranch, setSelectedBranch] = useState<string>('ALL');
   const [selectedStatus, setSelectedStatus] = useState<string>('ALL');
   const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
-  const [selectedDate, setSelectedDate] = useState<string>(() => {
-    const d = new Date();
-    const y = d.getFullYear();
-    const m = String(d.getMonth() + 1).padStart(2, '0');
-    const day = String(d.getDate()).padStart(2, '0');
-    return `${y}-${m}-${day}`;
-  });
+  const [selectedDate, setSelectedDate] = useState<string>(() => klDate());
   const [search, setSearch] = useState<string>('');
 
   // Real-Time Auto-Refresh Controls

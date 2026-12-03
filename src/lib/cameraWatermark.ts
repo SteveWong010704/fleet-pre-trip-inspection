@@ -90,13 +90,14 @@ export async function applyWatermarkToImage(
 
       const now = new Date();
       const dateStr = now.toLocaleString('en-GB', {
+        timeZone: 'Asia/Kuala_Lumpur',
         year: 'numeric',
         month: '2-digit',
         day: '2-digit',
         hour: '2-digit',
         minute: '2-digit',
         second: '2-digit',
-        hour12: false,
+        hourCycle: 'h23',
       });
 
       const lat = meta.gps?.lat ?? 3.0319;

@@ -2,18 +2,19 @@ import * as XLSX from 'xlsx';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { ExecutiveAnalyticsData } from '../types';
+import { klDate, klDateTimeSeconds } from './klTime';
 
 /**
  * Generates and downloads an Executive Audit Summary in Excel (.xlsx) format.
  */
 export function exportExecutiveSummaryToExcel(data: ExecutiveAnalyticsData): void {
   const wb = XLSX.utils.book_new();
-  const dateTag = new Date().toISOString().slice(0, 10);
+  const dateTag = klDate();
 
   // 1. Executive Summary Sheet
   const summaryRows = [
     ['FLEET PRE-TRIP INSPECTION SYSTEM - EXECUTIVE COMPLIANCE AUDIT'],
-    ['Generated At', new Date().toLocaleString()],
+    ['Generated At', `${klDateTimeSeconds(new Date())} (UTC+8)`],
     ['Audit Period', `${data.meta.startDate} to ${data.meta.endDate} (${data.meta.timeframe.toUpperCase()})`],
     ['Depot Scope', data.meta.selectedBranch],
     ['Vehicle Category', data.meta.selectedCategory],
@@ -200,7 +201,7 @@ export function exportExecutiveSummaryToPdf(data: ExecutiveAnalyticsData): void 
 
   const pageWidth = doc.internal.pageSize.getWidth();
   const pageHeight = doc.internal.pageSize.getHeight();
-  const dateTag = new Date().toISOString().slice(0, 10);
+  const dateTag = klDate();
 
   // Corporate Primary Navy: #0F172A, Accent Blue: #2563EB, Muted: #64748B
   const primaryColor: [number, number, number] = [15, 23, 42]; // #0f172a
@@ -226,7 +227,7 @@ export function exportExecutiveSummaryToPdf(data: ExecutiveAnalyticsData): void 
   doc.setFontSize(8);
   doc.setTextColor(226, 232, 240);
   doc.text(`CONFIDENTIAL • APAD / JPJ COMPLIANT`, pageWidth - 14, 12, { align: 'right' });
-  doc.text(`GENERATED: ${new Date().toLocaleDateString()} ${new Date().toLocaleTimeString()}`, pageWidth - 14, 18, { align: 'right' });
+  doc.text(`GENERATED: ${klDateTimeSeconds(new Date())} (UTC+8)`, pageWidth - 14, 18, { align: 'right' });
   doc.text(`DEPOT: ${data.meta.selectedBranch} | SCOPE: ${data.meta.selectedCategory}`, pageWidth - 14, 23, { align: 'right' });
 
   let yPos = 36;

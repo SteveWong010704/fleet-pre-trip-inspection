@@ -40,6 +40,7 @@ import {
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import jsPDF from 'jspdf';
+import { klDate, klDateTimeSeconds, klAddDays } from '../../lib/klTime';
 import autoTable from 'jspdf-autotable';
 
 export const DriverQaPatternReport: React.FC = () => {
@@ -90,14 +91,7 @@ export const DriverQaPatternReport: React.FC = () => {
     return Array.from(set).sort();
   }, [masterDepots, report]);
 
-  const getMalaysiaDateStr = (date: Date = new Date()) => {
-    return new Intl.DateTimeFormat('en-CA', {
-      timeZone: 'Asia/Kuala_Lumpur',
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    }).format(date);
-  };
+  const getMalaysiaDateStr = (date: Date = new Date()) => klDate(date);
 
   const loadReport = async () => {
     try {
@@ -134,14 +128,10 @@ export const DriverQaPatternReport: React.FC = () => {
       setDateFrom(todayStr);
       setDateTo(todayStr);
     } else if (preset === '7days') {
-      const d = new Date();
-      d.setDate(d.getDate() - 7);
-      setDateFrom(getMalaysiaDateStr(d));
+      setDateFrom(klAddDays(todayStr, -7));
       setDateTo(todayStr);
     } else if (preset === '30days') {
-      const d = new Date();
-      d.setDate(d.getDate() - 30);
-      setDateFrom(getMalaysiaDateStr(d));
+      setDateFrom(klAddDays(todayStr, -30));
       setDateTo(todayStr);
     } else if (preset === 'month') {
       setDateFrom(`${todayStr.slice(0, 7)}-01`);
@@ -282,7 +272,7 @@ export const DriverQaPatternReport: React.FC = () => {
 
     doc.setFontSize(9);
     doc.setTextColor(100, 116, 139);
-    doc.text(`Generated: ${new Date().toLocaleString()} | Date Range: ${dateFrom || 'Beginning'} to ${dateTo || 'Today'} | Depot: ${selectedDepot}`, 14, 21);
+    doc.text(`Generated: ${klDateTimeSeconds(new Date())} (UTC+8) | Date Range: ${dateFrom || 'Beginning'} to ${dateTo || 'Today'} | Depot: ${selectedDepot}`, 14, 21);
 
     const tableRows: any[] = [];
     filteredDepotGroups.forEach(group => {
@@ -375,7 +365,7 @@ export const DriverQaPatternReport: React.FC = () => {
       });
     }
 
-    doc.save(`Driver_QA_Report_${new Date().toISOString().slice(0, 10)}.pdf`);
+    doc.save(`Driver_QA_Report_${klDate()}.pdf`);
   };
 
   const getScoreColor = (score: number) => {
@@ -1088,7 +1078,7 @@ export const DriverQaPatternReport: React.FC = () => {
                             )}
 
                             <div className="text-[10px] text-slate-400 font-mono">
-                              Audited by {mistake.auditedBy} on {new Date(mistake.auditedAt).toLocaleString()}
+                              Audited by {mistake.auditedBy} on {klDateTimeSeconds(mistake.auditedAt, String(mistake.auditedAt || ''))}
                             </div>
                           </div>
                         </div>

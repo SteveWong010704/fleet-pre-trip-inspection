@@ -358,8 +358,8 @@ export function generateHistoricalInspections(
   let counterId = 100;
 
   for (let dayOffset = daysBack; dayOffset >= 0; dayOffset--) {
-    const targetDate = new Date(now);
-    targetDate.setDate(now.getDate() - dayOffset);
+    // Whole days back by elapsed time, so it does not depend on the server's own time zone
+    const targetDate = new Date(now.getTime() - dayOffset * 86_400_000);
     const dateStr = formatLocalDateKey(targetDate);
     const dayOfWeek = new Date(`${dateStr}T00:00:00Z`).getUTCDay(); // Malaysia calendar day
     const isSaturday = dayOfWeek === 6;
@@ -1026,7 +1026,7 @@ export function calculateExecutiveAnalytics(
       formattedDate: i.formattedDate || (i.timestamp ? (() => {
         try {
           const d = new Date(i.timestamp);
-          return isNaN(d.getTime()) ? String(i.timestamp) : new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kuala_Lumpur', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }).format(d);
+          return isNaN(d.getTime()) ? String(i.timestamp) : new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kuala_Lumpur', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).format(d);
         } catch {
           return String(i.timestamp);
         }
