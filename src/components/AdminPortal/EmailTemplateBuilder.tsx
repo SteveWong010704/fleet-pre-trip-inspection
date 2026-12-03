@@ -18,6 +18,12 @@ import { ArrowDown, ArrowLeft, ArrowUp, Copy, Eye, GripVertical, Plus, Redo2, Sa
 import {
   ACCENTS,
   BLOCK_CATALOG,
+  DATE_FORMATS,
+  DATE_FORMAT_LABELS,
+  FONT_FAMILIES,
+  HEADER_STYLES,
+  TABLE_STYLES,
+  THEMES,
   BLOCK_TYPES,
   DEPOT_TABLE_COLUMNS,
   EMAIL_VARIABLES,
@@ -38,6 +44,7 @@ import {
   type EmailBlock,
   type EmailTemplate,
 } from '../../lib/emailTemplateModel';
+import { FilterEditor, FormatEditor } from './emailBlockEditors';
 import { Card, Chip, Field, PeriodSelect, PreviewModal, ScopeEditor, inputCls, type DepotInfo, type RegionInfo, type StaffInfo } from './emailReportParts';
 
 const GROUPS: BlockInfoGroup[] = ['Text & layout', 'Inspection data', 'Vehicles'];
@@ -63,7 +70,8 @@ function summary(b: EmailBlock): string {
     case 'missingDrivers': return `${cols(MISSING_COLUMNS)} • up to ${p.maxRows} rows`;
     case 'repeatMisses': return `${p.minMissed}+ days missed • ${cols(MISSING_COLUMNS)}`;
     case 'depotRanking': return `${p.order === 'best' ? 'Best' : 'Worst'} ${p.top} depots`;
-    case 'trend': return `Last ${p.days} working days`;
+    case 'trend': return `Last ${p.days} working days • ${p.view === 'columns' ? 'columns' : 'bars'}`;
+    case 'depotChart': return p.view === 'stacked' ? 'Done vs not done, by depot' : 'Completed % by depot';
     case 'groundedVehicles': return `${cols(GROUNDED_COLUMNS)} • up to ${p.maxRows} rows`;
     case 'uninspectedVehicles': return `${cols(UNINSPECTED_COLUMNS)} • up to ${p.maxRows} rows`;
     case 'text': return String(p.text || '').slice(0, 90);
@@ -121,7 +129,7 @@ const SortableBlock: React.FC<{
         <span className="flex items-center gap-1.5 text-xs font-bold text-slate-900">
           {info.label}
           {block.hideWhenEmpty && <span className="text-[9px] font-bold bg-slate-100 text-slate-500 rounded px-1">hidden when empty</span>}
-          {(block.scope || block.period) && <span className="text-[9px] font-bold bg-amber-100 text-amber-800 rounded px-1">own filter</span>}
+          {(block.scope || block.period || block.filters) && <span className="text-[9px] font-bold bg-amber-100 text-amber-800 rounded px-1">own filter</span>}
         </span>
         {text && <span className="block text-[11px] text-slate-500 truncate">{text}</span>}
       </button>
@@ -255,8 +263,8 @@ export const EmailTemplateBuilder: React.FC<{
             key={d.key}
             on={on}
             onClick={() => {
-              // keep the catalogue order so columns do not jump around
-              const next = on ? list.filter((k) => k !== d.key) : (defs || []).map((x) => x.key).filter((k) => k === d.key || list.includes(k));
+              // a new column goes last; the order can be changed under "Format"
+              const next = on ? list.filter((k) => k !== d.key) : [...list, d.key];
               if (next.length === 0) return; // at least one
               setProps(b, { [key]: next }, key);
             }}
@@ -362,12 +370,19 @@ export const EmailTemplateBuilder: React.FC<{
                       </select>
                     </Field>
                     {selected.props.display === 'cards' && <Field label="Numbers">{tickColumns(selected, 'metrics')}</Field>}
+                    {selected.props.display === 'cards' && (
+                      <>
+                        <label className="flex items-center gap-2 text-xs text-slate-700"><input type="checkbox" checked={selected.props.progress !== false} onChange={(e) => setProps(selected, { progress: e.target.checked }, 'progress')} /> Progress bar under the completed %</label>
+                        <label className="flex items-center gap-2 text-xs text-slate-700"><input type="checkbox" checked={Boolean(selected.props.compare)} onChange={(e) => setProps(selected, { compare: e.target.checked }, 'compare')} /> Compare with the period before (▲ ▼)</label>
+                      </>
+                    )}
                   </>
                 )}
                 {selected.type === 'depotTable' && (
                   <>
                     <Field label="Columns">{tickColumns(selected, 'columns')}</Field>
                     <label className="flex items-center gap-2 text-xs text-slate-700"><input type="checkbox" checked={selected.props.showTotal !== false} onChange={(e) => setProps(selected, { showTotal: e.target.checked }, 'showTotal')} /> Show a total row</label>
+                    <label className="flex items-center gap-2 text-xs text-slate-700"><input type="checkbox" checked={selected.props.colorRate !== false} onChange={(e) => setProps(selected, { colorRate: e.target.checked }, 'colorRate')} /> Colour the completed % (green / amber / red)</label>
                   </>
                 )}
                 {selected.type === 'missingDrivers' && (
@@ -395,7 +410,28 @@ export const EmailTemplateBuilder: React.FC<{
                     {num(selected, 'maxRows', 'Most rows shown', 1, LIMITS.rows)}
                   </>
                 )}
-                {selected.type === 'trend' && num(selected, 'days', 'Working days shown', 3, 14)}
+                {selected.type === 'trend' && (
+                  <>
+                    {num(selected, 'days', 'Working days shown', 3, 14)}
+                    <Field label="Chart">
+                      <select className={inputCls} value={selected.props.view || 'bars'} onChange={(e) => setProps(selected, { view: e.target.value }, 'view')}>
+                        <option value="bars">Horizontal bars</option>
+                        <option value="columns">Columns</option>
+                      </select>
+                    </Field>
+                  </>
+                )}
+                {selected.type === 'depotChart' && (
+                  <>
+                    <Field label="Chart">
+                      <select className={inputCls} value={selected.props.view || 'rate'} onChange={(e) => setProps(selected, { view: e.target.value }, 'view')}>
+                        <option value="rate">Completed % (green / amber / red)</option>
+                        <option value="stacked">Done vs not done</option>
+                      </select>
+                    </Field>
+                    {num(selected, 'top', 'Most depots shown', 1, 100)}
+                  </>
+                )}
                 {(selected.type === 'groundedVehicles' || selected.type === 'uninspectedVehicles') && (
                   <>
                     <Field label="Columns">{tickColumns(selected, 'columns')}</Field>
@@ -403,7 +439,7 @@ export const EmailTemplateBuilder: React.FC<{
                   </>
                 )}
                 {selected.type === 'text' && (
-                  <Field label="Text" hint="Plain text. Variables such as {date} or {missing} are filled in.">
+                  <Field label="Text" hint="Variables such as {date} or {missing} are filled in. **bold**, [link text](https://…) and lines starting with - (a list) work.">
                     <textarea className={`${inputCls} min-h-[90px]`} maxLength={LIMITS.text} value={selected.props.text || ''} onChange={(e) => setProps(selected, { text: e.target.value }, 'text')} />
                   </Field>
                 )}
@@ -435,6 +471,16 @@ export const EmailTemplateBuilder: React.FC<{
                     <p className="text-[10px] text-slate-400">A person never sees more than the depots assigned to them, whatever is chosen here.</p>
                   </div>
                 )}
+                {info.usesData && <FilterEditor block={selected} onChange={(filters) => updateBlock(selected.id, { filters })} />}
+                {selected.type !== 'divider' && (
+                  <FormatEditor
+                    block={selected}
+                    defs={defs}
+                    columnKey={selected.type === 'kpi' ? 'metrics' : 'columns'}
+                    onFormat={(format) => updateBlock(selected.id, { format })}
+                    onProps={(patch, key) => setProps(selected, patch, key)}
+                  />
+                )}
               </Card>
             ) : (
               <Card title="Block" subtitle="Click a block to change it." children={null} />
@@ -448,6 +494,42 @@ export const EmailTemplateBuilder: React.FC<{
                   ))}
                 </div>
               </Field>
+              <Field label="Quick looks" hint="Sets the colour, table and title look in one click.">
+                <div className="flex gap-1.5 flex-wrap">
+                  {THEMES.map((th) => (
+                    <button key={th.id} type="button" onClick={() => commit({ ...t, style: { ...t.style, ...th.style } as any })} className="px-2 py-1 rounded-lg text-[11px] font-bold border border-slate-300 bg-white hover:border-blue-400 flex items-center gap-1.5">
+                      <span className="w-2.5 h-2.5 rounded-full" style={{ background: th.style.accent }} /> {th.label}
+                    </button>
+                  ))}
+                </div>
+              </Field>
+              <div className="grid grid-cols-2 gap-2">
+                <Field label="Font">
+                  <select className={inputCls} value={t.style.fontFamily} onChange={(e) => commit({ ...t, style: { ...t.style, fontFamily: e.target.value as any } })}>
+                    {FONT_FAMILIES.map((f) => <option key={f} value={f}>{f === 'sans' ? 'Sans-serif' : f === 'serif' ? 'Serif' : 'Typewriter'}</option>)}
+                  </select>
+                </Field>
+                <Field label="Dates">
+                  <select className={inputCls} value={t.style.dateFormat} onChange={(e) => commit({ ...t, style: { ...t.style, dateFormat: e.target.value as any } })}>
+                    {DATE_FORMATS.map((f) => <option key={f} value={f}>{DATE_FORMAT_LABELS[f]}</option>)}
+                  </select>
+                </Field>
+                <Field label="Tables">
+                  <select className={inputCls} value={t.style.tableStyle} onChange={(e) => commit({ ...t, style: { ...t.style, tableStyle: e.target.value as any } })}>
+                    {TABLE_STYLES.map((f) => <option key={f} value={f}>{f[0].toUpperCase() + f.slice(1)}</option>)}
+                  </select>
+                </Field>
+                <Field label="Title">
+                  <select className={inputCls} value={t.style.headerStyle} onChange={(e) => commit({ ...t, style: { ...t.style, headerStyle: e.target.value as any } })}>
+                    {HEADER_STYLES.map((f) => <option key={f} value={f}>{f === 'plain' ? 'Plain' : f === 'accent' ? 'Coloured band' : 'Dark band'}</option>)}
+                  </select>
+                </Field>
+              </div>
+              <label className="flex items-center gap-2 text-xs text-slate-700"><input type="checkbox" checked={t.style.rounded} onChange={(e) => commit({ ...t, style: { ...t.style, rounded: e.target.checked } })} /> Rounded corners</label>
+              <div className="grid grid-cols-2 gap-2">
+                <Field label="Green from (%)"><input type="number" min={1} max={100} className={inputCls} value={t.style.good} onChange={(e) => { const good = Math.min(100, Math.max(1, Math.trunc(Number(e.target.value)) || 1)); commit({ ...t, style: { ...t.style, good, warn: Math.min(t.style.warn, good - 1) } }, 'good'); }} /></Field>
+                <Field label="Amber from (%)" hint="Below this is red."><input type="number" min={0} max={99} className={inputCls} value={t.style.warn} onChange={(e) => commit({ ...t, style: { ...t.style, warn: Math.min(t.style.good - 1, Math.max(0, Math.trunc(Number(e.target.value)) || 0)) } }, 'warn')} /></Field>
+              </div>
               <div className="grid grid-cols-2 gap-2">
                 <Field label="Text size">
                   <select className={inputCls} value={t.style.fontSize} onChange={(e) => commit({ ...t, style: { ...t.style, fontSize: e.target.value as any } })}>

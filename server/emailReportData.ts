@@ -13,7 +13,7 @@ import { getReportingSnapshot, getCalendarDateString, normalizeIdentityKey } fro
 import { getDepots } from './operationsService';
 import { getDriverDepots } from '../src/types';
 import type { InspectionRecord } from '../src/types';
-import type { PeriodFilter, ScopeFilter } from '../src/lib/emailTemplateModel';
+import type { BlockFilters, PeriodFilter, ScopeFilter } from '../src/lib/emailTemplateModel';
 import { addDays, dateRange, ddmmyyyy, dayOfWeek, WEEKDAY_NAMES } from './malaysiaTime';
 
 const UNASSIGNED = 'NO DEPOT';
@@ -87,6 +87,24 @@ export function resolvePeriod(filter: PeriodFilter, today: string, isWorkingDay:
     case 'last7': from = addDays(yesterday, -6); break;
     case 'last30': from = addDays(yesterday, -29); break;
     case 'monthToDate': from = `${yesterday.slice(0, 7)}-01`; break;
+    case 'lastN': from = addDays(yesterday, -(Math.min(90, Math.max(1, Math.trunc(Number(filter.days)) || 14)) - 1)); break;
+    case 'lastWeek': {
+      // the Monday to Sunday that ended before this week began
+      const dow = dayOfWeek(today);
+      const monday = addDays(today, -((dow + 6) % 7));
+      from = addDays(monday, -7);
+      to = addDays(monday, -1);
+      break;
+    }
+    case 'lastMonth': {
+      const y = Number(today.slice(0, 4));
+      const m = Number(today.slice(5, 7));
+      const py = m === 1 ? y - 1 : y;
+      const pm = m === 1 ? 12 : m - 1;
+      from = `${py}-${String(pm).padStart(2, '0')}-01`;
+      to = addDays(`${today.slice(0, 7)}-01`, -1);
+      break;
+    }
     case 'custom':
       from = filter.from || yesterday;
       to = filter.to || from;
@@ -106,6 +124,23 @@ export function resolvePeriod(filter: PeriodFilter, today: string, isWorkingDay:
 }
 
 export const weekdayOf = (date: string) => WEEKDAY_NAMES[dayOfWeek(date)];
+
+/** Same length as `period`, ending the day before it starts (for "compared with the period before") */
+export function previousPeriod(period: ReportPeriod, isWorkingDay: (date: string) => boolean): ReportPeriod {
+  const len = dateRange(period.from, period.to).length;
+  const to = addDays(period.from, -1);
+  const from = addDays(to, -(len - 1));
+  return {
+    type: 'custom', from, to, dates: dateRange(from, to).filter(isWorkingDay),
+    label: from === to ? ddmmyyyy(from) : `${ddmmyyyy(from)} – ${ddmmyyyy(to)}`, single: from === to,
+  };
+}
+
+/** Only the chosen days of the week count (the label stays the same) */
+export function onlyWeekdays(period: ReportPeriod, weekdays: number[] | undefined): ReportPeriod {
+  if (!weekdays || weekdays.length === 0) return period;
+  return { ...period, dates: period.dates.filter((d) => weekdays.includes(dayOfWeek(d))) };
+}
 
 // ---------------------------------------------------------------- results
 
@@ -164,6 +199,7 @@ export class ReportEngine {
   private readonly vehicles: ReturnType<typeof getReportingSnapshot>['vehicles'];
   private readonly depotNames = new Map<string, string>();
   private readonly statCache = new Map<string, DriverStat[]>();
+  private readonly vehicleByPlate = new Map<string, ReturnType<typeof getReportingSnapshot>['vehicles'][number]>();
 
   constructor(private readonly isWorkingDay: (date: string) => boolean) {
     const snap = getReportingSnapshot();
@@ -197,6 +233,7 @@ export class ReportEngine {
       }
     }
     for (const v of this.vehicles) {
+      this.vehicleByPlate.set(plateKey(v.vehicleNo), v);
       if (v.lastDriverName && v.vehicleNo) this.lastVehicleByDriver.set(normalizeIdentityKey(v.lastDriverName), v.vehicleNo);
     }
   }
@@ -230,7 +267,7 @@ export class ReportEngine {
 
   /** Per driver: working days expected / missed in the period (whole fleet, any depot) */
   driverStats(period: ReportPeriod): DriverStat[] {
-    const key = `${period.from}|${period.to}`;
+    const key = `${period.from}|${period.to}|${period.dates.join(',')}`;
     const cached = this.statCache.get(key);
     if (cached) return cached;
     const stats = this.activeDrivers.map((d) => {
@@ -257,8 +294,9 @@ export class ReportEngine {
     return stats;
   }
 
-  population(period: ReportPeriod, set: DepotSet): Population {
-    const inScope = this.driverStats(period).filter((d) => inDepotSet(set, d.depots));
+  population(period: ReportPeriod, set: DepotSet, filters?: BlockFilters): Population {
+    const designations = filters?.designations?.length ? new Set(filters.designations.map((d) => d.toUpperCase())) : null;
+    const inScope = this.driverStats(period).filter((d) => inDepotSet(set, d.depots) && (!designations || designations.has(String(d.designation).toUpperCase())));
     const codes = new Set<string>();
     for (const d of inScope) for (const c of d.depots) if (hasDepot(set, c)) codes.add(c);
 
@@ -282,12 +320,21 @@ export class ReportEngine {
   }
 
   /** Trucks that failed an inspection in the period */
-  groundedVehicles(period: ReportPeriod, set: DepotSet): GroundedRow[] {
+  groundedVehicles(period: ReportPeriod, set: DepotSet, filters?: BlockFilters): GroundedRow[] {
     const rows: GroundedRow[] = [];
+    const cats = filters?.truckCategories?.length ? new Set(filters.truckCategories.map((c) => c.toLowerCase())) : null;
+    const routes = filters?.routes?.length ? new Set(filters.routes.map((r) => r.toUpperCase())) : null;
+    const word = (filters?.defectText || '').toLowerCase();
+    const weekdays = filters?.weekdays?.length ? filters.weekdays : null;
     for (const date of dateRange(period.from, period.to)) {
+      if (weekdays && !weekdays.includes(dayOfWeek(date))) continue;
       for (const insp of this.failsByDate.get(date) || []) {
         const depot = String(insp.vehicleBranch || '').toUpperCase() || UNASSIGNED;
         if (!inDepotSet(set, [depot])) continue;
+        const veh = this.vehicleByPlate.get(plateKey(insp.vehicleNo));
+        if (cats && !cats.has(String(insp.truckCategory || veh?.truckCategory || '').toLowerCase())) continue;
+        if (routes && !routes.has(String(insp.route || veh?.assignedRoute || veh?.area || '').toUpperCase())) continue;
+        if (word && !String(insp.defectSummary || '').toLowerCase().includes(word)) continue;
         rows.push({
           date,
           vehicleNo: insp.vehicleNo,
@@ -302,12 +349,16 @@ export class ReportEngine {
   }
 
   /** Trucks with no inspection at all in the period */
-  uninspectedVehicles(period: ReportPeriod, set: DepotSet): UninspectedVehicleRow[] {
+  uninspectedVehicles(period: ReportPeriod, set: DepotSet, filters?: BlockFilters): UninspectedVehicleRow[] {
     if (period.dates.length === 0) return [];
     const rows: UninspectedVehicleRow[] = [];
+    const cats = filters?.truckCategories?.length ? new Set(filters.truckCategories.map((c) => c.toLowerCase())) : null;
+    const routes = filters?.routes?.length ? new Set(filters.routes.map((r) => r.toUpperCase())) : null;
     for (const v of this.vehicles) {
       const depot = String(v.branch || '').toUpperCase() || UNASSIGNED;
       if (!inDepotSet(set, [depot])) continue;
+      if (cats && !cats.has(String(v.truckCategory || '').toLowerCase())) continue;
+      if (routes && !routes.has(String(v.assignedRoute || v.area || '').toUpperCase())) continue;
       const days = this.vehicleDays.get(plateKey(v.vehicleNo));
       let inPeriod = false;
       let last = '';
@@ -327,13 +378,15 @@ export class ReportEngine {
   }
 
   /** Completed % for each of the last `days` working days up to the end of the period */
-  trend(period: ReportPeriod, set: DepotSet, days: number): TrendRow[] {
+  trend(period: ReportPeriod, set: DepotSet, days: number, filters?: BlockFilters): TrendRow[] {
     const dates: string[] = [];
-    for (let d = period.to, i = 0; dates.length < days && i < 60; d = addDays(d, -1), i++) {
-      if (this.isWorkingDay(d)) dates.push(d);
+    const weekdays = filters?.weekdays?.length ? filters.weekdays : null;
+    const designations = filters?.designations?.length ? new Set(filters.designations.map((d) => d.toUpperCase())) : null;
+    for (let d = period.to, i = 0; dates.length < days && i < 120; d = addDays(d, -1), i++) {
+      if (this.isWorkingDay(d) && (!weekdays || weekdays.includes(dayOfWeek(d)))) dates.push(d);
     }
     dates.reverse();
-    const drivers = this.activeDrivers.filter((d) => inDepotSet(set, getDriverDepots(d).length ? getDriverDepots(d) : [UNASSIGNED]));
+    const drivers = this.activeDrivers.filter((d) => inDepotSet(set, getDriverDepots(d).length ? getDriverDepots(d) : [UNASSIGNED]) && (!designations || designations.has(String(d.designation || 'DRIVER').toUpperCase())));
     const idsOf = drivers.map((d) => this.identitiesOf(d));
     return dates.map((date) => {
       const done = idsOf.filter((ids) => this.inspectedOn(ids, date)).length;

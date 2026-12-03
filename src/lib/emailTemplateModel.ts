@@ -23,12 +23,14 @@ export interface ScopeFilter {
   regions: string[];
 }
 
-export type PeriodType = 'yesterday' | 'today' | 'lastWorkingDay' | 'last7' | 'last30' | 'monthToDate' | 'custom';
+export type PeriodType = 'yesterday' | 'today' | 'lastWorkingDay' | 'last7' | 'last30' | 'monthToDate' | 'lastWeek' | 'lastMonth' | 'lastN' | 'custom';
 export interface PeriodFilter {
   type: PeriodType;
   /** custom only (YYYY-MM-DD); used by preview and "send now", not by schedules */
   from?: string;
   to?: string;
+  /** lastN only: the last N days up to yesterday (1 - 90) */
+  days?: number;
 }
 
 export const PERIOD_LABELS: Record<PeriodType, string> = {
@@ -38,10 +40,13 @@ export const PERIOD_LABELS: Record<PeriodType, string> = {
   last7: 'Last 7 days',
   last30: 'Last 30 days',
   monthToDate: 'This month so far',
+  lastWeek: 'Last week (Mon – Sun)',
+  lastMonth: 'Last month',
+  lastN: 'Last N days',
   custom: 'Chosen dates',
 };
 /** Periods a schedule can use (a fixed date range makes no sense for something that repeats) */
-export const SCHEDULE_PERIODS: PeriodType[] = ['yesterday', 'lastWorkingDay', 'today', 'last7', 'last30', 'monthToDate'];
+export const SCHEDULE_PERIODS: PeriodType[] = ['yesterday', 'lastWorkingDay', 'today', 'last7', 'last30', 'monthToDate', 'lastWeek', 'lastMonth', 'lastN'];
 
 export const defaultScope = (): ScopeFilter => ({ mode: 'all', depots: [], regions: [] });
 export const defaultPeriod = (): PeriodFilter => ({ type: 'yesterday' });
@@ -58,6 +63,7 @@ export type BlockType =
   | 'uninspectedVehicles'
   | 'repeatMisses'
   | 'trend'
+  | 'depotChart'
   | 'text'
   | 'button'
   | 'divider'
@@ -65,7 +71,7 @@ export type BlockType =
 
 export const BLOCK_TYPES: BlockType[] = [
   'header', 'kpi', 'depotTable', 'missingDrivers', 'depotRanking', 'groundedVehicles',
-  'uninspectedVehicles', 'repeatMisses', 'trend', 'text', 'button', 'divider', 'footer',
+  'uninspectedVehicles', 'repeatMisses', 'trend', 'depotChart', 'text', 'button', 'divider', 'footer',
 ];
 
 export interface EmailBlock {
@@ -78,6 +84,49 @@ export interface EmailBlock {
   period?: PeriodFilter;
   /** Leave the block out when it has nothing to show */
   hideWhenEmpty?: boolean;
+  /** Narrows the people / trucks / days this block counts (on top of depots and dates) */
+  filters?: BlockFilters;
+  /** How this block looks (spacing, background, alignment ...) */
+  format?: BlockFormat;
+}
+
+export const SORTS = ['default', 'worst', 'best', 'name'] as const;
+export interface BlockFilters {
+  /** Drivers: only these designations (DRIVER, SALESMAN, SPV ...). Empty = all */
+  designations?: string[];
+  /** Trucks: only these truck categories. Empty = all */
+  truckCategories?: string[];
+  /** Trucks: only these route codes. Empty = all */
+  routes?: string[];
+  /** Only these days of the week count (0 = Sunday ... 6). Empty = all working days */
+  weekdays?: number[];
+  /** Depot lists: only depots whose completed % is at or below this (0 = off) */
+  maxRate?: number;
+  /** Depot lists: only depots whose completed % is at or above this (0 = off) */
+  minRate?: number;
+  /** Failed inspections: only defects that contain this word */
+  defectText?: string;
+  /** Driver lists: at least this many working days missed (0 = off) */
+  minMissedDays?: number;
+  sort?: (typeof SORTS)[number];
+}
+
+export const ALIGNS = ['left', 'center', 'right'] as const;
+export const PADDINGS = ['none', 'small', 'normal', 'large'] as const;
+export interface BlockFormat {
+  align?: (typeof ALIGNS)[number];
+  bold?: boolean;
+  italic?: boolean;
+  /** Text colour, from COLORS */
+  color?: string;
+  /** Background colour, from BG_COLORS */
+  bg?: string;
+  padding?: (typeof PADDINGS)[number];
+  rounded?: boolean;
+  /** Table look for this block only; empty = the template's */
+  tableStyle?: (typeof TABLE_STYLES)[number];
+  /** Rename columns: key -> label */
+  labels?: Record<string, string>;
 }
 
 export interface ColumnDef {
@@ -142,6 +191,7 @@ export const BLOCK_CATALOG: Record<BlockType, BlockInfo> = {
   depotRanking: { label: 'Depot ranking', description: 'Depots ordered by how many inspected', group: 'Inspection data', usesData: true },
   repeatMisses: { label: 'Repeat misses', description: 'Drivers who missed several working days in the period', group: 'Inspection data', usesData: true },
   trend: { label: 'Trend', description: 'Completed % for each of the last working days, as bars', group: 'Inspection data', usesData: true },
+  depotChart: { label: 'Depot chart', description: 'A bar for every depot: completed %, or done vs not done', group: 'Inspection data', usesData: true },
   groundedVehicles: { label: 'Failed inspections', description: 'Trucks that failed an inspection (grounded) in the period', group: 'Vehicles', usesData: true },
   uninspectedVehicles: { label: 'Trucks not inspected', description: 'Trucks nobody inspected in the period', group: 'Vehicles', usesData: true },
   text: { label: 'Text', description: 'A note or message (variables like {date} work)', group: 'Text & layout', usesData: false },
@@ -175,6 +225,18 @@ export function fillVariables(text: string, values: Record<string, string>): str
 export const ACCENTS = ['#2563eb', '#059669', '#be123c', '#334155', '#b45309', '#6d28d9', '#0f766e'] as const;
 export const FONT_SIZES = ['small', 'normal', 'large'] as const;
 export const WIDTHS = [560, 600, 700] as const;
+export const FONT_FAMILIES = ['sans', 'serif', 'mono'] as const;
+export const FONT_STACKS: Record<(typeof FONT_FAMILIES)[number], string> = {
+  sans: "'Segoe UI',Arial,Helvetica,sans-serif",
+  serif: "Georgia,'Times New Roman',serif",
+  mono: "'Courier New',Courier,monospace",
+};
+export const TABLE_STYLES = ['grid', 'striped', 'compact', 'plain'] as const;
+export const DATE_FORMATS = ['dmy', 'dMonY', 'ymd'] as const;
+export const DATE_FORMAT_LABELS: Record<(typeof DATE_FORMATS)[number], string> = { dmy: '30/11/2026', dMonY: '30 Nov 2026', ymd: '2026-11-30' };
+export const HEADER_STYLES = ['plain', 'accent', 'dark'] as const;
+export const COLORS = ['#0f172a', '#475569', '#2563eb', '#059669', '#be123c', '#b45309', '#6d28d9'] as const;
+export const BG_COLORS = ['#ffffff', '#f8fafc', '#eff6ff', '#ecfdf5', '#fff1f2', '#fffbeb', '#f5f3ff'] as const;
 
 export interface EmailStyle {
   accent: string;
@@ -182,7 +244,27 @@ export interface EmailStyle {
   width: (typeof WIDTHS)[number];
   /** Small line above the title, e.g. the company name */
   brand: string;
+  fontFamily: (typeof FONT_FAMILIES)[number];
+  tableStyle: (typeof TABLE_STYLES)[number];
+  /** How dates are written in the email */
+  dateFormat: (typeof DATE_FORMATS)[number];
+  /** The title block: plain, coloured band or dark band */
+  headerStyle: (typeof HEADER_STYLES)[number];
+  /** Completed % at or above this is green, at or above `warn` is amber, below is red */
+  good: number;
+  warn: number;
+  /** Rounded corners on cards, bars and buttons */
+  rounded: boolean;
 }
+
+/** One-click colour / look sets */
+export const THEMES: { id: string; label: string; style: Partial<EmailStyle> }[] = [
+  { id: 'classic', label: 'Classic blue', style: { accent: '#2563eb', fontFamily: 'sans', tableStyle: 'grid', headerStyle: 'plain', rounded: false } },
+  { id: 'modern', label: 'Modern', style: { accent: '#0f766e', fontFamily: 'sans', tableStyle: 'striped', headerStyle: 'accent', rounded: true } },
+  { id: 'executive', label: 'Executive dark', style: { accent: '#334155', fontFamily: 'sans', tableStyle: 'plain', headerStyle: 'dark', rounded: true } },
+  { id: 'formal', label: 'Formal', style: { accent: '#6d28d9', fontFamily: 'serif', tableStyle: 'grid', headerStyle: 'plain', rounded: false } },
+  { id: 'compact', label: 'Compact', style: { accent: '#b45309', fontFamily: 'sans', tableStyle: 'compact', headerStyle: 'plain', rounded: false } },
+];
 
 export interface TemplateSuggestion {
   period: PeriodType;
@@ -206,7 +288,9 @@ export interface EmailTemplate {
 
 export const LIMITS = { blocks: 30, templates: 40, columns: 10, rows: 500, text: 2000 };
 
-export const defaultStyle = (): EmailStyle => ({ accent: '#2563eb', fontSize: 'normal', width: 600, brand: '' });
+export const defaultStyle = (): EmailStyle => ({
+  accent: '#2563eb', fontSize: 'normal', width: 600, brand: '', fontFamily: 'sans', tableStyle: 'grid', dateFormat: 'dmy', headerStyle: 'plain', good: 95, warn: 80, rounded: false,
+});
 export const defaultSuggestion = (): TemplateSuggestion => ({
   period: 'yesterday', frequency: 'daily', weekday: 1, time: '07:00', subject: '[Inspection report] {date} — {depots}',
 });
@@ -219,14 +303,15 @@ export function newBlock(type: BlockType): EmailBlock {
   const props: Record<string, any> = {};
   switch (type) {
     case 'header': props.title = 'Inspection report — {date}'; props.subtitle = ''; break;
-    case 'kpi': props.display = 'cards'; props.metrics = ['drivers', 'inspected', 'missing', 'rate']; break;
-    case 'depotTable': props.columns = ['drivers', 'inspected', 'missing', 'rate']; props.showTotal = true; break;
+    case 'kpi': props.display = 'cards'; props.metrics = ['drivers', 'inspected', 'missing', 'rate']; props.compare = false; props.progress = true; break;
+    case 'depotTable': props.columns = ['drivers', 'inspected', 'missing', 'rate']; props.showTotal = true; props.colorRate = true; break;
     case 'missingDrivers':
       props.columns = ['name', 'employeeId', 'designation', 'phone', 'lastVehicle', 'lastInspection'];
       props.groupByDepot = true; props.maxRows = 100; break;
     case 'depotRanking': props.order = 'worst'; props.top = 10; break;
     case 'repeatMisses': props.minMissed = 3; props.columns = ['name', 'depot', 'designation', 'missedDays', 'lastInspection']; props.maxRows = 50; break;
-    case 'trend': props.days = 7; break;
+    case 'trend': props.days = 7; props.view = 'bars'; break;
+    case 'depotChart': props.view = 'rate'; props.top = 20; break;
     case 'groundedVehicles': props.columns = ['date', 'vehicleNo', 'depot', 'driver', 'defect']; props.maxRows = 50; break;
     case 'uninspectedVehicles': props.columns = ['vehicleNo', 'depot', 'route', 'lastDriver', 'lastInspection']; props.maxRows = 50; break;
     case 'text': props.text = 'Write your message here.'; break;
@@ -276,7 +361,8 @@ export function builtInTemplates(): EmailTemplate[] {
       suggested: { period: 'yesterday', frequency: 'daily', weekday: 1, time: '07:30', subject: '[Inspection summary] {date}: {rate} completed' },
       blocks: [
         mk('header', 'h1', { title: 'Inspection summary — {date}', subtitle: '{depots}' }),
-        mk('kpi', 'k1', { display: 'cards', metrics: ['drivers', 'inspected', 'missing', 'rate'] }),
+        mk('kpi', 'k1', { display: 'cards', metrics: ['drivers', 'inspected', 'missing', 'rate'], compare: true }),
+        mk('depotChart', 'c1', { view: 'rate', top: 20 }),
         mk('depotRanking', 'r1', { order: 'worst', top: 15 }),
         mk('footer', 'f1', { text: FOOTER }),
       ],
@@ -290,8 +376,9 @@ export function builtInTemplates(): EmailTemplate[] {
       suggested: { period: 'last7', frequency: 'weekly', weekday: 1, time: '08:00', subject: '[Weekly compliance] {date}: {rate} completed' },
       blocks: [
         mk('header', 'h1', { title: 'Weekly inspection compliance', subtitle: '{date} • {depots}' }),
-        mk('kpi', 'k1', { display: 'cards', metrics: ['drivers', 'missing', 'rate'] }),
-        mk('trend', 't1', { days: 7 }),
+        mk('kpi', 'k1', { display: 'cards', metrics: ['drivers', 'missing', 'rate'], compare: true }),
+        mk('trend', 't1', { days: 7, view: 'columns' }),
+        mk('depotChart', 'c1', { view: 'stacked', top: 20 }),
         mk('depotRanking', 'r1', { order: 'worst', top: 15 }),
         mk('repeatMisses', 'x1', { minMissed: 3, maxRows: 50 }, { hideWhenEmpty: true }),
         mk('footer', 'f1', { text: FOOTER }),
@@ -376,6 +463,7 @@ export function normalizePeriod(input: any, allowCustom = false): PeriodFilter {
     if (allowCustom && DATE_RE.test(from) && DATE_RE.test(to) && from <= to) return { type, from, to };
     return defaultPeriod();
   }
+  if (type === 'lastN') return { type, days: intIn(input?.days, 1, 90, 14) };
   return { type };
 }
 
@@ -395,6 +483,55 @@ export function safeUrl(value: unknown): string {
   }
 }
 
+const textList = (v: unknown, max = 40) =>
+  Array.from(new Set((Array.isArray(v) ? v : []).map((c) => str(c, 60)).filter(Boolean))).slice(0, max);
+
+export function normalizeFilters(input: any): BlockFilters | undefined {
+  if (!input || typeof input !== 'object') return undefined;
+  const f: BlockFilters = {};
+  const designations = textList(input.designations).map((x) => x.toUpperCase());
+  if (designations.length) f.designations = designations;
+  const cats = textList(input.truckCategories);
+  if (cats.length) f.truckCategories = cats;
+  const routes = textList(input.routes).map((x) => x.toUpperCase());
+  if (routes.length) f.routes = routes;
+  const wd = Array.from(new Set((Array.isArray(input.weekdays) ? input.weekdays : []).map((n: unknown) => Math.trunc(Number(n))).filter((n: number) => n >= 0 && n <= 6)));
+  if (wd.length && wd.length < 7) f.weekdays = wd.sort() as number[];
+  const maxRate = intIn(input.maxRate, 0, 100, 0);
+  if (maxRate) f.maxRate = maxRate;
+  const minRate = intIn(input.minRate, 0, 100, 0);
+  if (minRate) f.minRate = minRate;
+  const defectText = str(input.defectText, 60);
+  if (defectText) f.defectText = defectText;
+  const minMissedDays = intIn(input.minMissedDays, 0, 31, 0);
+  if (minMissedDays) f.minMissedDays = minMissedDays;
+  const sort = pick(input.sort, SORTS, 'default');
+  if (sort !== 'default') f.sort = sort;
+  return Object.keys(f).length ? f : undefined;
+}
+
+export function normalizeFormat(input: any): BlockFormat | undefined {
+  if (!input || typeof input !== 'object') return undefined;
+  const f: BlockFormat = {};
+  if (ALIGNS.includes(input.align) && input.align !== 'left') f.align = input.align;
+  if (input.bold) f.bold = true;
+  if (input.italic) f.italic = true;
+  if ((COLORS as readonly string[]).includes(input.color) && input.color !== COLORS[0]) f.color = input.color;
+  if ((BG_COLORS as readonly string[]).includes(input.bg) && input.bg !== BG_COLORS[0]) f.bg = input.bg;
+  if (PADDINGS.includes(input.padding) && input.padding !== 'none') f.padding = input.padding;
+  if (input.rounded) f.rounded = true;
+  if (TABLE_STYLES.includes(input.tableStyle)) f.tableStyle = input.tableStyle;
+  if (input.labels && typeof input.labels === 'object') {
+    const labels: Record<string, string> = {};
+    for (const [k, v] of Object.entries(input.labels).slice(0, 20)) {
+      const label = str(v, 40);
+      if (/^[A-Za-z]{1,30}$/.test(k) && label) labels[k] = label;
+    }
+    if (Object.keys(labels).length) f.labels = labels;
+  }
+  return Object.keys(f).length ? f : undefined;
+}
+
 function normalizeBlock(input: any): EmailBlock | null {
   const type = pick(input?.type, BLOCK_TYPES, 'text');
   if (!BLOCK_TYPES.includes(input?.type)) return null;
@@ -406,8 +543,10 @@ function normalizeBlock(input: any): EmailBlock | null {
     case 'kpi':
       props.display = pick(p.display, ['sentence', 'cards'] as const, 'cards');
       props.metrics = props.display === 'cards' ? cols(p.metrics, KPI_METRICS, base.metrics) : [];
+      props.compare = Boolean(p.compare);
+      props.progress = p.progress !== false;
       break;
-    case 'depotTable': props.columns = cols(p.columns, DEPOT_TABLE_COLUMNS, base.columns); props.showTotal = p.showTotal !== false; break;
+    case 'depotTable': props.columns = cols(p.columns, DEPOT_TABLE_COLUMNS, base.columns); props.showTotal = p.showTotal !== false; props.colorRate = p.colorRate !== false; break;
     case 'missingDrivers':
       props.columns = cols(p.columns, MISSING_COLUMNS, base.columns);
       props.groupByDepot = p.groupByDepot !== false;
@@ -419,7 +558,8 @@ function normalizeBlock(input: any): EmailBlock | null {
       props.columns = cols(p.columns, MISSING_COLUMNS, base.columns);
       props.maxRows = intIn(p.maxRows, 1, LIMITS.rows, 50);
       break;
-    case 'trend': props.days = intIn(p.days, 3, 14, 7); break;
+    case 'trend': props.days = intIn(p.days, 3, 14, 7); props.view = pick(p.view, ['bars', 'columns'] as const, 'bars'); break;
+    case 'depotChart': props.view = pick(p.view, ['rate', 'stacked'] as const, 'rate'); props.top = intIn(p.top, 1, 100, 20); break;
     case 'groundedVehicles': props.columns = cols(p.columns, GROUNDED_COLUMNS, base.columns); props.maxRows = intIn(p.maxRows, 1, LIMITS.rows, 50); break;
     case 'uninspectedVehicles': props.columns = cols(p.columns, UNINSPECTED_COLUMNS, base.columns); props.maxRows = intIn(p.maxRows, 1, LIMITS.rows, 50); break;
     case 'text': props.text = rawStr(p.text, LIMITS.text); break;
@@ -431,6 +571,12 @@ function normalizeBlock(input: any): EmailBlock | null {
   if (input?.scope) block.scope = normalizeScope(input.scope);
   if (input?.period) block.period = normalizePeriod(input.period);
   if (input?.hideWhenEmpty) block.hideWhenEmpty = true;
+  if (BLOCK_CATALOG[type].usesData) {
+    const filters = normalizeFilters(input?.filters);
+    if (filters) block.filters = filters;
+  }
+  const format = normalizeFormat(input?.format);
+  if (format) block.format = format;
   return block;
 }
 
@@ -440,7 +586,15 @@ export function normalizeTemplate(input: any, opts: { forceBuiltIn?: boolean } =
     fontSize: pick(input?.style?.fontSize, FONT_SIZES, 'normal'),
     width: (WIDTHS as readonly number[]).includes(Number(input?.style?.width)) ? (Number(input.style.width) as EmailStyle['width']) : 600,
     brand: str(input?.style?.brand, 80),
+    fontFamily: pick(input?.style?.fontFamily, FONT_FAMILIES, 'sans'),
+    tableStyle: pick(input?.style?.tableStyle, TABLE_STYLES, 'grid'),
+    dateFormat: pick(input?.style?.dateFormat, DATE_FORMATS, 'dmy'),
+    headerStyle: pick(input?.style?.headerStyle, HEADER_STYLES, 'plain'),
+    good: intIn(input?.style?.good, 1, 100, 95),
+    warn: intIn(input?.style?.warn, 0, 99, 80),
+    rounded: Boolean(input?.style?.rounded),
   };
+  if (style.warn >= style.good) style.warn = Math.max(0, style.good - 1);
   const sug = input?.suggested || {};
   const suggested: TemplateSuggestion = {
     period: pick(sug.period, SCHEDULE_PERIODS, 'yesterday'),
@@ -510,6 +664,8 @@ export interface EmailSchedule {
   subject: string;
   /** Send even when there is nothing to report ("All completed") */
   sendWhenNothingFound: boolean;
+  /** Send only when the completed % is below this (0 = always send) */
+  onlyIfRateBelow: number;
   /**
    * toggle: everybody who has "Email daily reports" turned on in User Management.
    * pick: only the staff ticked in recipientUsers.

@@ -12,7 +12,7 @@ import {
   templateProblems,
   LIMITS,
 } from '../src/lib/emailTemplateModel';
-import { resolvePeriod, depotSetOf, intersectDepotSets, ALL_DEPOTS, inDepotSet, isEmptyDepotSet } from '../server/emailReportData';
+import { resolvePeriod, previousPeriod, onlyWeekdays, depotSetOf, intersectDepotSets, ALL_DEPOTS, inDepotSet, isEmptyDepotSet } from '../server/emailReportData';
 import { htmlToText } from '../server/emailRender';
 
 const working = (date: string) => new Date(`${date}T00:00:00Z`).getUTCDay() !== 0; // Sunday is off
@@ -113,6 +113,53 @@ test('periods: only working days are counted, and the ends are right', () => {
   assert.equal(resolvePeriod({ type: 'custom', from: '2026-12-01', to: '2026-12-03' }, today, working).label, '01/12/2026 – 03/12/2026');
   assert.deepEqual(normalizePeriod({ type: 'custom', from: 'bad' }, true), { type: 'yesterday' });
   assert.deepEqual(normalizePeriod({ type: 'custom', from: '2026-12-01', to: '2026-12-02' }), { type: 'yesterday' }); // not allowed on a schedule
+});
+
+test('periods: last week, last month and "last N days"', () => {
+  const today = '2026-12-09'; // Wednesday
+  const week = resolvePeriod({ type: 'lastWeek' }, today, working);
+  assert.deepEqual([week.from, week.to], ['2026-11-30', '2026-12-06']); // Monday to Sunday
+  assert.equal(week.dates.length, 6); // the Sunday is not a working day
+  const month = resolvePeriod({ type: 'lastMonth' }, today, working);
+  assert.deepEqual([month.from, month.to], ['2026-11-01', '2026-11-30']);
+  const jan = resolvePeriod({ type: 'lastMonth' }, '2027-01-05', working);
+  assert.deepEqual([jan.from, jan.to], ['2026-12-01', '2026-12-31']);
+  const n = resolvePeriod({ type: 'lastN', days: 10 }, today, working);
+  assert.deepEqual([n.from, n.to], ['2026-11-29', '2026-12-08']);
+  assert.deepEqual(normalizePeriod({ type: 'lastN', days: 500 }), { type: 'lastN', days: 90 });
+  assert.deepEqual(normalizePeriod({ type: 'lastN', days: 'x' }), { type: 'lastN', days: 14 });
+  // the period before has the same length and ends the day before
+  const before = previousPeriod(week, working);
+  assert.deepEqual([before.from, before.to], ['2026-11-23', '2026-11-29']);
+  // only some weekdays count
+  assert.deepEqual(onlyWeekdays(week, [1, 3]).dates, ['2026-11-30', '2026-12-02']);
+});
+
+test('filters and format are cleaned: unknown values are dropped, nothing can carry markup', () => {
+  const t = normalizeTemplate({
+    name: 'x',
+    style: { fontFamily: 'Comic Sans', tableStyle: 'striped', dateFormat: 'ymd', good: 90, warn: 95, rounded: 1 },
+    blocks: [{
+      type: 'depotChart', props: { view: 'nope', top: 9999 },
+      filters: { designations: ['driver', ' <b>x</b> '], weekdays: [1, 9, 'a', 3], maxRate: 500, routes: [], sort: 'sideways', evil: 1 },
+      format: { align: 'justify', bg: 'red; background:url(x)', color: '#be123c', padding: 'large', labels: { drivers: '<i>Staff</i>', 'bad key!': 'x' } },
+    }, { type: 'text', props: { text: 'hi' }, filters: { designations: ['A'] } }],
+  });
+  assert.equal(t.style.fontFamily, 'sans');
+  assert.equal(t.style.tableStyle, 'striped');
+  assert.equal(t.style.dateFormat, 'ymd');
+  assert.ok(t.style.warn < t.style.good); // amber can never be above green
+  assert.equal(t.style.rounded, true);
+  const [chart, text] = t.blocks;
+  assert.equal(chart.props.view, 'rate');
+  assert.equal(chart.props.top, 100);
+  assert.deepEqual(chart.filters, { designations: ['DRIVER', '<B>X</B>'], weekdays: [1, 3], maxRate: 100 });
+  assert.equal(chart.format?.bg, undefined);
+  assert.equal(chart.format?.align, undefined);
+  assert.equal(chart.format?.color, '#be123c');
+  assert.equal(chart.format?.padding, 'large');
+  assert.deepEqual(chart.format?.labels, { drivers: '<i>Staff</i>' }); // escaped when the email is built
+  assert.equal(text.filters, undefined); // a text block has nothing to filter
 });
 
 test('depot sets: a person can never see more than his assigned depots', () => {

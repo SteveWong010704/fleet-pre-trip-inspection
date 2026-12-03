@@ -82,6 +82,15 @@ MAIL_FROM_NAME=Fleet Inspection System
   ranking, repeat misses, failed inspections, trucks not inspected, trend, text, button...) into the order you want.
   Six ready-made templates are included; copy one and change the copy. Templates hold no HTML, only blocks and a few
   style choices, so they cannot inject anything.
+- **Charts** are drawn with plain table cells (no images, no scripts), so they show in Gmail and Outlook alike: depot
+  bars (completed %, or done vs not done), a trend as bars or columns, a progress bar and ▲ ▼ against the period
+  before on the number cards, and green / amber / red colouring (you choose the percentages).
+- **Filters** (per block, on top of depots and dates): designation, truck type, route code, days of the week,
+  depots at or below / above a completed %, missed at least N days, defect word, order. Dates can also be last week,
+  last month or the last N days. A report can be set to send only when the completed % is below a limit.
+- **Format**: quick looks, font, date style (30/11/2026, 30 Nov 2026), table look, title band, and per block
+  alignment, bold / italic, colours, spacing, renamed and re-ordered columns. Text blocks accept **bold**,
+  [links](https://...) and "- " lists; typed HTML is always shown as text.
 - **Reports** (Email Reports > Reports): a report = template + depots / region + dates (yesterday, last working
   day, last 7 days...) + time + people + attachment. You can have several. Preview shows the real email (desktop /
   mobile) without sending anything.

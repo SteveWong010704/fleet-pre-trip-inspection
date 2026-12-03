@@ -45,7 +45,7 @@ import {
   type ScheduleFrequency,
   type ScopeFilter,
 } from '../src/lib/emailTemplateModel';
-import { ReportEngine, depotSetFromAssigned, resolvePeriod, type ReportPeriod } from './emailReportData';
+import { ReportEngine, depotSetFromAssigned, previousPeriod, resolvePeriod, type ReportPeriod } from './emailReportData';
 import { renderEmail, type ExportTable, type RenderedEmail } from './emailRender';
 import { dayOfWeek, malaysiaNow, WEEKDAY_NAMES, dateRange } from './malaysiaTime';
 
@@ -124,6 +124,7 @@ function defaultSchedule(): EmailSchedule {
     attachment: 'xlsx',
     subject: DEFAULT_SUBJECT,
     sendWhenNothingFound: true,
+    onlyIfRateBelow: 0,
     recipientMode: 'toggle',
     recipientUsers: [],
   };
@@ -260,6 +261,7 @@ export function normalizeEmailSettings(input: any, knownTemplates: Set<string> =
       attachment: (s?.attachment === 'csv' || s?.attachment === 'none' ? s.attachment : 'xlsx') as ReportAttachment,
       subject: str(s?.subject, 200) || DEFAULT_SUBJECT,
       sendWhenNothingFound: s?.sendWhenNothingFound !== undefined ? s.sendWhenNothingFound !== false : s?.sendWhenAllDone !== false,
+      onlyIfRateBelow: Math.min(100, Math.max(0, Math.trunc(Number(s?.onlyIfRateBelow)) || 0)),
       recipientMode: s?.recipientMode === 'pick' ? 'pick' : 'toggle',
       recipientUsers,
     } satisfies EmailSchedule;
@@ -482,6 +484,7 @@ export function buildEmailFor(
     today: opts.today,
     schedulePeriod: period,
     resolvePeriod: resolve,
+    previousPeriod: (p) => previousPeriod(p, isWorkingDay),
     scheduleScope: opts.scope,
     cap: depotSetFromAssigned(opts.assigned),
     recipientName: opts.name,
@@ -578,6 +581,11 @@ export async function runSchedule(
       }
       if (!rendered.hasFindings && !schedule.sendWhenNothingFound) {
         skip(r.email, depotLabel, 'Nothing to report and "send even when nothing is found" is off');
+        opts.onDone?.(r.email);
+        continue;
+      }
+      if (schedule.onlyIfRateBelow > 0 && rendered.totals.rate >= schedule.onlyIfRateBelow) {
+        skip(r.email, depotLabel, `Completed ${rendered.totals.rate}% is not below ${schedule.onlyIfRateBelow}%: no email needed`);
         opts.onDone?.(r.email);
         continue;
       }

@@ -367,7 +367,7 @@ const PhonePreview: React.FC<{
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/70 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="bg-white rounded-3xl shadow-2xl border border-slate-200 w-full max-w-md flex flex-col max-h-[95vh]">
+      <div className="bg-white rounded-3xl shadow-2xl border border-slate-200 w-full max-w-md flex flex-col h-[96dvh] max-h-[900px] overflow-hidden">
         <div className="p-3 border-b border-slate-100 space-y-2">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2 text-sm font-black text-slate-900">
@@ -412,7 +412,7 @@ const PhonePreview: React.FC<{
             {resolved.items.length} cards • {photoCount} photos. Nothing is saved from the preview.
           </p>
         </div>
-        <div className="flex-1 min-h-0 overflow-hidden bg-slate-50 p-2" style={{ height: 700 }}>
+        <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden bg-slate-50 p-2">
           {resolved.items.length === 0 ? (
             <div className="text-center text-xs text-slate-500 p-8">No cards on this day.</div>
           ) : done ? (
