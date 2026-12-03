@@ -22,7 +22,9 @@ import {
   Unlock,
   AlertCircle,
   FileSpreadsheet,
+  Download,
 } from 'lucide-react';
+import { exportDriversToExcel } from '../../lib/accountExport';
 
 const DESIGNATIONS: { value: string; label: string }[] = [
   { value: 'SALESMAN', label: 'SALESMAN' },
@@ -98,6 +100,25 @@ export const DriverManagement: React.FC = () => {
   useEffect(() => {
     loadDrivers();
   }, [selectedDepot, selectedStatus]);
+
+  // Exports the whole roster (every depot, active and inactive), not just what the filters show
+  const [isExporting, setIsExporting] = useState<boolean>(false);
+  const handleExport = async () => {
+    setIsExporting(true);
+    try {
+      const all = await fetchDrivers();
+      if (all.length === 0) {
+        setMsg({ type: 'error', text: 'There are no driver accounts to export.' });
+        return;
+      }
+      const count = exportDriversToExcel(all);
+      setMsg({ type: 'success', text: `Exported ${count} driver accounts.` });
+    } catch (err: any) {
+      setMsg({ type: 'error', text: `Export failed: ${err?.message || 'unknown error'}` });
+    } finally {
+      setIsExporting(false);
+    }
+  };
 
   // Keep depot filter and assignment choices aligned with Manage Route, Depot, Region.
   useEffect(() => {
@@ -264,13 +285,24 @@ export const DriverManagement: React.FC = () => {
             <p className="text-xs text-slate-500">Manage salesman & driver profiles, credentials, passwords, and depot assignments.</p>
           </div>
 
-          <button
-            onClick={handleOpenCreate}
-            className="bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs px-4 py-2.5 rounded-xl flex items-center space-x-2 shadow-sm shadow-blue-500/25 transition cursor-pointer self-start sm:self-auto"
-          >
-            <Plus className="w-4 h-4" />
-            <span>Add New Driver</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+            <button
+              onClick={handleExport}
+              disabled={isExporting}
+              className="bg-white hover:bg-slate-50 disabled:opacity-50 border border-slate-200 text-slate-700 font-bold text-xs px-4 py-2.5 rounded-xl flex items-center space-x-2 shadow-sm transition cursor-pointer"
+              title="Download every driver account (all depots, active and inactive) as an Excel file"
+            >
+              <Download className="w-4 h-4 text-emerald-600" />
+              <span>{isExporting ? 'Exporting...' : 'Export All (Excel)'}</span>
+            </button>
+            <button
+              onClick={handleOpenCreate}
+              className="bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs px-4 py-2.5 rounded-xl flex items-center space-x-2 shadow-sm shadow-blue-500/25 transition cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Add New Driver</span>
+            </button>
+          </div>
         </div>
 
         {/* Quick KPI Cards */}
