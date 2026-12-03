@@ -1,4 +1,5 @@
 import { Vehicle, Driver, InspectionRecord, InspectionCheckItem, CheckStatus, isMultiDepotRole, parseAssignedDepots } from '../types';
+import { klDayMonthYear, klDateTimeSeconds } from './klTime';
 
 export function parseVehicleCsv(csvText: string): Partial<Vehicle>[] {
   const lines = csvText.split(/\r?\n/).filter(line => line.trim().length > 0);
@@ -71,7 +72,7 @@ export function parseVehicleCsv(csvText: string): Partial<Vehicle>[] {
     const model = rowObj['MODEL'] || values[13] || 'Commercial Cargo';
     const engineNo = rowObj['ENGINE NO.'] || rowObj['ENGINE NO'] || values[14] || '';
     const chassisNo = rowObj['CHASIS NO.'] || rowObj['CHASSIS NO'] || values[15] || '';
-    const registrationDate = rowObj['REGISTRATION DATE'] || values[16] || new Date().toLocaleDateString();
+    const registrationDate = rowObj['REGISTRATION DATE'] || values[16] || klDayMonthYear(new Date());
     const tonnage = rowObj['TONNAGE'] || values[17] || 1;
     const capacity = rowObj['CAPACITY'] || values[18] || 2750;
     const permit = rowObj['PERMIT'] || values[19] || 'JPJ';
@@ -179,7 +180,7 @@ export function parseDriverCsv(csvText: string): Partial<Driver>[] {
       licenseType,
       phone,
       status,
-      dateCreated: new Date().toLocaleDateString(),
+      dateCreated: klDayMonthYear(new Date()),
     });
   }
 
@@ -408,7 +409,7 @@ export function parseInspectionCsv(csvText: string): Partial<InspectionRecord>[]
     // Timestamp & Certificate ID
     const rawTimestamp = findVal(['Timestamp', 'Date & Time', 'Date', 'Time']);
     const validDate = rawTimestamp ? new Date(rawTimestamp) : new Date();
-    const formattedDate = !isNaN(validDate.getTime()) ? validDate.toLocaleString('en-US', { hour12: false }) : new Date().toLocaleString('en-US', { hour12: false });
+    const formattedDate = klDateTimeSeconds(!isNaN(validDate.getTime()) ? validDate : new Date());
     const certificateId = findVal(['Certificate ID', 'Cert ID', 'ID']) || undefined;
 
     results.push({

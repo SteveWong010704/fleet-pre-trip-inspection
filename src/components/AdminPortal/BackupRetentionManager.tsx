@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { klDate, klTime } from '../../lib/klTime';
 import {
   fetchBackupStatus,
   runManualBackup,
@@ -287,7 +288,7 @@ export const BackupRetentionManager: React.FC = () => {
             </div>
             <div className="text-[11px] text-slate-500 mt-1">
               {status?.lastBackupTime
-                ? `Last run: ${new Date(status.lastBackupTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+                ? `Last run: ${klTime(status.lastBackupTime)}`
                 : 'Pending initial run'}
             </div>
           </div>
@@ -422,7 +423,7 @@ export const BackupRetentionManager: React.FC = () => {
         ) : (
           <div className="grid grid-cols-1 gap-4">
             {status.existingDays.map((day: DayBackupDetail, index: number) => {
-              const isToday = day.date === new Date().toISOString().slice(0, 10);
+              const isToday = day.date === klDate();
               return (
                 <div
                   key={day.date}

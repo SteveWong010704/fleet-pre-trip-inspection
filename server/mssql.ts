@@ -1,5 +1,6 @@
 import sql from 'mssql';
 import { Vehicle, Driver, InspectionRecord, AuditLog } from '../src/types';
+import { klDateTimeSeconds } from '../src/lib/klTime';
 
 let pool: sql.ConnectionPool | null = null;
 let isConnecting = false;
@@ -720,7 +721,7 @@ export async function dbSaveInspection(record: InspectionRecord): Promise<void> 
     const req = pool.request();
     req.input('InspectionId', sql.NVarChar(50), record.id);
     req.input('Timestamp', sql.DateTime2, new Date(record.timestamp || Date.now()));
-    req.input('FormattedDate', sql.NVarChar(50), record.formattedDate || new Date().toLocaleString());
+    req.input('FormattedDate', sql.NVarChar(50), record.formattedDate || klDateTimeSeconds(new Date()));
     req.input('DriverId', sql.NVarChar(50), effectiveDriverId || null);
     req.input('DriverName', sql.NVarChar(150), record.driverName || 'Driver');
     req.input('DriverDesignation', sql.NVarChar(50), record.driverDesignation || 'DRIVER');

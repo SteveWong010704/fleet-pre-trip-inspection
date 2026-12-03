@@ -87,6 +87,7 @@ import {
   restoreFromBackupZip,
 } from './server/backupService';
 import { logger } from './server/logger';
+import { klDate } from './src/lib/klTime';
 import { passwordForStorage, safeEqual } from './server/passwordHash';
 import { requestContext } from './server/requestContext';
 
@@ -513,7 +514,7 @@ async function startServer() {
       const type = (req.query.type === 'error' ? 'error' : 'app') as 'app' | 'error';
       const filePath = logger.getLogFilePath(type);
       if (fs.existsSync(filePath)) {
-        res.download(filePath, `foms_${type}_${new Date().toISOString().slice(0, 10)}.log`);
+        res.download(filePath, `foms_${type}_${klDate()}.log`);
       } else {
         res.status(404).send('Log file not found on server');
       }

@@ -78,9 +78,19 @@ function writeToFile(filePath: string, line: string) {
   }
 }
 
+const KL_LOG_TIME = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Asia/Kuala_Lumpur',
+  year: 'numeric', month: '2-digit', day: '2-digit',
+  hour: '2-digit', minute: '2-digit', second: '2-digit',
+  hourCycle: 'h23',
+});
+
+/** 'YYYY-MM-DD HH:mm:ss.mmm' in Malaysia time (UTC+8), whatever the server's own time zone is */
 function formatTimestamp(): string {
   const now = new Date();
-  return now.toISOString().replace('T', ' ').replace('Z', '');
+  const p: Record<string, string> = {};
+  for (const x of KL_LOG_TIME.formatToParts(now)) p[x.type] = x.value;
+  return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}:${p.second}.${String(now.getMilliseconds()).padStart(3, '0')}`;
 }
 
 function safeConsole(type: 'log' | 'warn' | 'error', message: string) {

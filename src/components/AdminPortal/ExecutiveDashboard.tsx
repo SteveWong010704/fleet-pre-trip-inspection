@@ -27,6 +27,7 @@ import {
 import { ExecutiveAnalyticsData, DailyTrendPoint, DepotRankingItem, DefectHotspotItem, DailyDepotMetric } from '../../types';
 import { fetchExecutiveAnalytics, seedDemoInspections, fetchDepots, purgeDemoDataApi, fetchDemoStatus } from '../../lib/api';
 import { exportExecutiveSummaryToExcel, exportExecutiveSummaryToPdf } from '../../lib/executiveExport';
+import { klDate } from '../../lib/klTime';
 
 export const ExecutiveDashboard: React.FC = () => {
   const [data, setData] = useState<ExecutiveAnalyticsData | null>(null);
@@ -188,19 +189,7 @@ export const ExecutiveDashboard: React.FC = () => {
 
   // The date picker must allow today even when no inspection has been submitted yet.
   // Use Asia/Kuala_Lumpur (UTC+8) YYYY-MM-DD value to strictly match Inspection Audit.
-  const todayLocalDate = (() => {
-    try {
-      return new Intl.DateTimeFormat('en-CA', {
-        timeZone: 'Asia/Kuala_Lumpur',
-        year: 'numeric',
-        month: '2-digit',
-        day: '2-digit',
-      }).format(new Date());
-    } catch {
-      const now = new Date();
-      return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-    }
-  })();
+  const todayLocalDate = klDate();
 
   const selectedDaySummary = useMemo(() => {
     if (!data?.dailyDepotMetrics || dailyDateFilter === 'ALL') return null;

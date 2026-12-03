@@ -481,7 +481,9 @@ export function isSaturdayInspection(): boolean {
       if (params.get('mode') === 'weekday') return false;
     } catch {}
   }
-  return new Date().getDay() === 6;
+  // Saturday in Malaysia (UTC+8), not on the phone's own clock
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kuala_Lumpur', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+  return new Date(`${today}T00:00:00Z`).getUTCDay() === 6;
 }
 
 /**

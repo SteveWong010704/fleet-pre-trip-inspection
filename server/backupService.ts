@@ -3,6 +3,7 @@ import path from 'path';
 import crypto from 'crypto';
 import { InspectionRecord, AuditLog } from '../src/types';
 import { logger } from './logger';
+import { klDateTimeSeconds } from '../src/lib/klTime';
 
 // Safe dynamic loader for AdmZip so server never crashes if user hasn't run npm install adm-zip yet
 export function getAdmZip(): any {
@@ -555,7 +556,7 @@ async function runDailyBackup(reason: string): Promise<DailyBackupResult> {
         '================================================================================',
         `FLEET PRE-TRIP INSPECTION SYSTEM - DAILY DATE BACKUP: ${dateStr}`,
         '================================================================================',
-        `Backup Created: ${new Date().toLocaleString('en-US')}`,
+        `Backup Created: ${klDateTimeSeconds(new Date())} (UTC+8)`,
         `Trigger Reason: ${reason}`,
         `Storage Location: ${dayFolder}`,
         '',

@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { AuditLog } from '../../types';
 import { fetchAuditLogs, authFetch } from '../../lib/api';
+import { klDate, klTime, klDateTimeSeconds } from '../../lib/klTime';
 import {
   Server,
   Database,
@@ -91,7 +92,7 @@ export const AuditLogViewer: React.FC = () => {
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `foms_app_${new Date().toISOString().slice(0, 10)}.log`;
+      a.download = `foms_app_${klDate()}.log`;
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -124,15 +125,9 @@ export const AuditLogViewer: React.FC = () => {
       const logDateObj = new Date(log.timestamp);
       if (isNaN(logDateObj.getTime())) return true;
 
-      // Extract local YYYY-MM-DD and HH:mm
-      const year = logDateObj.getFullYear();
-      const month = String(logDateObj.getMonth() + 1).padStart(2, '0');
-      const day = String(logDateObj.getDate()).padStart(2, '0');
-      const logDateStr = `${year}-${month}-${day}`;
-
-      const hours = String(logDateObj.getHours()).padStart(2, '0');
-      const minutes = String(logDateObj.getMinutes()).padStart(2, '0');
-      const logTimeStr = `${hours}:${minutes}`;
+      // Malaysia (UTC+8) YYYY-MM-DD and HH:mm, whatever the browser's time zone is
+      const logDateStr = klDate(logDateObj);
+      const logTimeStr = klTime(logDateObj);
 
       // 3. Date Range Filter
       if (dateFrom && logDateStr < dateFrom) return false;
@@ -178,7 +173,7 @@ export const AuditLogViewer: React.FC = () => {
     if (filteredAuditLogs.length === 0) return;
     const headers = ['Timestamp', 'Event Type', 'Severity', 'Operator', 'IP Address', 'Details'];
     const rows = filteredAuditLogs.map((l) => [
-      `"${new Date(l.timestamp).toLocaleString()}"`,
+      `"${klDateTimeSeconds(l.timestamp, String(l.timestamp || ''))}"`,
       `"${l.eventType || ''}"`,
       `"${l.severity || 'info'}"`,
       `"${(l.operator || '').replace(/"/g, '""')}"`,
@@ -190,7 +185,7 @@ export const AuditLogViewer: React.FC = () => {
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.setAttribute('download', `audit_logs_${new Date().toISOString().slice(0, 10)}.csv`);
+    link.setAttribute('download', `audit_logs_${klDate()}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -503,7 +498,7 @@ export const AuditLogViewer: React.FC = () => {
                     paginatedLogs.map((log) => (
                       <tr key={log.id} className="hover:bg-slate-50/90 transition">
                         <td className="px-4 py-2.5 text-slate-500 whitespace-nowrap font-medium">
-                          {new Date(log.timestamp).toLocaleString()}
+                          {klDateTimeSeconds(log.timestamp, String(log.timestamp || ''))}
                         </td>
                         <td className="px-4 py-2.5 whitespace-nowrap">
                           <span

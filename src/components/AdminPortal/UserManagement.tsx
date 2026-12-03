@@ -23,6 +23,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { RbacUser, RbacRole, RbacFeature, ADMIN_FEATURES, DepotItem, isMultiDepotRole, parseAssignedDepots, formatAssignedDepots } from '../../types';
+import { klDate, klDateTime } from '../../lib/klTime';
 import {
   fetchRbacUsers,
   fetchRbacRoles,
@@ -695,12 +696,12 @@ export const UserManagement: React.FC = () => {
 
                       {/* Created Date */}
                       <td className="py-3 px-3 text-slate-500 font-mono text-[11px]">
-                        {user.createdAt ? user.createdAt.slice(0, 10) : '-'}
+                        {user.createdAt ? klDate(user.createdAt) || '-' : '-'}
                       </td>
 
                       {/* Last Login */}
                       <td className="py-3 px-3 text-slate-500 font-mono text-[11px]">
-                        {user.lastLogin ? user.lastLogin.replace('T', ' ').slice(0, 16) : 'Never'}
+                        {user.lastLogin ? klDateTime(user.lastLogin, user.lastLogin) : 'Never'}
                       </td>
 
                       {/* Actions */}

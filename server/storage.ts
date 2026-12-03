@@ -26,6 +26,7 @@ import { initChecklistStore, getPublishedChecklist } from './checklistService';
 import { scheduleDebouncedBackup } from './backupService';
 import { verifyPassword, hashPassword, passwordForStorage, isHashingEnabled } from './passwordHash';
 import { logger } from './logger';
+import { klDayMonthYear, klDate } from '../src/lib/klTime';
 import { requestContext } from './requestContext';
 import { generateHistoricalInspections, calculateExecutiveAnalytics, ExecutiveAnalyticsResult } from './analyticsService';
 import {
@@ -652,7 +653,7 @@ export function createVehicle(vehicleData: Partial<Vehicle>): Vehicle {
     yearOfMade: vehicleData.yearOfMade || 2024,
     engineNo: vehicleData.engineNo || `ENG-${Math.floor(100000 + Math.random() * 900000)}`,
     chassisNo: vehicleData.chassisNo || `CHS-${Math.floor(100000 + Math.random() * 900000)}`,
-    registrationDate: vehicleData.registrationDate || new Date().toLocaleDateString(),
+    registrationDate: vehicleData.registrationDate || klDayMonthYear(new Date()),
     truckCategory: vehicleData.truckCategory || (String(vehicleData.model || '').toLowerCase().includes('feeder') ? 'Feeder' : 'Small Truck'),
     tonnage: vehicleData.tonnage || 1,
     capacity: vehicleData.capacity || 2750,
@@ -733,7 +734,7 @@ export async function bulkImportVehicles(vehiclesList: Partial<Vehicle>[]): Prom
         yearOfMade: item.yearOfMade || 2024,
         engineNo: item.engineNo || `ENG-${Math.floor(100000 + Math.random() * 900000)}`,
         chassisNo: item.chassisNo || `CHS-${Math.floor(100000 + Math.random() * 900000)}`,
-        registrationDate: item.registrationDate || new Date().toLocaleDateString(),
+        registrationDate: item.registrationDate || klDayMonthYear(new Date()),
         truckCategory: item.truckCategory || (String(item.model || '').toLowerCase().includes('feeder') ? 'Feeder' : 'Small Truck'),
         tonnage: item.tonnage || 1,
         capacity: item.capacity || 2750,
@@ -964,7 +965,7 @@ export async function bulkImportDrivers(driversList: Partial<Driver>[]): Promise
         depotName: item.depotName || 'BALAKONG',
         licenseType: item.licenseType || 'GDL Heavy / Class E',
         phone: item.phone || '+60 12-000 0000',
-        dateCreated: item.dateCreated || new Date().toLocaleDateString(),
+        dateCreated: item.dateCreated || klDayMonthYear(new Date()),
         status: (item.status as 'A' | 'I') || 'A',
         failedAttempts: 0,
         lockedUntil: null,
@@ -1164,7 +1165,7 @@ export function createDriver(driverData: Partial<Driver>): Driver {
     depotName: driverData.depotName || 'BALAKONG',
     licenseType: driverData.licenseType ?? 'GDL Heavy / Class E',
     phone: driverData.phone ?? '+60 12-000 0000',
-    dateCreated: driverData.dateCreated || new Date().toLocaleDateString(),
+    dateCreated: driverData.dateCreated || klDayMonthYear(new Date()),
     status: (driverData.status as 'A' | 'I') || 'A',
     failedAttempts: 0,
     lockedUntil: null,
@@ -1445,7 +1446,7 @@ export function addInspection(inspectionData: Omit<InspectionRecord, 'id' | 'tim
   while (existingIds.has(`INSP-${yyyymmdd}-${String(seqNum).padStart(4, '0')}`)) seqNum++;
   const seq = String(seqNum).padStart(4, '0');
   const id = `INSP-${yyyymmdd}-${seq}`;
-  const formattedDate = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kuala_Lumpur', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }).format(dateObj);
+  const formattedDate = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kuala_Lumpur', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).format(dateObj);
 
   // Standard 10 inspection checkpoints mapping
   const standardCheckpoints: Record<string, { code: number; title: string }> = {
@@ -2729,7 +2730,7 @@ function resolvePhotoTarget(
   const rawDateStr = metadata.dateStr || '';
   const dateStr = /^\d{4}-\d{2}-\d{2}$/.test(rawDateStr.trim())
     ? rawDateStr.trim()
-    : new Date().toISOString().slice(0, 10);
+    : klDate();
 
   // 2. Clean Plate: Strip internal tags and sanitize characters
   const rawPlate = (metadata.vehicleNo || 'FLEET').split(/_(?:PH|ITM|DEF|SIG)/i)[0] || 'FLEET';
@@ -2837,9 +2838,7 @@ export async function waitForInspectionPhotos(record: InspectionRecord): Promise
 
 // 45-Day Active DB Auto-Retention Pruning
 export function pruneOldInspections(maxDays: number = 45): { prunedCount: number; remainingCount: number } {
-  const cutoffDate = new Date();
-  cutoffDate.setDate(cutoffDate.getDate() - maxDays);
-  const cutoffTime = cutoffDate.getTime();
+  const cutoffTime = Date.now() - maxDays * 86_400_000;
 
   const initialCount = memoryStore.inspections.length;
   memoryStore.inspections = memoryStore.inspections.filter(item => {
@@ -3067,10 +3066,10 @@ export function bulkImportInspections(inspectionsList: Partial<InspectionRecord>
 
     const dateObj = raw.timestamp ? new Date(raw.timestamp) : new Date();
     const validDate = isNaN(dateObj.getTime()) ? new Date() : dateObj;
-    const yyyymmdd = validDate.toISOString().slice(0, 10).replace(/-/g, '');
+    const yyyymmdd = klDate(validDate).replace(/-/g, '');
     const seq = String(memoryStore.inspections.length + added + 1).padStart(4, '0');
     const id = raw.id || `INSP-${yyyymmdd}-${seq}`;
-    const formattedDate = raw.formattedDate || new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kuala_Lumpur', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }).format(validDate);
+    const formattedDate = raw.formattedDate || new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kuala_Lumpur', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).format(validDate);
 
     // Build or sanitize checklist items
     const items = (raw.items && raw.items.length > 0)

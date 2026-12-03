@@ -38,6 +38,7 @@ import autoTable from 'jspdf-autotable';
 import * as XLSX from 'xlsx';
 import { getAuditCheckpointDefs, resolveSubChecks, type ChecklistConfig } from '../../lib/checklistModel';
 import { BUILT_IN_CHECKLIST } from '../../lib/checklistDefaults';
+import { klDateTimeSeconds } from '../../lib/klTime';
 import { loadPublishedChecklistConfig } from '../../lib/checklistClient';
 import { SecurityPasswordModal } from '../SecurityPasswordModal';
 import { UninspectedDriversAudit } from './UninspectedDriversAudit';
@@ -1178,7 +1179,7 @@ export const InspectionHistory: React.FC<InspectionHistoryProps> = ({ onNavigate
 
     doc.setFontSize(9);
     doc.setFont('helvetica', 'normal');
-    doc.text(`Generated: ${new Date().toLocaleString('en-US')}`, 640, 36);
+    doc.text(`Generated: ${klDateTimeSeconds(new Date())} (UTC+8)`, 640, 36);
 
     // Filter Summary Sub-header
     doc.setTextColor(51, 65, 85);
