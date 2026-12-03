@@ -21,9 +21,11 @@ import {
   Briefcase,
   Layers,
   Sparkles,
+  Download,
 } from 'lucide-react';
 import { RbacUser, RbacRole, RbacFeature, ADMIN_FEATURES, DepotItem, isMultiDepotRole, parseAssignedDepots, formatAssignedDepots } from '../../types';
 import { klDate, klDateTime } from '../../lib/klTime';
+import { exportStaffToExcel } from '../../lib/accountExport';
 import {
   fetchRbacUsers,
   fetchRbacRoles,
@@ -423,13 +425,24 @@ export const UserManagement: React.FC = () => {
         {/* Global Admin Quick Note & Action Buttons */}
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           {activeTab === 'users' ? (
-            <button
-              onClick={handleOpenAddUser}
-              className="flex items-center gap-1.5 px-3.5 py-2 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-xl shadow-sm transition cursor-pointer"
-            >
-              <Plus className="w-4 h-4" />
-              <span>Add Staff User</span>
-            </button>
+            <>
+              <button
+                onClick={() => { if (users.length > 0) exportStaffToExcel(users); }}
+                disabled={users.length === 0}
+                className="flex items-center gap-1.5 px-3.5 py-2 bg-white hover:bg-slate-50 disabled:opacity-50 border border-slate-200 text-slate-700 text-xs font-bold rounded-xl shadow-sm transition cursor-pointer"
+                title="Download every staff account as an Excel file"
+              >
+                <Download className="w-4 h-4 text-emerald-600" />
+                <span>Export All (Excel)</span>
+              </button>
+              <button
+                onClick={handleOpenAddUser}
+                className="flex items-center gap-1.5 px-3.5 py-2 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-xl shadow-sm transition cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Add Staff User</span>
+              </button>
+            </>
           ) : (
             <div className="flex items-center gap-2">
               <button
