@@ -453,7 +453,7 @@ export const Checklist10Points: React.FC<Props> = ({
   };
 
   return (
-    <div className={`max-w-2xl mx-auto ${previewMode ? 'h-full min-h-0' : 'h-[calc(100dvh-5.5rem)] min-h-[580px] max-h-[820px]'} flex flex-col justify-between overflow-hidden`}>
+    <div className={`max-w-2xl mx-auto ${previewMode ? 'min-h-[max(100%,640px)] gap-2' : 'h-[calc(100dvh-5.5rem)] min-h-[580px] max-h-[820px] overflow-hidden'} flex flex-col justify-between`}>
       {/* ================= TOP CARD DECK STEPPER ================= */}
       <div className="bg-white border border-slate-200 rounded-2xl p-2.5 sm:p-3 shadow-xs text-slate-800 space-y-1.5 flex-shrink-0">
         <div className="flex items-center justify-between">

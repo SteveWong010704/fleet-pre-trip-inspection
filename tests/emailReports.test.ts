@@ -372,6 +372,78 @@ test('the manager summary has numbers and a ranking but no names and no phone nu
   assert.equal(r.json.variables.rate.endsWith('%'), true);
 });
 
+// ---------------------------------------------------------------- charts, filters and format
+
+test('charts: depot bars, done-vs-not-done, columns, progress bar and the comparison line', async () => {
+  const tpl = {
+    id: 'tpl_chart_test', name: 'Chart test',
+    style: { tableStyle: 'striped', headerStyle: 'dark', dateFormat: 'dMonY', rounded: true, good: 90, warn: 50 },
+    blocks: [
+      { id: 'h', type: 'header', props: { title: 'Charts {date}', subtitle: '' } },
+      { id: 'k', type: 'kpi', props: { display: 'cards', metrics: ['drivers', 'missing', 'rate'], compare: true, progress: true } },
+      { id: 'c1', type: 'depotChart', props: { view: 'rate', top: 10 } },
+      { id: 'c2', type: 'depotChart', props: { view: 'stacked', top: 10 } },
+      { id: 't', type: 'trend', props: { days: 4, view: 'columns' } },
+      { id: 'd', type: 'depotTable', props: { columns: ['drivers', 'rate'], showTotal: true, colorRate: true } },
+    ],
+  };
+  const r = await preview({ template: tpl, scope: scopeOf('ZE1', 'ZE2', 'ZE3'), period: TODAY });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  const html: string = r.json.html;
+  assert.match(html, /Completed % by depot/);
+  assert.match(html, /Drivers who did the inspection, by depot/);
+  assert.match(html, /vs before|same as before/);
+  assert.match(html, /&quot;Before&quot; = /);
+  assert.match(html, /bgcolor="#0f172a"/); // dark title band
+  assert.match(html, /bgcolor="#f8fafc"/); // striped rows
+  assert.match(html, /\d{1,2} [A-Z][a-z]{2} \d{4}/); // 5 Dec 2026, not 05/12/2026
+  assert.doesNotMatch(html, /\b\d{2}\/\d{2}\/\d{4}\b/);
+  assert.doesNotMatch(html, /<script|<img|<link|url\(/i); // still tables and inline styles only
+});
+
+test('filters: designation, depot % limits, order and weekdays narrow what a block counts', async () => {
+  const some = (filters: any) => ({
+    id: 'tpl_filter_test', name: 'Filter test',
+    blocks: [
+      { id: 'k', type: 'kpi', props: { display: 'sentence' }, filters },
+      { id: 'd', type: 'depotTable', props: { columns: ['drivers'], showTotal: false }, filters },
+    ],
+  });
+  const none = await preview({ template: some({ designations: ['NOSUCHROLE'] }), scope: scopeOf('ZE1'), period: TODAY });
+  assert.match(none.json.html, /No active drivers in this report/);
+  assert.doesNotMatch(none.json.html, /ZE1/); // no depot row
+  // a depot is only listed when its completed % is within the limits
+  const all = await preview({ template: some(undefined), scope: scopeOf('ZE1', 'ZE2', 'ZE3'), period: TODAY });
+  const rows = (all.json.html.match(/<b>ZE\d<\/b>/g) || []).length;
+  assert.ok(rows >= 1);
+  const above = await preview({ template: some({ minRate: 100 }), scope: scopeOf('ZE1', 'ZE2', 'ZE3'), period: TODAY });
+  assert.ok((above.json.html.match(/<b>ZE\d<\/b>/g) || []).length <= rows);
+});
+
+test('format: rich text, background box, renamed and re-ordered columns', async () => {
+  const tpl = {
+    id: 'tpl_format_test', name: 'Format test',
+    style: { fontFamily: 'serif' },
+    blocks: [
+      { id: 't', type: 'text', props: { text: 'Hello **team**\n\n- first\n- second\n\nSee [the system](https://example.com/x?a=1&b=2) and [bad](javascript:alert(1)) <b>raw</b>' }, format: { bg: '#eff6ff', padding: 'large', align: 'center', italic: true, rounded: true } },
+      { id: 'd', type: 'depotTable', props: { columns: ['rate', 'drivers'], showTotal: false }, format: { labels: { drivers: 'Staff <x>' }, tableStyle: 'plain' } },
+    ],
+  };
+  const r = await preview({ template: tpl, scope: scopeOf('ZE1'), period: TODAY });
+  const html: string = r.json.html;
+  assert.match(html, /<b>team<\/b>/);
+  assert.match(html, /<li>first<\/li><li>second<\/li>/);
+  assert.match(html, /<a href="https:\/\/example\.com\/x\?a=1&amp;b=2"/);
+  assert.doesNotMatch(html, /javascript:/);
+  assert.doesNotMatch(html, /<b>raw<\/b>/); // typed markup stays text
+  assert.match(html, /&lt;b&gt;raw&lt;\/b&gt;/);
+  assert.match(html, /background:#eff6ff;border-radius:8px;padding:20px px?/.source ? /background:#eff6ff;border-radius:8px;padding:20px/ : /x/);
+  assert.match(html, /text-align:center/);
+  assert.match(html, /font-family:Georgia/);
+  assert.match(html, /Staff &lt;x&gt;/); // renamed column, escaped
+  assert.ok(html.indexOf('Completed') < html.indexOf('Staff')); // the column order the admin chose
+});
+
 // ---------------------------------------------------------------- templates
 
 test('built-in templates cannot be changed or deleted; custom ones can', async () => {

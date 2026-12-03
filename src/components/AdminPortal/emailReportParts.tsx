@@ -119,6 +119,32 @@ export const ScopeEditor: React.FC<{
   </div>
 );
 
+/**
+ * The email in a frame that is exactly as tall as the email, so the whole message is on the page
+ * and there is a single scrollbar. "allow-same-origin" is needed to measure the height; without
+ * "allow-scripts" nothing inside the email can run, so it stays harmless.
+ */
+const AutoHeightFrame: React.FC<{ html: string }> = ({ html }) => {
+  const ref = React.useRef<HTMLIFrameElement>(null);
+  const [height, setHeight] = useState(400);
+  const measure = React.useCallback(() => {
+    const doc = ref.current?.contentDocument;
+    if (!doc) return;
+    const h = Math.max(doc.documentElement?.scrollHeight || 0, doc.body?.scrollHeight || 0);
+    if (h > 0) setHeight(h + 8);
+  }, []);
+  React.useEffect(() => {
+    const id = window.setTimeout(measure, 150);
+    window.addEventListener('resize', measure);
+    return () => {
+      window.clearTimeout(id);
+      window.removeEventListener('resize', measure);
+    };
+  }, [html, measure]);
+  const doc = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><style>html,body{margin:0;padding:12px;background:#fff}</style></head><body>${html}</body></html>`;
+  return <iframe ref={ref} title="Email preview" sandbox="allow-same-origin" srcDoc={doc} onLoad={measure} scrolling="no" className="w-full border-0 block" style={{ height }} />;
+};
+
 export const PeriodSelect: React.FC<{
   value: PeriodFilter;
   onChange: (v: PeriodFilter) => void;
@@ -133,7 +159,7 @@ export const PeriodSelect: React.FC<{
         value={value.type}
         onChange={(e) => {
           const type = e.target.value as PeriodType;
-          onChange(type === 'custom' ? { type, from: value.from || '', to: value.to || '' } : { type });
+          onChange(type === 'custom' ? { type, from: value.from || '', to: value.to || '' } : type === 'lastN' ? { type, days: value.days || 14 } : { type });
         }}
       >
         {types.map((t) => (
@@ -142,6 +168,12 @@ export const PeriodSelect: React.FC<{
           </option>
         ))}
       </select>
+      {value.type === 'lastN' && (
+        <div className="flex items-center gap-1.5 text-[11px] text-slate-500">
+          <input type="number" min={1} max={90} className={`${inputCls} max-w-[90px]`} value={value.days || 14} onChange={(e) => onChange({ type: 'lastN', days: Math.min(90, Math.max(1, Math.trunc(Number(e.target.value)) || 1)) })} />
+          days up to yesterday
+        </div>
+      )}
       {value.type === 'custom' && (
         <div className="flex items-center gap-1.5">
           <input type="date" className={inputCls} value={value.from || ''} onChange={(e) => onChange({ ...value, from: e.target.value, to: value.to && value.to >= e.target.value ? value.to : e.target.value })} />
@@ -213,7 +245,7 @@ export const PreviewModal: React.FC<{
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-3" role="dialog" aria-modal="true" aria-label="Email preview">
-      <div className="bg-white rounded-2xl shadow-2xl w-full max-w-5xl max-h-[94vh] flex flex-col overflow-hidden">
+      <div className="bg-white rounded-2xl shadow-2xl w-full max-w-5xl h-[96dvh] flex flex-col overflow-hidden">
         <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-slate-200">
           <h3 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
             <Eye className="w-4 h-4 text-blue-600" /> Preview — {title}
@@ -247,7 +279,7 @@ export const PreviewModal: React.FC<{
             </button>
           </div>
         </div>
-        <div className="flex-1 overflow-auto bg-slate-200 p-3 min-h-[300px]">
+        <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain bg-slate-200 p-3">
           {error && (
             <div className="bg-rose-50 border border-rose-200 text-rose-800 text-xs rounded-lg p-3 flex gap-2">
               <AlertTriangle className="w-4 h-4 shrink-0" /> {error}
@@ -282,7 +314,7 @@ export const PreviewModal: React.FC<{
                   </div>
                 )}
                 {/* sandbox with no permissions: no scripts, no navigation, nothing from the email can run */}
-                <iframe title="Email preview" sandbox="" srcDoc={result.html} className="w-full border-0 block" style={{ height: '62vh' }} />
+                <AutoHeightFrame html={result.html} />
               </div>
             </div>
           )}

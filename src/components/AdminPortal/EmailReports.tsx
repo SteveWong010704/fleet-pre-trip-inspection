@@ -195,6 +195,7 @@ export const EmailReports: React.FC = () => {
       attachment: 'xlsx',
       subject: t.suggested.subject || DEFAULT_SUBJECT,
       sendWhenNothingFound: false,
+      onlyIfRateBelow: 0,
       recipientMode: 'pick',
       recipientUsers: [],
     };
@@ -416,6 +417,17 @@ export const EmailReports: React.FC = () => {
                     <label className="flex items-center gap-2 text-xs text-slate-700">
                       <input type="checkbox" checked={s.sendWhenNothingFound} onChange={(e) => setSchedule(s.id, { sendWhenNothingFound: e.target.checked })} />
                       Send the email even when there is nothing to report (for example everybody inspected)
+                    </label>
+                    <label className="flex items-center gap-2 text-xs text-slate-700 flex-wrap">
+                      <input type="checkbox" checked={s.onlyIfRateBelow > 0} onChange={(e) => setSchedule(s.id, { onlyIfRateBelow: e.target.checked ? 90 : 0 })} />
+                      Send only when the completed % is below
+                      <input
+                        type="number" min={1} max={100} disabled={s.onlyIfRateBelow === 0}
+                        className={`${inputCls} max-w-[80px] disabled:opacity-40`}
+                        value={s.onlyIfRateBelow || ''}
+                        onChange={(e) => setSchedule(s.id, { onlyIfRateBelow: Math.min(100, Math.max(1, Math.trunc(Number(e.target.value)) || 1)) })}
+                      />
+                      %
                     </label>
 
                     {/* recipients: staff accounts only */}
