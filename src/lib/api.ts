@@ -410,6 +410,31 @@ export async function bulkUploadVehicles(vehicles: Partial<Vehicle>[]) {
   return await res.json();
 }
 
+export interface DriverRepairPlan {
+  changes: { employeeId: string; name: string; field: 'designation' | 'depotName' | 'dateCreated'; from: string; to: string }[];
+  needsDesignation: { employeeId: string; name: string; depot: string; designation: string }[];
+  driversChanged?: number;
+}
+
+export async function fetchDriverRepairPreview(designation?: string): Promise<DriverRepairPlan> {
+  const q = designation ? `?designation=${encodeURIComponent(designation)}` : '';
+  const res = await authFetch(`/api/drivers/repair/preview${q}`);
+  const data = await res.json();
+  if (!data.success) throw new Error(data.message || 'Failed to check driver data');
+  return data;
+}
+
+export async function applyDriverRepairApi(designation?: string): Promise<DriverRepairPlan> {
+  const res = await authFetch('/api/drivers/repair', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ designation: designation || undefined }),
+  });
+  const data = await res.json();
+  if (!data.success) throw new Error(data.message || 'Failed to repair driver data');
+  return data;
+}
+
 export async function bulkUploadDrivers(drivers: Partial<Driver>[]) {
   const res = await authFetch('/api/drivers/bulk', {
     method: 'POST',

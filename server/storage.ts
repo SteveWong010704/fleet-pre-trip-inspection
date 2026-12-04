@@ -27,6 +27,7 @@ import { scheduleDebouncedBackup } from './backupService';
 import { verifyPassword, hashPassword, passwordForStorage, isHashingEnabled } from './passwordHash';
 import { logger } from './logger';
 import { klDayMonthYear, klDate } from '../src/lib/klTime';
+import { normalizeDesignation, resolveDepotName, DRIVER_DESIGNATIONS, type DepotLike } from '../src/lib/driverRules';
 import { requestContext } from './requestContext';
 import { generateHistoricalInspections, calculateExecutiveAnalytics, ExecutiveAnalyticsResult } from './analyticsService';
 import {
@@ -922,6 +923,19 @@ export async function bulkImportDrivers(driversList: Partial<Driver>[]): Promise
   let added = 0;
   let updated = 0;
 
+  // Every row must have a real designation; one bad row stops the whole import before anything is saved
+  const problems: string[] = [];
+  driversList = driversList.map((item, i) => {
+    if (item.designation === undefined) return item;
+    const clean = normalizeDesignation(item.designation);
+    if (!clean) problems.push(`Row ${i + 1} (${item.employeeId || item.loginId || '?'}): Designation "${item.designation}" is not allowed`);
+    return { ...item, designation: clean || item.designation };
+  });
+  if (problems.length) {
+    throw new Error(`Nothing was imported. ${problems.slice(0, 10).join('; ')}${problems.length > 10 ? `; and ${problems.length - 10} more` : ''}. Allowed: ${DRIVER_DESIGNATIONS.join(', ')}.`);
+  }
+  const depots = depotList();
+
   // Hash imported passwords off the event loop (no-op unless HASH_PASSWORDS=true)
   if (isHashingEnabled()) {
     driversList = await Promise.all(
@@ -952,6 +966,8 @@ export async function bulkImportDrivers(driversList: Partial<Driver>[]): Promise
         ...item,
         ...(item.depot ? { depots: item.depots || item.depot } : {}),
       });
+      const d = memoryStore.drivers[existingIndex];
+      d.depotName = resolveDepotName(d.depot, item.depotName ?? d.depotName, depots);
       updated++;
     } else {
       const newDriver: Driver = {
@@ -962,7 +978,7 @@ export async function bulkImportDrivers(driversList: Partial<Driver>[]): Promise
         name: item.name || 'NEW DRIVER',
         designation: item.designation || 'SALESMAN',
         depot: item.depot || 'BL',
-        depotName: item.depotName || 'BALAKONG',
+        depotName: item.depotName || '',
         licenseType: item.licenseType || 'GDL Heavy / Class E',
         phone: item.phone || '+60 12-000 0000',
         dateCreated: item.dateCreated || klDayMonthYear(new Date()),
@@ -971,6 +987,7 @@ export async function bulkImportDrivers(driversList: Partial<Driver>[]): Promise
         lockedUntil: null,
       };
       applyDriverDepots(newDriver, item);
+      newDriver.depotName = resolveDepotName(newDriver.depot, newDriver.depotName, depots);
       memoryStore.drivers.push(newDriver);
       added++;
     }
@@ -1004,6 +1021,21 @@ export async function bulkImportDrivers(driversList: Partial<Driver>[]): Promise
   }
 
   return { added, updated, dbSaved };
+}
+
+/** The depot list, without the per-depot vehicle counts (cheap) */
+const depotList = (): DepotLike[] => opGetDepots([]);
+
+/**
+ * A designation that is being saved must be one of the allowed ones ('SUPERVISOR' becomes 'SPV').
+ * Returns the cleaned value, or throws with a message the admin can act on.
+ */
+function checkedDesignation(raw: unknown, who: string): string {
+  const clean = normalizeDesignation(raw);
+  if (!clean) {
+    throw new Error(`${who}: Designation "${String(raw ?? '').trim() || '(empty)'}" is not allowed. Use one of: ${DRIVER_DESIGNATIONS.join(', ')}.`);
+  }
+  return clean;
 }
 
 /**
@@ -1076,6 +1108,11 @@ export function updateDriver(
 
   const originalDriver = { ...memoryStore.drivers[index] };
 
+  // A designation that is being changed must be a real one (checked before anything is changed)
+  if (updates.designation !== undefined) {
+    updates = { ...updates, designation: checkedDesignation(updates.designation, originalDriver.employeeId || cleanKey) };
+  }
+
   // An empty/undefined password in an edit form must never wipe the stored password
   const { password: newPassword, ...updatesWithoutPassword } = updates;
 
@@ -1090,6 +1127,8 @@ export function updateDriver(
     lockedUntil: updates.lockedUntil !== undefined ? updates.lockedUntil : memoryStore.drivers[index].lockedUntil,
   };
   applyDriverDepots(memoryStore.drivers[index], updates, originalDriver.depot);
+  // The depot name always follows the depot code (never a route code or a job title)
+  memoryStore.drivers[index].depotName = resolveDepotName(memoryStore.drivers[index].depot, memoryStore.drivers[index].depotName, depotList());
 
   addAuditLog({
     eventType: 'DRIVER_UPDATED',
@@ -1153,6 +1192,7 @@ export function createDriver(driverData: Partial<Driver>): Driver {
 
   const empId = driverData.employeeId || `SF${Math.floor(7000 + Math.random() * 1000)}`;
   const logId = driverData.loginId || empId.replace(/^SF/i, '') || String(Math.floor(7000 + Math.random() * 1000));
+  const designation = driverData.designation ? checkedDesignation(driverData.designation, empId) : 'SALESMAN';
 
   const newDriver: Driver = {
     no: memoryStore.drivers.length + 1,
@@ -1160,9 +1200,9 @@ export function createDriver(driverData: Partial<Driver>): Driver {
     loginId: logId,
     password: driverData.password || `${logId}01`,
     name: driverData.name || 'NEW DRIVER',
-    designation: driverData.designation || 'SALESMAN',
+    designation,
     depot: driverData.depot || 'BL',
-    depotName: driverData.depotName || 'BALAKONG',
+    depotName: driverData.depotName || '',
     licenseType: driverData.licenseType ?? 'GDL Heavy / Class E',
     phone: driverData.phone ?? '+60 12-000 0000',
     dateCreated: driverData.dateCreated || klDayMonthYear(new Date()),
@@ -1171,6 +1211,7 @@ export function createDriver(driverData: Partial<Driver>): Driver {
     lockedUntil: null,
   };
   applyDriverDepots(newDriver, driverData);
+  newDriver.depotName = resolveDepotName(newDriver.depot, newDriver.depotName, depotList());
 
   memoryStore.drivers.push(newDriver);
   addAuditLog({
@@ -1184,6 +1225,94 @@ export function createDriver(driverData: Partial<Driver>): Driver {
   saveStore();
   dbSaveDriver(newDriver).catch(e => console.error('[MSSQL Error] createDriver:', e));
   return newDriver;
+}
+
+// ---------- One-off repair of driver data written by older imports ----------
+
+export interface DriverRepairChange {
+  employeeId: string;
+  name: string;
+  field: 'designation' | 'depotName' | 'dateCreated';
+  from: string;
+  to: string;
+}
+
+export interface DriverRepairPlan {
+  changes: DriverRepairChange[];
+  /** Drivers whose designation is not a designation (e.g. a route code) and no replacement was chosen */
+  needsDesignation: { employeeId: string; name: string; depot: string; designation: string }[];
+}
+
+/**
+ * Old imports stored dates the US way without zero padding ('11/28/2026', '10/1/2026' = 1 Oct).
+ * New ones are always DD/MM/YYYY with padding ('27/11/2026'). Returns '' when nothing needs changing
+ * or the value can not be told apart (e.g. '11/12/2026').
+ */
+export function fixedDateCreated(raw: string): string {
+  const m = String(raw || '').trim().match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  if (!m) return '';
+  const [, a, b, y] = m;
+  const padded = a.length === 2 && b.length === 2;
+  const isUs = !padded || Number(b) > 12;
+  if (!isUs) return '';
+  const month = Number(a), day = Number(b);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return '';
+  return `${String(day).padStart(2, '0')}/${String(month).padStart(2, '0')}/${y}`;
+}
+
+/** What the repair would change. `designationForInvalid` is used for designations that are not designations. */
+export function planDriverRepair(designationForInvalid?: string): DriverRepairPlan {
+  const replacement = designationForInvalid ? normalizeDesignation(designationForInvalid) : '';
+  const depots = depotList();
+  const changes: DriverRepairChange[] = [];
+  const needsDesignation: DriverRepairPlan['needsDesignation'] = [];
+
+  for (const d of memoryStore.drivers) {
+    const who = { employeeId: d.employeeId, name: d.name };
+    const current = String(d.designation || '');
+    const clean = normalizeDesignation(current);
+    if (clean && clean !== current) changes.push({ ...who, field: 'designation', from: current, to: clean });
+    if (!clean) {
+      if (replacement) changes.push({ ...who, field: 'designation', from: current, to: replacement });
+      else needsDesignation.push({ ...who, depot: d.depot, designation: current });
+    }
+
+    const name = resolveDepotName(d.depot, d.depotName, depots);
+    if (name !== String(d.depotName || '')) changes.push({ ...who, field: 'depotName', from: String(d.depotName || ''), to: name });
+
+    const date = fixedDateCreated(d.dateCreated);
+    if (date) changes.push({ ...who, field: 'dateCreated', from: d.dateCreated, to: date });
+  }
+  return { changes, needsDesignation };
+}
+
+/** Applies planDriverRepair() and saves (also to SQL Server). */
+export async function applyDriverRepair(designationForInvalid: string | undefined, operator: string): Promise<DriverRepairPlan & { driversChanged: number }> {
+  const plan = planDriverRepair(designationForInvalid);
+  const touched = new Set<string>();
+  for (const c of plan.changes) {
+    const d = memoryStore.drivers.find(x => x.employeeId === c.employeeId);
+    if (!d) continue;
+    (d as any)[c.field] = c.to;
+    touched.add(d.employeeId);
+  }
+  if (touched.size > 0) {
+    addAuditLog({
+      eventType: 'DRIVER_DATA_REPAIR',
+      operator,
+      ip: '127.0.0.1',
+      details: `Driver data repaired: ${plan.changes.length} field(s) on ${touched.size} driver(s)`
+        + ` (designation ${plan.changes.filter(c => c.field === 'designation').length},`
+        + ` depot name ${plan.changes.filter(c => c.field === 'depotName').length},`
+        + ` date created ${plan.changes.filter(c => c.field === 'dateCreated').length}).`
+        + (plan.needsDesignation.length ? ` ${plan.needsDesignation.length} designation(s) left for the admin.` : ''),
+      severity: 'info',
+    });
+    saveStore();
+    const list = memoryStore.drivers.filter(d => touched.has(d.employeeId));
+    await dbBulkSaveDrivers(list).catch(e => console.error('[MSSQL Error] applyDriverRepair:', e));
+  }
+  return { ...plan, driversChanged: touched.size };
 }
 
 export function deleteDriver(identifier: string): boolean {

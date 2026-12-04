@@ -1,7 +1,7 @@
 import express from 'express';
 import {
   getDrivers, verifyDriverLogin, updateDriver, createDriver, deleteDriver,
-  bulkImportDrivers, unlockDriver,
+  bulkImportDrivers, unlockDriver, planDriverRepair, applyDriverRepair,
 } from '../storage';
 import { passwordForStorage } from '../passwordHash';
 import { requireAdmin, authRateLimiter, signToken, tryGetAuthUser } from '../http/security';
@@ -27,7 +27,7 @@ export function registerDriverRoutes(app: express.Express) {
       const safeDrivers = drivers.map(({ password, ...rest }) => rest);
       res.json({ success: true, count: safeDrivers.length, drivers: safeDrivers });
     } catch (err: any) {
-      res.status(500).json({ success: false, error: err.message });
+      res.status(500).json({ success: false, message: err.message, error: err.message });
     }
   });
 
@@ -42,7 +42,7 @@ export function registerDriverRoutes(app: express.Express) {
       const { password: _pw, ...created } = createDriver(driverData);
       res.json({ success: true, driver: created });
     } catch (err: any) {
-      res.status(500).json({ success: false, error: err.message });
+      res.status(500).json({ success: false, message: err.message, error: err.message });
     }
   });
 
@@ -67,7 +67,7 @@ export function registerDriverRoutes(app: express.Express) {
       const { password: _pw, ...safeUpdated } = updated;
       res.json({ success: true, driver: safeUpdated });
     } catch (err: any) {
-      res.status(500).json({ success: false, error: err.message });
+      res.status(500).json({ success: false, message: err.message, error: err.message });
     }
   });
 
@@ -80,7 +80,7 @@ export function registerDriverRoutes(app: express.Express) {
       }
       res.json({ success: true, message: `Driver ${req.params.id} successfully removed.` });
     } catch (err: any) {
-      res.status(500).json({ success: false, error: err.message });
+      res.status(500).json({ success: false, message: err.message, error: err.message });
     }
   });
 
@@ -104,7 +104,7 @@ export function registerDriverRoutes(app: express.Express) {
       const { password: _omitPassword, ...safeDriver } = result.driver;
       res.json({ ...result, driver: safeDriver, token });
     } catch (err: any) {
-      res.status(500).json({ success: false, error: err.message });
+      res.status(500).json({ success: false, message: err.message, error: err.message });
     }
   });
 
@@ -121,7 +121,28 @@ export function registerDriverRoutes(app: express.Express) {
       }
       res.json(result);
     } catch (err: any) {
-      res.status(500).json({ success: false, error: err.message });
+      res.status(500).json({ success: false, message: err.message, error: err.message });
+    }
+  });
+
+  // Driver data repair: see what would change (Admin only, changes nothing)
+  app.get('/api/drivers/repair/preview', requireAdmin, (req, res) => {
+    try {
+      const designation = typeof req.query.designation === 'string' ? req.query.designation : undefined;
+      res.json({ success: true, ...planDriverRepair(designation) });
+    } catch (err: any) {
+      res.status(500).json({ success: false, message: err.message, error: err.message });
+    }
+  });
+
+  // Driver data repair: apply it (Admin only)
+  app.post('/api/drivers/repair', requireAdmin, async (req, res) => {
+    try {
+      const designation = typeof req.body?.designation === 'string' ? req.body.designation : undefined;
+      const operator = tryGetAuthUser(req)?.name || 'Admin';
+      res.json({ success: true, ...(await applyDriverRepair(designation, operator)) });
+    } catch (err: any) {
+      res.status(500).json({ success: false, message: err.message, error: err.message });
     }
   });
 
@@ -135,7 +156,7 @@ export function registerDriverRoutes(app: express.Express) {
       const result = await bulkImportDrivers(drivers);
       res.json({ success: true, ...result, message: `Successfully updated ${result.updated} and added ${result.added} drivers.` });
     } catch (err: any) {
-      res.status(500).json({ success: false, error: err.message });
+      res.status(500).json({ success: false, message: err.message, error: err.message });
     }
   });
 }

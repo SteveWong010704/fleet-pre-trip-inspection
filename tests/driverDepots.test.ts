@@ -115,7 +115,7 @@ test('CSV: a depot cell like BL/KL is split for Senior / Executive SPV only', as
     'EM201,M201,pw-M201,Csv Senior,SENIOR SPV,"YJ, YK"',
     'EM202,M202,pw-M202,Csv Driver,DRIVER,YL',
   ].join('\n');
-  const rows = parseDriverCsv(csv);
+  const rows = parseDriverCsv(csv).drivers;
   assert.deepEqual(rows.map((r) => [r.depot, r.depots]), [['YJ', 'YJ,YK'], ['YJ', 'YJ,YK'], ['YL', undefined]]);
 
   const bulk = (drivers: unknown[]) => api(srv.base, 'POST', '/api/drivers/bulk', { token: adminToken, body: { drivers } });
@@ -123,7 +123,7 @@ test('CSV: a depot cell like BL/KL is split for Senior / Executive SPV only', as
   assert.deepEqual((await list('?depot=YK')).map((d) => d.loginId).sort(), ['M200', 'M201']);
 
   // Importing the row again with one depot narrows the coverage to that depot
-  assert.equal((await bulk(parseDriverCsv(csv.replace('yj/yk', 'YK')))).status, 200);
+  assert.equal((await bulk(parseDriverCsv(csv.replace('yj/yk', 'YK')).drivers)).status, 200);
   const d = await find('M200');
   assert.equal(d.depot, 'YK');
   assert.equal(d.depots, 'YK');

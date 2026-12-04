@@ -1,5 +1,6 @@
 import { Vehicle, Driver, InspectionRecord, InspectionCheckItem, CheckStatus, isMultiDepotRole, parseAssignedDepots } from '../types';
 import { klDayMonthYear, klDateTimeSeconds } from './klTime';
+import { DRIVER_CSV_COLUMNS, DRIVER_DESIGNATIONS, normalizeDesignation, isBadDepotName, looksLikeRouteCode } from './driverRules';
 
 export function parseVehicleCsv(csvText: string): Partial<Vehicle>[] {
   const lines = csvText.split(/\r?\n/).filter(line => line.trim().length > 0);
@@ -111,80 +112,128 @@ export function parseVehicleCsv(csvText: string): Partial<Vehicle>[] {
   return results;
 }
 
-export function parseDriverCsv(csvText: string): Partial<Driver>[] {
-  const lines = csvText.split(/\r?\n/).filter(line => line.trim().length > 0);
-  if (lines.length < 2) return [];
+/** One CSV line -> cells. Only double quotes quote ("" is a quote inside); an apostrophe (SHA'ARI) is plain text. */
+function splitCsvLine(line: string): string[] {
+  const out: string[] = [];
+  let cur = '';
+  let quoted = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (quoted) {
+      if (ch === '"' && line[i + 1] === '"') { cur += '"'; i++; }
+      else if (ch === '"') quoted = false;
+      else cur += ch;
+    } else if (ch === '"') quoted = true;
+    else if (ch === ',') { out.push(cur.trim()); cur = ''; }
+    else cur += ch;
+  }
+  out.push(cur.trim());
+  return out;
+}
 
-  const headers = lines[0].split(',').map(h => h.trim().toUpperCase());
-  const results: Partial<Driver>[] = [];
+export interface DriverCsvResult {
+  drivers: Partial<Driver>[];
+  /** Problems that stop the import (nothing is saved while there is one) */
+  errors: string[];
+  /** Things that were fixed or ignored automatically */
+  warnings: string[];
+}
 
+/**
+ * Reads the driver roster CSV by column NAME only (never by position), so a file with its columns
+ * in another order, or with extra columns such as ROUTE, can not shift values into the wrong field.
+ */
+export function parseDriverCsv(csvText: string): DriverCsvResult {
+  const errors: string[] = [];
+  const warnings: string[] = [];
+  const lines = csvText.replace(/^﻿/, '').split(/\r?\n/).filter(line => line.trim().length > 0);
+  if (lines.length < 2) return { drivers: [], errors: ['The file needs a header row and at least one driver row.'], warnings };
+
+  const headers = splitCsvLine(lines[0]).map(h => h.trim().toUpperCase().replace(/\s+/g, ' '));
+  const col: Partial<Record<keyof typeof DRIVER_CSV_COLUMNS, number>> = {};
+  for (const [field, names] of Object.entries(DRIVER_CSV_COLUMNS)) {
+    const idx = headers.findIndex(h => names.includes(h));
+    if (idx >= 0) (col as any)[field] = idx;
+  }
+  const unknown = headers.filter((h, i) => h && !Object.values(col).includes(i));
+  if (unknown.length) warnings.push(`These columns are not used and were ignored: ${unknown.join(', ')}.`);
+
+  const missing: string[] = [];
+  if (col.employeeId === undefined && col.loginId === undefined) missing.push('Employee ID (or Login ID)');
+  if (col.name === undefined) missing.push('Name');
+  if (col.designation === undefined) missing.push('Designation');
+  if (col.depot === undefined) missing.push('Depot');
+  if (missing.length) {
+    errors.push(`Missing column(s): ${missing.join(', ')}. Use the template headers: No, Depot, Depot Name, Employee ID, Login ID, Password, Name, Designation, License Type, Phone, Status.`);
+    return { drivers: [], errors, warnings };
+  }
+
+  const drivers: Partial<Driver>[] = [];
   for (let i = 1; i < lines.length; i++) {
-    const rawLine = lines[i];
-    const values: string[] = [];
-    let insideQuote = false;
-    let currentVal = '';
+    const rowNo = i + 1; // as Excel shows it
+    const values = splitCsvLine(lines[i]);
+    const get = (field: keyof typeof DRIVER_CSV_COLUMNS) => {
+      const idx = col[field];
+      return idx === undefined ? '' : String(values[idx] ?? '').trim();
+    };
 
-    for (let c = 0; c < rawLine.length; c++) {
-      const char = rawLine[c];
-      if (char === '"' || char === "'") {
-        insideQuote = !insideQuote;
-      } else if (char === ',' && !insideQuote) {
-        values.push(currentVal.trim());
-        currentVal = '';
-      } else {
-        currentVal += char;
-      }
+    const employeeId = get('employeeId').toUpperCase();
+    const loginId = (get('loginId') || employeeId).toUpperCase();
+    if (!employeeId && !loginId) {
+      if (values.some(v => v)) errors.push(`Row ${rowNo}: no Employee ID or Login ID.`);
+      continue;
     }
-    values.push(currentVal.trim());
+    const who = `Row ${rowNo} (${employeeId || loginId})`;
 
-    if (values.length === 0) continue;
+    const rawDesignation = get('designation');
+    const designation = normalizeDesignation(rawDesignation);
+    if (!designation) {
+      errors.push(`${who}: Designation "${rawDesignation || '(empty)'}" is not allowed. Use one of: ${DRIVER_DESIGNATIONS.join(', ')}.`);
+    } else if (designation !== rawDesignation.toUpperCase().trim()) {
+      warnings.push(`${who}: Designation "${rawDesignation}" saved as ${designation}.`);
+    }
 
-    const rowObj: Record<string, string> = {};
-    headers.forEach((h, idx) => {
-      rowObj[h] = values[idx] || '';
-    });
-
-    const noRaw = (rowObj['NO'] || rowObj['NO.'] || values[0] || '').trim();
-    const parsedNo = parseInt(noRaw, 10);
-    const no = !isNaN(parsedNo) ? parsedNo : undefined;
-
-    const employeeId = (rowObj['EMPLOYEE ID'] || rowObj['EMPLOYEEID'] || values[3] || '').trim().toUpperCase();
-    const loginId = (rowObj['LOGIN ID'] || rowObj['LOGINID'] || values[4] || employeeId).trim().toUpperCase();
-    const password = (rowObj['PASSWORD'] || values[5] || 'password').trim();
-    const name = (rowObj['NAME'] || values[6] || 'DRIVER').trim().toUpperCase();
-    const designation = (rowObj['DESIGNATION'] || values[7] || 'SALESMAN').trim().toUpperCase();
-    const depotCell = (rowObj['DEPOT'] || values[1] || 'BL').trim().toUpperCase();
+    const depotCell = get('depot').toUpperCase();
+    if (!depotCell) errors.push(`${who}: Depot is empty.`);
+    else if (looksLikeRouteCode(depotCell.split(/[\/;|,]/)[0].trim())) errors.push(`${who}: Depot "${depotCell}" looks like a route code, not a depot code.`);
     // Senior / Executive SPV may list several depots in one cell: BL/KL (also ; | or a quoted comma)
     const depotCodes = isMultiDepotRole(designation)
       ? parseAssignedDepots(depotCell.split(/[\/;|,]/))
       : [];
     const depot = depotCodes[0] || depotCell;
-    const depotName = (rowObj['DEPOT NAME'] || values[2] || 'BALAKONG').trim().toUpperCase();
-    const licenseType = rowObj['LICENSE TYPE'] || 'GDL Heavy';
-    const phone = rowObj['PHONE'] || '+60 12-000 0000';
-    const rawStatus = (rowObj['STATUS'] || values[10] || values[9] || 'A').trim().toUpperCase();
+
+    // A depot name that is really a route code or a job title is dropped; the server fills in the real one
+    const givenDepotName = get('depotName').toUpperCase();
+    if (givenDepotName && isBadDepotName(givenDepotName)) {
+      warnings.push(`${who}: Depot Name "${givenDepotName}" is not a depot name; it will be taken from depot ${depot}.`);
+    }
+
+    const name = get('name').toUpperCase();
+    if (!name) errors.push(`${who}: Name is empty.`);
+
+    const rawStatus = (get('status') || 'A').toUpperCase();
     const status: 'A' | 'I' = (rawStatus === 'I' || rawStatus.startsWith('INACT')) ? 'I' : 'A';
+    const parsedNo = parseInt(get('no'), 10);
 
-    if (!employeeId && !loginId) continue;
-
-    results.push({
-      no,
+    drivers.push({
+      ...(Number.isNaN(parsedNo) ? {} : { no: parsedNo }),
       employeeId: employeeId || loginId,
       loginId,
-      password,
+      // Empty password: a new driver gets the default, an existing one keeps theirs
+      ...(get('password') ? { password: get('password') } : {}),
       name,
       designation,
       depot,
-      depotName,
+      ...(givenDepotName && !isBadDepotName(givenDepotName) ? { depotName: givenDepotName } : {}),
       ...(depotCodes.length > 1 ? { depots: depotCodes.join(',') } : {}),
-      licenseType,
-      phone,
+      licenseType: get('licenseType') || 'GDL Heavy',
+      phone: get('phone') || '+60 12-000 0000',
       status,
       dateCreated: klDayMonthYear(new Date()),
     });
   }
 
-  return results;
+  return { drivers, errors, warnings };
 }
 
 export function exportVehiclesToCsv(vehicles: Vehicle[]): string {
