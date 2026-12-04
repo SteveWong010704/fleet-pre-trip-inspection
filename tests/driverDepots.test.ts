@@ -115,7 +115,7 @@ test('CSV: a depot cell like BL/KL is split for Senior / Executive SPV only', as
     'EM201,M201,pw-M201,Csv Senior,SENIOR SPV,"YJ, YK"',
     'EM202,M202,pw-M202,Csv Driver,DRIVER,YL',
   ].join('\n');
-  const rows = parseDriverCsv(csv);
+  const rows = parseDriverCsv(csv).drivers;
   assert.deepEqual(rows.map((r) => [r.depot, r.depots]), [['YJ', 'YJ,YK'], ['YJ', 'YJ,YK'], ['YL', undefined]]);
 
   const bulk = (drivers: unknown[]) => api(srv.base, 'POST', '/api/drivers/bulk', { token: adminToken, body: { drivers } });
@@ -123,7 +123,7 @@ test('CSV: a depot cell like BL/KL is split for Senior / Executive SPV only', as
   assert.deepEqual((await list('?depot=YK')).map((d) => d.loginId).sort(), ['M200', 'M201']);
 
   // Importing the row again with one depot narrows the coverage to that depot
-  assert.equal((await bulk(parseDriverCsv(csv.replace('yj/yk', 'YK')))).status, 200);
+  assert.equal((await bulk(parseDriverCsv(csv.replace('yj/yk', 'YK')).drivers)).status, 200);
   const d = await find('M200');
   assert.equal(d.depot, 'YK');
   assert.equal(d.depots, 'YK');
@@ -139,4 +139,42 @@ test('the Senior SPV staff role exists and can be assigned several depots', asyn
   assert.equal(created.status, 201);
   const users = await api(srv.base, 'GET', '/api/rbac/users', { token: adminToken });
   assert.equal(users.json.users.find((u: any) => u.username === 'senior1').assignedDepot, 'BL,KL');
+});
+
+test('an import keeps an existing driver\'s Date Created, and refuses a designation that is a route code', async () => {
+  const bulk = (drivers: unknown[]) => api(srv.base, 'POST', '/api/drivers/bulk', { token: adminToken, body: { drivers } });
+  const row = { employeeId: 'EM300', loginId: 'M300', name: 'Date Keep', designation: 'SALESMAN', depot: 'BL' };
+  assert.equal((await bulk([{ ...row, dateCreated: '01/01/2020' }])).status, 200);
+  assert.equal((await find('M300')).dateCreated, '01/01/2020');
+  assert.equal((await bulk([{ ...row, dateCreated: '02/02/2021', name: 'Date Keep 2' }])).status, 200);
+  const d = await find('M300');
+  assert.equal(d.name, 'Date Keep 2'); // other fields still update
+  assert.equal(d.dateCreated, '01/01/2020');
+
+  const bad = await bulk([{ ...row, loginId: 'M301', employeeId: 'EM301', designation: 'BL11' }]);
+  assert.notEqual(bad.status, 200);
+  assert.match(String(bad.json.message), /BL11/);
+  assert.equal(await find('M301'), undefined); // nothing saved
+});
+
+test('Check & Fix Data: preview changes nothing, apply fixes depot name, designation and date', async () => {
+  const bulk = (drivers: unknown[]) => api(srv.base, 'POST', '/api/drivers/bulk', { token: adminToken, body: { drivers } });
+  // Bad designations and depot names can no longer be saved at all (the server process is separate,
+  // so only the US-style date an old import wrote can still be put in from here)
+  assert.equal((await bulk([{ employeeId: 'E400', loginId: '400', name: 'Old Date', designation: 'SALESMAN', depot: 'BL', depotName: 'BL02', dateCreated: '11/28/2026' }])).status, 200);
+  const stored = await find('400');
+  assert.notEqual(stored.depotName, 'BL02'); // a route code as depot name is refused on import
+
+  const preview = await api(srv.base, 'GET', '/api/drivers/repair/preview', { token: adminToken });
+  assert.equal(preview.status, 200);
+  const mine = (preview.json.changes as any[]).filter((c) => c.employeeId === 'E400');
+  assert.deepEqual(mine.map((c) => [c.field, c.from, c.to]), [['dateCreated', '11/28/2026', '28/11/2026']]);
+  assert.equal((await find('400')).dateCreated, '11/28/2026'); // preview changed nothing
+
+  const applied = await api(srv.base, 'POST', '/api/drivers/repair', { token: adminToken, body: {} });
+  assert.equal(applied.status, 200);
+  assert.equal((await find('400')).dateCreated, '28/11/2026');
+
+  const noAuth = await api(srv.base, 'POST', '/api/drivers/repair', { body: {} });
+  assert.equal(noAuth.status, 401);
 });

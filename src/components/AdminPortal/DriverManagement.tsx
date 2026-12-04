@@ -23,8 +23,10 @@ import {
   AlertCircle,
   FileSpreadsheet,
   Download,
+  Wrench,
 } from 'lucide-react';
 import { exportDriversToExcel } from '../../lib/accountExport';
+import { DriverDataRepair } from './DriverDataRepair';
 
 const DESIGNATIONS: { value: string; label: string }[] = [
   { value: 'SALESMAN', label: 'SALESMAN' },
@@ -33,6 +35,7 @@ const DESIGNATIONS: { value: string; label: string }[] = [
   { value: 'SENIOR SPV', label: 'SENIOR SPV (multi-depot)' },
   { value: 'EXECUTIVE SPV', label: 'EXECUTIVE SPV (multi-depot)' },
   { value: 'DELIVERY', label: 'DELIVERY CREW' },
+  { value: 'ATS', label: 'ATS' },
 ];
 
 // A new driver starts completely blank: nothing to delete before typing
@@ -100,6 +103,8 @@ export const DriverManagement: React.FC = () => {
   useEffect(() => {
     loadDrivers();
   }, [selectedDepot, selectedStatus]);
+
+  const [showRepair, setShowRepair] = useState<boolean>(false);
 
   // Exports the whole roster (every depot, active and inactive), not just what the filters show
   const [isExporting, setIsExporting] = useState<boolean>(false);
@@ -286,6 +291,14 @@ export const DriverManagement: React.FC = () => {
           </div>
 
           <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+            <button
+              onClick={() => setShowRepair(true)}
+              className="bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 font-bold text-xs px-4 py-2.5 rounded-xl flex items-center space-x-2 shadow-sm transition cursor-pointer"
+              title="Find and fix wrong depot names, designations and dates in the driver data"
+            >
+              <Wrench className="w-4 h-4 text-amber-600" />
+              <span>Check &amp; Fix Data</span>
+            </button>
             <button
               onClick={handleExport}
               disabled={isExporting}
@@ -810,6 +823,17 @@ export const DriverManagement: React.FC = () => {
       )}
 
       {/* Delete Driver Confirmation Modal */}
+      {showRepair && (
+        <DriverDataRepair
+          onClose={() => setShowRepair(false)}
+          onDone={(text) => {
+            setShowRepair(false);
+            setMsg({ type: 'success', text });
+            loadDrivers();
+          }}
+        />
+      )}
+
       {driverToDelete && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-200 space-y-4">
