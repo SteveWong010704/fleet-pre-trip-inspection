@@ -229,7 +229,7 @@ export function parseDriverCsv(csvText: string): DriverCsvResult {
       licenseType: get('licenseType') || 'GDL Heavy',
       phone: get('phone') || '+60 12-000 0000',
       status,
-      dateCreated: klDayMonthYear(new Date()),
+      // No dateCreated: the server sets it for new drivers only, so an import never rewrites it
     });
   }
 

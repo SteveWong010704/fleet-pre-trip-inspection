@@ -954,7 +954,8 @@ export async function bulkImportDrivers(driversList: Partial<Driver>[]): Promise
     );
 
     if (existingIndex >= 0) {
-      const { password: importedPassword, ...itemWithoutPassword } = item;
+      // The creation date of an existing driver never changes on import
+      const { password: importedPassword, dateCreated: _keepCreated, ...itemWithoutPassword } = item;
       memoryStore.drivers[existingIndex] = {
         ...memoryStore.drivers[existingIndex],
         ...itemWithoutPassword,
