@@ -33,6 +33,22 @@ test('the manager summary template has no names and no phone numbers in it', () 
   assert.ok(!t.blocks.some((b) => b.type === 'missingDrivers' || b.type === 'repeatMisses'));
 });
 
+test('templates saved before reports counted routes still work: driver columns map to routes', () => {
+  const t: any = normalizeTemplate({
+    name: 'old',
+    blocks: [
+      { id: 'm', type: 'missingDrivers', props: { columns: ['name', 'employeeId', 'designation', 'phone', 'lastVehicle', 'lastInspection'] } },
+      { id: 'k', type: 'kpi', props: { display: 'cards', metrics: ['drivers', 'missing'] } },
+      { id: 'd', type: 'depotTable', props: { columns: ['drivers', 'rate'] }, format: { labels: { drivers: 'Total' } }, filters: { designations: ['DRIVER'], routes: ['bl01'] } },
+    ],
+  });
+  assert.deepEqual(t.blocks[0].props.columns, ['route', 'vehicle', 'lastInspection']);
+  assert.deepEqual(t.blocks[1].props.metrics, ['routes', 'missing']);
+  assert.deepEqual(t.blocks[2].props.columns, ['routes', 'rate']);
+  assert.deepEqual(t.blocks[2].format.labels, { routes: 'Total' });
+  assert.deepEqual(t.blocks[2].filters, { routes: ['BL01'] }); // designations no longer apply
+});
+
 test('links: only http(s) and paths on this system are kept', () => {
   assert.equal(safeUrl('https://example.com/a?b=1'), 'https://example.com/a?b=1');
   assert.equal(safeUrl('/'), '/');
@@ -67,7 +83,7 @@ test('cleaning drops everything unknown, caps sizes and never keeps markup as ma
   assert.equal(t.style.width, 600);
   assert.deepEqual(t.blocks.map((b: any) => b.type), ['text', 'button', 'missingDrivers', 'kpi']); // unknown type dropped
   assert.equal(t.blocks[1].props.url, '');
-  assert.deepEqual(t.blocks[2].props.columns, ['name', 'phone']); // unknown column dropped
+  assert.deepEqual(t.blocks[2].props.columns, ['route']); // old 'name' becomes the route; unknown and driver-only columns dropped
   assert.equal(t.blocks[2].props.maxRows, LIMITS.rows);
   assert.deepEqual(t.blocks[3].props.metrics, ['missing']);
   assert.ok(templateProblems(t).some((p) => p.includes('link must start with')));
@@ -153,12 +169,12 @@ test('filters and format are cleaned: unknown values are dropped, nothing can ca
   const [chart, text] = t.blocks;
   assert.equal(chart.props.view, 'rate');
   assert.equal(chart.props.top, 100);
-  assert.deepEqual(chart.filters, { designations: ['DRIVER', '<B>X</B>'], weekdays: [1, 3], maxRate: 100 });
+  assert.deepEqual(chart.filters, { weekdays: [1, 3], maxRate: 100 }); // designations no longer apply (reports count routes)
   assert.equal(chart.format?.bg, undefined);
   assert.equal(chart.format?.align, undefined);
   assert.equal(chart.format?.color, '#be123c');
   assert.equal(chart.format?.padding, 'large');
-  assert.deepEqual(chart.format?.labels, { drivers: '<i>Staff</i>' }); // escaped when the email is built
+  assert.deepEqual(chart.format?.labels, { routes: '<i>Staff</i>' }); // old key renamed; escaped when the email is built
   assert.equal(text.filters, undefined); // a text block has nothing to filter
 });
 

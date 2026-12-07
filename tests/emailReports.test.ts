@@ -31,6 +31,15 @@ async function inspect(token: string, plate: string, branch = 'ZE1', items: any[
   assert.equal(r.status, 200, JSON.stringify(r.json));
 }
 
+/** A route in Manage Route, Depo, Region, with its truck */
+async function route(code: string, depot: string, plate = '') {
+  // a truck created with its route also creates the route (and links the two)
+  const r = plate
+    ? await api(srv.base, 'POST', '/api/vehicles/create', { token: admin, body: { vehicleNo: plate, branch: depot, assignedRoute: code } })
+    : await api(srv.base, 'POST', '/api/operations/routes', { token: admin, body: { code, depotId: depot } });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+}
+
 const state = async () => (await api(srv.base, 'GET', '/api/email-reports', { token: admin })).json;
 async function saveSettings(change: (s: any) => void) {
   const s = (await state()).settings;
@@ -59,9 +68,13 @@ async function staff(username: string, depot: string, opts: { email?: string; re
 before(async () => {
   srv = await startServer();
   admin = await login(ADMIN_USER, ADMIN_PASS);
-  // Depot ZE1: M01 did it, M02 did not. ZE2: nobody. ZE3: everybody.
+  // Reports count ROUTES. ZE1: route ZE1R01 inspected, ZE1R02 not. ZE2: ZE2R01 not. ZE3: ZE3R01 inspected.
+  await route('ZE1R01', 'ZE1', 'EMR001');
+  await route('ZE1R02', 'ZE1', 'EMR003');
+  await route('ZE2R01', 'ZE2', 'EMR004');
+  await route('ZE3R01', 'ZE3', 'EMR002');
   await inspect(await driver('M01', 'ZE1'), 'EMR001', 'ZE1');
-  await driver('M02', 'ZE1', 'DRIVER');
+  await driver('M02', 'ZE1', 'DRIVER'); // a driver who did nothing is not what is counted
   await driver('M03', 'ZE2');
   await inspect(await driver('M04', 'ZE3'), 'EMR002', 'ZE3');
 });
@@ -121,22 +134,22 @@ test('the report is checked against the assigned depots: preview "as" a person s
   const tpl = await daily();
   const mine = await preview({ template: tpl, scope: { mode: 'all' }, period: TODAY, username: 'ze1boss' });
   assert.equal(mine.status, 200, JSON.stringify(mine.json));
-  assert.match(mine.json.html, /Driver M02/);
-  assert.doesNotMatch(mine.json.html, /Driver M03/); // depot ZE2 is not his
+  assert.match(mine.json.html, /ZE1R02/);
+  assert.doesNotMatch(mine.json.html, /ZE2R01/); // depot ZE2 is not his
   const everyone = await preview({ template: tpl, scope: { mode: 'all' }, period: TODAY });
-  assert.match(everyone.json.html, /Driver M03/);
+  assert.match(everyone.json.html, /ZE2R01/);
 });
 
 test('a block that asks for another depot can never widen what a person sees', async () => {
   const tpl = { ...(await daily()), id: 'tpl_cap_test', builtIn: false, blocks: [
     { id: 'h', type: 'header', props: { title: 'Cap test', subtitle: '' } },
-    { id: 'm', type: 'missingDrivers', props: { columns: ['name'], groupByDepot: true, maxRows: 100 }, scope: scopeOf('ZE2') },
+    { id: 'm', type: 'missingDrivers', props: { columns: ['route'], groupByDepot: true, maxRows: 100 }, scope: scopeOf('ZE2') },
   ] };
   const asBoss = await preview({ template: tpl, scope: { mode: 'all' }, period: TODAY, username: 'ze1boss' });
-  assert.doesNotMatch(asBoss.json.html, /Driver M03/);
+  assert.doesNotMatch(asBoss.json.html, /ZE2R01/);
   const asAdmin = await preview({ template: tpl, scope: { mode: 'all' }, period: TODAY });
-  assert.match(asAdmin.json.html, /Driver M03/);
-  assert.doesNotMatch(asAdmin.json.html, /Driver M02/); // the block's own scope works for someone who may see it
+  assert.match(asAdmin.json.html, /ZE2R01/);
+  assert.doesNotMatch(asAdmin.json.html, /ZE1R02/); // the block's own scope works for someone who may see it
 });
 
 test('test emails and manual sends can only go to a staff member who has an email address', async () => {
@@ -160,9 +173,9 @@ test('send now (toggle mode): everybody with the toggle gets only their own depo
   const sent = Object.fromEntries(r.json.results.map((x: any) => [x.to, x]));
   assert.equal(sent['boss.ze1@example.com'].status, 'sent');
   assert.equal(sent['boss.ze1@example.com'].depots, 'ZE1');
-  assert.match(sent['boss.ze1@example.com'].detail, /^1 not done of 2/);
+  assert.match(sent['boss.ze1@example.com'].detail, /^1 not done of 2 routes/);
   assert.equal(sent['ze2boss@example.com'].depots, 'ZE2');
-  assert.match(sent['ze2boss@example.com'].detail, /^1 not done of 1/);
+  assert.match(sent['ze2boss@example.com'].detail, /^1 not done of 1 routes/);
   assert.equal(sent['noemailstaff@example.com'], undefined);
   const logs = JSON.stringify((await api(srv.base, 'GET', '/api/audit-logs', { token: admin })).json);
   assert.match(logs, /EMAIL_REPORT_SENT_MANUALLY/);
@@ -192,22 +205,24 @@ test('pick mode: only the ticked people get it; a ticked person without an email
 
 // ---------------------------------------------------------------- the report itself
 
-test('the daily template still says what the old email said, in the same order', async () => {
+test('the daily template lists the route codes not inspected, depot by depot', async () => {
   const r = await preview({ template: await daily(), scope: scopeOf('ZE1', 'ZE2', 'ZE3'), period: TODAY });
   assert.equal(r.status, 200, JSON.stringify(r.json));
   const html: string = r.json.html;
-  const order = ['Missing pre-trip inspection', '2 of 4 drivers did not do the inspection.', '<b>ZE1</b>', 'All completed ✓', '<b>Total</b>',
-    'ZE1 — not done (1)', 'Driver M02', 'ZE2 — not done (1)', 'Driver M03', 'Sent automatically by the Fleet Pre-Trip Inspection System'];
+  const order = ['Missing pre-trip inspection', '2 of 4 routes were not inspected.', '<b>ZE1</b>', 'All completed ✓', '<b>Total</b>',
+    'ZE1 — not done (1)', 'ZE1R02', 'ZE2 — not done (1)', 'ZE2R01', 'Sent automatically by the Fleet Pre-Trip Inspection System'];
   let from = 0;
   for (const piece of order) {
     const at = html.indexOf(piece, from);
     assert.ok(at >= 0, `"${piece}" should appear after position ${from}`);
     from = at;
   }
-  for (const head of ['Name', 'Employee ID', 'Designation', 'Phone', 'Last vehicle', 'Last inspection']) assert.ok(html.includes(`>${head}</th>`), head);
-  assert.doesNotMatch(html, /Driver M01/); // inspected
+  assert.ok(html.includes('>Route</th>'));
+  for (const head of ['Name', 'Employee ID', 'Designation', 'Phone']) assert.ok(!html.includes(`>${head}</th>`), head); // route codes only
+  assert.doesNotMatch(html, /ZE1R01|ZE3R01/); // inspected
+  assert.doesNotMatch(html, /Driver M0/); // no driver list at all
   assert.equal(r.json.subject, '[Missing Inspection] ' + r.json.variables.date + ' — ZE1, ZE2, ZE3: 2 not done');
-  assert.ok(r.json.text.includes('Driver M02')); // plain-text version
+  assert.ok(r.json.text.includes('ZE1R02')); // plain-text version
   assert.doesNotMatch(r.json.html, /<script|javascript:|<img|<link|@import|src=/i);
 });
 
@@ -216,17 +231,13 @@ test('a depot where everybody inspected says "All completed"', async () => {
   assert.match(r.json.html, /All completed ✓ 全部完成/);
 });
 
-test('Excel: the same two sheets as before, and the total counts each driver once', async () => {
-  await driver('M10', 'ZE5');
-  const spv = await api(srv.base, 'POST', '/api/drivers/create', {
-    token: admin, body: { loginId: 'M11', employeeId: 'EM11', name: 'Shared Senior', password: 'pw-M11', designation: 'SENIOR SPV', depot: 'ZE5', depots: 'ZE5,ZE6' },
-  });
-  assert.equal(spv.status, 200);
-  await driver('M12', 'ZE6');
+test('Excel: the same two sheets as before, with one row per route not inspected', async () => {
+  await route('ZE5R01', 'ZE5', 'EMR051');
+  await route('ZE6R01', 'ZE6', 'EMR061');
+  await route('ZE6R02', 'ZE6');
   const r = await preview({ template: await daily(), scope: scopeOf('ZE5', 'ZE6'), period: TODAY });
-  assert.match(r.json.html, /3 of 3 drivers did not do the inspection/); // not 4
-  assert.match(r.json.html, /counted once in the total/);
-  assert.equal(r.json.totals.drivers, 3);
+  assert.match(r.json.html, /3 of 3 routes were not inspected/);
+  assert.equal(r.json.totals.routes, 3);
   const res = await fetch(`${srv.base}/api/email-reports/export`, {
     method: 'POST', headers: { Authorization: `Bearer ${admin}`, 'content-type': 'application/json' },
     body: JSON.stringify({ scheduleId: 'daily_missing_inspection', scope: scopeOf('ZE5', 'ZE6'), period: TODAY, format: 'xlsx' }),
@@ -236,16 +247,14 @@ test('Excel: the same two sheets as before, and the total counts each driver onc
   const book = XLSX.read(Buffer.from(await res.arrayBuffer()), { type: 'buffer' });
   assert.deepEqual(book.SheetNames, ['Summary', 'Not done']);
   const total = XLSX.utils.sheet_to_json<any>(book.Sheets['Summary']).find((x) => x.Depot === 'TOTAL');
-  assert.equal(total.Drivers, 3);
+  assert.equal(total.Routes, 3);
   const rows = XLSX.utils.sheet_to_json<any>(book.Sheets['Not done']);
-  assert.ok(rows[0]['Login ID'] !== undefined && rows[0]['Days missed'] !== undefined);
+  assert.deepEqual(rows.map((x) => x.Route).sort(), ['ZE5R01', 'ZE6R01', 'ZE6R02']);
+  assert.equal(rows.find((x) => x.Route === 'ZE5R01').Truck, 'EMR051');
 });
 
-test('CSV: names that Excel would run as a formula are stored as text; phone numbers are untouched', async () => {
-  await api(srv.base, 'POST', '/api/drivers/create', {
-    token: admin,
-    body: { loginId: 'M20', employeeId: 'EM20', name: '=HYPERLINK("http://evil.example","x")', password: 'pw-M20', designation: 'DRIVER', depot: 'ZE8', phone: '+60 12-345 6789' },
-  });
+test('CSV: text that Excel would run as a formula is stored as text', async () => {
+  await route('=HYPERLINK("http://evil.example","x")', 'ZE8');
   const res = await fetch(`${srv.base}/api/email-reports/export`, {
     method: 'POST', headers: { Authorization: `Bearer ${admin}`, 'content-type': 'application/json' },
     body: JSON.stringify({ template: await daily(), scope: scopeOf('ZE8'), period: TODAY, format: 'csv' }),
@@ -253,29 +262,25 @@ test('CSV: names that Excel would run as a formula are stored as text; phone num
   const csv = await res.text();
   assert.match(csv, /'=HYPERLINK/);
   assert.doesNotMatch(csv, /(^|,)"?=HYPERLINK/m);
-  assert.match(csv, /\+60 12-345 6789/);
-  assert.doesNotMatch(csv, /'\+60/);
   // and in the HTML the same text is escaped, never markup
   const html = (await preview({ template: await daily(), scope: scopeOf('ZE8'), period: TODAY })).json.html;
   assert.doesNotMatch(html, /<script/);
-  assert.match(html, /HYPERLINK\(&quot;http/);
+  assert.match(html, /HYPERLINK\(&quot;HTTP/i);
 });
 
-test('policy "no phone numbers": gone from the email and from the files', async () => {
-  await saveSettings((s) => (s.policy.hidePhoneNumbers = true));
-  const r = await preview({ template: await daily(), scope: scopeOf('ZE8'), period: TODAY });
-  assert.doesNotMatch(r.json.html, /\+60 12-345 6789/);
-  assert.doesNotMatch(r.json.html, />Phone</);
-  const res = await fetch(`${srv.base}/api/email-reports/export`, {
-    method: 'POST', headers: { Authorization: `Bearer ${admin}`, 'content-type': 'application/json' },
-    body: JSON.stringify({ template: await daily(), scope: scopeOf('ZE8'), period: TODAY, format: 'csv' }),
+test('no phone numbers or driver details in the route report, with or without the policy', async () => {
+  await api(srv.base, 'POST', '/api/drivers/create', {
+    token: admin, body: { loginId: 'M20', employeeId: 'EM20', name: 'Phone Owner', password: 'pw-M20', designation: 'DRIVER', depot: 'ZE8', phone: '+60 12-345 6789' },
   });
-  const csv = await res.text();
-  assert.doesNotMatch(csv, /Phone|\+60 12-345/);
+  for (const hide of [false, true]) {
+    await saveSettings((s) => (s.policy.hidePhoneNumbers = hide));
+    const r = await preview({ template: await daily(), scope: scopeOf('ZE8'), period: TODAY });
+    assert.doesNotMatch(r.json.html, /\+60 12-345 6789|Phone Owner|>Phone</);
+  }
   await saveSettings((s) => (s.policy.hidePhoneNumbers = false));
 });
 
-test('a depot with no active driver is skipped, not mailed as "all completed"', async () => {
+test('a depot with no active route is skipped, not mailed as "all completed"', async () => {
   await staff('ghostdepot', 'ZZNONE');
   await saveSettings((s) => {
     s.schedules[0].recipientMode = 'pick';
@@ -283,7 +288,7 @@ test('a depot with no active driver is skipped, not mailed as "all completed"', 
   });
   const r = await api(srv.base, 'POST', '/api/email-reports/send-now', { token: admin, body: { scheduleId: 'daily_missing_inspection', period: TODAY } });
   assert.equal(r.json.results[0].status, 'skipped');
-  assert.match(r.json.results[0].detail, /no active drivers or trucks/i);
+  assert.match(r.json.results[0].detail, /no active routes or trucks/i);
   await saveSettings((s) => {
     s.schedules[0].recipientMode = 'toggle';
     s.schedules[0].recipientUsers = [];
@@ -312,18 +317,18 @@ test('region: a report for a region covers its depots, also depots added later',
   await api(srv.base, 'POST', '/api/operations/regions', { token: admin, body: { id: 'ZREG', name: 'ZREG' } });
   await api(srv.base, 'POST', '/api/operations/depots', { token: admin, body: { code: 'ZR1', regionId: 'ZREG' } });
   await api(srv.base, 'POST', '/api/operations/depots', { token: admin, body: { code: 'ZR2', regionId: 'ZREG' } });
-  await driver('R01', 'ZR1');
-  await driver('R02', 'ZR2');
-  await driver('R03', 'ZR3'); // not in the region
+  await route('ZR1R01', 'ZR1');
+  await route('ZR2R01', 'ZR2');
+  await route('ZR3R01', 'ZR3'); // not in the region
   const scope = { mode: 'regions', regions: ['ZREG'] };
   const r = await preview({ template: await daily(), scope, period: TODAY });
-  assert.match(r.json.html, /Driver R01/);
-  assert.match(r.json.html, /Driver R02/);
-  assert.doesNotMatch(r.json.html, /Driver R03/);
+  assert.match(r.json.html, /ZR1R01/);
+  assert.match(r.json.html, /ZR2R01/);
+  assert.doesNotMatch(r.json.html, /ZR3R01/);
   assert.equal(r.json.variables.regions, 'ZREG');
   // a depot added to the region later is included without touching the report
   await api(srv.base, 'POST', '/api/operations/depots', { token: admin, body: { code: 'ZR3', regionId: 'ZREG' } });
-  assert.match((await preview({ template: await daily(), scope, period: TODAY })).json.html, /Driver R03/);
+  assert.match((await preview({ template: await daily(), scope, period: TODAY })).json.html, /ZR3R01/);
   const s = await state();
   assert.ok(s.regions.some((x: any) => x.id === 'ZREG') && s.depots.some((x: any) => x.code === 'ZR1' && x.regionId === 'ZREG'));
 });
@@ -342,7 +347,7 @@ test('several days: only working days count; repeat misses lists who missed enou
   assert.equal(r.status, 200, JSON.stringify(r.json));
   assert.equal(r.json.period.workingDays, 6); // 7 days, one of them a Sunday
   assert.match(r.json.html, /Missed 3 or more working days/);
-  assert.match(r.json.html, /Driver M02/); // never inspected: missed every one of the 6 days
+  assert.match(r.json.html, /ZE1R02/); // never inspected: missed every one of the 6 days
   assert.match(r.json.html, /missed at least one inspection/);
   assert.equal((r.json.html.match(/<td width="\d+%" bgcolor=/g) || []).length, 5); // five bars in the trend
   await saveSettings((s) => (s.workDays = [0, 1, 2, 3, 4, 5, 6]));
@@ -391,7 +396,7 @@ test('charts: depot bars, done-vs-not-done, columns, progress bar and the compar
   assert.equal(r.status, 200, JSON.stringify(r.json));
   const html: string = r.json.html;
   assert.match(html, /Completed % by depot/);
-  assert.match(html, /Drivers who did the inspection, by depot/);
+  assert.match(html, /Routes inspected, by depot/);
   assert.match(html, /vs before|same as before/);
   assert.match(html, /&quot;Before&quot; = /);
   assert.match(html, /bgcolor="#0f172a"/); // dark title band
@@ -401,7 +406,7 @@ test('charts: depot bars, done-vs-not-done, columns, progress bar and the compar
   assert.doesNotMatch(html, /<script|<img|<link|url\(/i); // still tables and inline styles only
 });
 
-test('filters: designation, depot % limits, order and weekdays narrow what a block counts', async () => {
+test('filters: routes, depot % limits, order and weekdays narrow what a block counts', async () => {
   const some = (filters: any) => ({
     id: 'tpl_filter_test', name: 'Filter test',
     blocks: [
@@ -409,8 +414,8 @@ test('filters: designation, depot % limits, order and weekdays narrow what a blo
       { id: 'd', type: 'depotTable', props: { columns: ['drivers'], showTotal: false }, filters },
     ],
   });
-  const none = await preview({ template: some({ designations: ['NOSUCHROLE'] }), scope: scopeOf('ZE1'), period: TODAY });
-  assert.match(none.json.html, /No active drivers in this report/);
+  const none = await preview({ template: some({ routes: ['NOSUCHROUTE'] }), scope: scopeOf('ZE1'), period: TODAY });
+  assert.match(none.json.html, /No active routes in this report/);
   assert.doesNotMatch(none.json.html, /ZE1/); // no depot row
   // a depot is only listed when its completed % is within the limits
   const all = await preview({ template: some(undefined), scope: scopeOf('ZE1', 'ZE2', 'ZE3'), period: TODAY });

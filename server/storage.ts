@@ -29,7 +29,8 @@ import { logger } from './logger';
 import { klDayMonthYear, klDate } from '../src/lib/klTime';
 import { normalizeDesignation, resolveDepotName, DRIVER_DESIGNATIONS, type DepotLike } from '../src/lib/driverRules';
 import { requestContext } from './requestContext';
-import { generateHistoricalInspections, calculateExecutiveAnalytics, ExecutiveAnalyticsResult } from './analyticsService';
+import { generateHistoricalInspections, calculateExecutiveAnalytics, ExecutiveAnalyticsResult, getInspectionDateKey } from './analyticsService';
+import { buildReportScope, countsOn, isReportedDepot } from '../src/lib/reportScope';
 import {
   initOperationsStore,
   getRegions as opGetRegions,
@@ -3360,10 +3361,20 @@ export function getExecutiveAnalytics(filters?: {
   dateFrom?: string;
   dateTo?: string;
 }): ExecutiveAnalyticsResult {
-  const routes = opGetRoutes(memoryStore.vehicles);
+  // Depots switched off for reports (testing / not started) are left out entirely, and days
+  // before a depot's "count from" date are not counted.
+  const scope = buildReportScope(opGetDepots([]));
+  const vehicles = memoryStore.vehicles.filter(v => isReportedDepot(scope, v.branch));
+  const branchByPlate = new Map<string, string>();
+  memoryStore.vehicles.forEach(v => branchByPlate.set(normalizePlate(v.vehicleNo), String(v.branch || '')));
+  const inspections = memoryStore.inspections.filter(insp => {
+    const branch = insp.vehicleBranch || branchByPlate.get(normalizePlate(insp.vehicleNo)) || 'BL';
+    return countsOn(scope, branch, getInspectionDateKey(insp));
+  });
+  const routes = opGetRoutes(memoryStore.vehicles).filter(r => isReportedDepot(scope, r.depotId));
   return calculateExecutiveAnalytics(
-    memoryStore.inspections,
-    memoryStore.vehicles,
+    inspections,
+    vehicles,
     memoryStore.drivers,
     routes,
     filters

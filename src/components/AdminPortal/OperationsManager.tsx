@@ -99,7 +99,7 @@ export const OperationsManager: React.FC = () => {
     if (type === 'region') {
       setFormData({ id: '', description: '' });
     } else if (type === 'depot') {
-      setFormData({ code: '', regionId: regions[0]?.id || 'CENTRAL', active: true });
+      setFormData({ code: '', regionId: regions[0]?.id || 'CENTRAL', active: true, countInReports: true, reportsFrom: '' });
     } else if (type === 'route') {
       setFormData({ code: '', depotId: depots[0]?.code || 'KL', active: true, assignedVehiclePlate: '' });
     }
@@ -135,6 +135,8 @@ export const OperationsManager: React.FC = () => {
             code,
             regionId: formData.regionId,
             active: formData.active !== false,
+            countInReports: formData.countInReports !== false,
+            reportsFrom: formData.reportsFrom || '',
           });
           showNotification(`Depot ${code} updated successfully`);
         } else {
@@ -142,6 +144,8 @@ export const OperationsManager: React.FC = () => {
             code,
             regionId: formData.regionId,
             active: formData.active !== false,
+            countInReports: formData.countInReports !== false,
+            reportsFrom: formData.reportsFrom || '',
           });
           showNotification(`Depot ${code} created successfully`);
         }
@@ -470,6 +474,21 @@ export const OperationsManager: React.FC = () => {
                             }`}>
                               {depot.active ? 'ACTIVE' : 'INACTIVE'}
                             </span>
+                            {depot.countInReports === false ? (
+                              <div
+                                className="mt-1 text-[9px] font-bold px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 whitespace-nowrap"
+                                title="Not counted in the Executive Dashboard or the email reports"
+                              >
+                                NOT IN REPORTS
+                              </div>
+                            ) : depot.reportsFrom ? (
+                              <div
+                                className="mt-1 text-[9px] font-semibold text-slate-500 whitespace-nowrap"
+                                title="Reports count this depot from this day"
+                              >
+                                Reports from {depot.reportsFrom.split('-').reverse().join('/')}
+                              </div>
+                            ) : null}
                           </td>
                           <td className="py-2.5 px-3 text-right">
                             <div className="flex items-center justify-end gap-1.5">
@@ -736,6 +755,35 @@ export const OperationsManager: React.FC = () => {
                     <label htmlFor="depotActiveCheck" className="text-xs text-slate-700 font-semibold cursor-pointer">
                       Depot Active for Vehicle Operations
                     </label>
+                  </div>
+                  <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-2">
+                    <div className="flex items-start gap-2">
+                      <input
+                        type="checkbox"
+                        id="depotReportsCheck"
+                        checked={formData.countInReports !== false}
+                        onChange={e => setFormData({ ...formData, countInReports: e.target.checked })}
+                        className="w-4 h-4 mt-0.5 text-blue-600 rounded"
+                      />
+                      <label htmlFor="depotReportsCheck" className="text-xs text-slate-700 cursor-pointer">
+                        <span className="font-semibold">Count in Executive Dashboard &amp; email reports</span>
+                        <span className="block text-[11px] text-slate-500">
+                          Turn off for a depot that is testing or has not started. Its drivers can still inspect and the records stay in Inspection Audit.
+                        </span>
+                      </label>
+                    </div>
+                    {formData.countInReports !== false && (
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-700 mb-1">Count from (optional)</label>
+                        <input
+                          type="date"
+                          value={formData.reportsFrom || ''}
+                          onChange={e => setFormData({ ...formData, reportsFrom: e.target.value })}
+                          className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs focus:outline-none focus:ring-1 focus:ring-blue-500"
+                        />
+                        <span className="block text-[11px] text-slate-500 mt-1">Days before this are not counted. Empty = every day.</span>
+                      </div>
+                    )}
                   </div>
                 </>
               )}

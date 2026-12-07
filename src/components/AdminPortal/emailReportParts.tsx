@@ -193,7 +193,7 @@ interface PreviewResult {
   blockedReason: string;
   nonWorkingReason: string | null;
   period: { label: string; workingDays: number };
-  totals: { drivers?: number; inspected?: number; missing?: number } | null;
+  totals: { routes?: number; inspected?: number; missing?: number } | null;
 }
 
 /** The email as people will get it, with real data. Nothing is sent. */

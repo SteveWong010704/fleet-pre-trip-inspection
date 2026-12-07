@@ -364,7 +364,7 @@ export const EmailTemplateBuilder: React.FC<{
                 {selected.type === 'kpi' && (
                   <>
                     <Field label="Show as">
-                      <select className={inputCls} value={selected.props.display} onChange={(e) => setProps(selected, { display: e.target.value, metrics: e.target.value === 'cards' && !(selected.props.metrics || []).length ? ['drivers', 'inspected', 'missing', 'rate'] : selected.props.metrics }, 'display')}>
+                      <select className={inputCls} value={selected.props.display} onChange={(e) => setProps(selected, { display: e.target.value, metrics: e.target.value === 'cards' && !(selected.props.metrics || []).length ? ['routes', 'inspected', 'missing', 'rate'] : selected.props.metrics }, 'display')}>
                         <option value="cards">Number cards</option>
                         <option value="sentence">One sentence</option>
                       </select>
