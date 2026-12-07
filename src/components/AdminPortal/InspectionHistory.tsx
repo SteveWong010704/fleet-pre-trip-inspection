@@ -279,6 +279,46 @@ export const InspectionHistory: React.FC<InspectionHistoryProps> = ({ onNavigate
     handleSaveQaDecision('correct', 'accurate', '');
   };
 
+  /** All photos of one checkpoint, in slot order (a checkpoint can have several photo slots). */
+  const photosFor = (itemId: string): InspectionPhoto[] =>
+    (activeRecord?.photos || [])
+      .filter((p) => p.itemId === itemId)
+      .sort((a, b) => (a.slotIndex ?? 0) - (b.slotIndex ?? 0));
+
+  /** One tile per photo, labelled with its slot name when there is more than one. */
+  const renderPhotoTiles = (photos: InspectionPhoto[], code: number, alt: string, heightClass: string) => {
+    if (photos.length === 0) return null;
+    const many = photos.length > 1;
+    return (
+      <div className={many ? 'grid grid-cols-2 sm:grid-cols-3 gap-2' : ''}>
+        {photos.map((photo, i) => (
+          <div key={photo.url || i} className="space-y-1.5">
+            <div
+              onClick={() => setPreviewPhoto(photo)}
+              className={`relative group cursor-pointer rounded-xl overflow-hidden border border-slate-200 ${heightClass}`}
+            >
+              <img
+                src={photo.url}
+                alt={photo.slotName || alt}
+                className="w-full h-full object-cover"
+                onError={(e) => handlePhotoImgError(e, photo.url, code)}
+              />
+              {(many || photo.slotName) && (
+                <div className="absolute top-1 left-1 bg-slate-900/75 text-white text-[9px] font-bold px-1.5 py-0.5 rounded max-w-[90%] truncate">
+                  {photo.slotName || `Photo ${i + 1}`}
+                </div>
+              )}
+              <div className="absolute inset-0 bg-slate-900/40 opacity-0 group-hover:opacity-100 transition flex items-center justify-center text-white">
+                <Maximize2 className="w-5 h-5 drop-shadow" />
+              </div>
+            </div>
+            {renderPhotoQaBadge(photo)}
+          </div>
+        ))}
+      </div>
+    );
+  };
+
   const renderPhotoQaBadge = (photo?: InspectionPhoto) => {
     if (!photo) return null;
     const qa = photo.qaAudit || (activeRecord?.qaAudits ? (activeRecord.qaAudits[photo.url] || activeRecord.qaAudits[photo.slotName || ''] || activeRecord.qaAudits[photo.itemId || '']) : undefined);
@@ -2463,9 +2503,9 @@ export const InspectionHistory: React.FC<InspectionHistoryProps> = ({ onNavigate
             {/* SECTION 4: ENGINE & FUEL (RADIATOR & DIESEL CAP) */}
             {(() => {
               const radItem = activeRecord.items?.find((i) => i.id === 'radiator_coolant');
-              const radPhoto = activeRecord.photos?.find((p) => p.itemId === 'radiator_coolant');
+              const radPhotos = photosFor('radiator_coolant');
               const capItem = activeRecord.items?.find((i) => i.id === 'diesel_fuel_cap');
-              const capPhoto = activeRecord.photos?.find((p) => p.itemId === 'diesel_fuel_cap');
+              const capPhotos = photosFor('diesel_fuel_cap');
 
               return (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -2493,23 +2533,7 @@ export const InspectionHistory: React.FC<InspectionHistoryProps> = ({ onNavigate
                       </span>
                     </div>
 
-                    {radPhoto && (
-                      <div
-                        onClick={() => setPreviewPhoto(radPhoto)}
-                        className="relative group cursor-pointer rounded-xl overflow-hidden border border-slate-200 h-28"
-                      >
-                        <img
-                          src={radPhoto.url}
-                          alt="Radiator"
-                          className="w-full h-full object-cover"
-                          onError={(e) => handlePhotoImgError(e, radPhoto.url, 5)}
-                        />
-                        <div className="absolute inset-0 bg-slate-900/40 opacity-0 group-hover:opacity-100 transition flex items-center justify-center text-white">
-                          <Maximize2 className="w-5 h-5 drop-shadow" />
-                        </div>
-                      </div>
-                    )}
-                    {radPhoto && renderPhotoQaBadge(radPhoto)}
+                    {renderPhotoTiles(radPhotos, 5, 'Radiator', 'h-28')}
 
                     {radItem?.defectNote && (
                       <div className="text-xs text-rose-700 bg-rose-50 border border-rose-200 p-2 rounded-lg font-medium">
@@ -2542,23 +2566,7 @@ export const InspectionHistory: React.FC<InspectionHistoryProps> = ({ onNavigate
                       </span>
                     </div>
 
-                    {capPhoto && (
-                      <div
-                        onClick={() => setPreviewPhoto(capPhoto)}
-                        className="relative group cursor-pointer rounded-xl overflow-hidden border border-slate-200 h-28"
-                      >
-                        <img
-                          src={capPhoto.url}
-                          alt="Diesel Cap"
-                          className="w-full h-full object-cover"
-                          onError={(e) => handlePhotoImgError(e, capPhoto.url, 9)}
-                        />
-                        <div className="absolute inset-0 bg-slate-900/40 opacity-0 group-hover:opacity-100 transition flex items-center justify-center text-white">
-                          <Maximize2 className="w-5 h-5 drop-shadow" />
-                        </div>
-                      </div>
-                    )}
-                    {capPhoto && renderPhotoQaBadge(capPhoto)}
+                    {renderPhotoTiles(capPhotos, 9, 'Diesel Cap', 'h-28')}
 
                     {capItem?.defectNote && (
                       <div className="text-xs text-rose-700 bg-rose-50 border border-rose-200 p-2 rounded-lg font-medium">
@@ -2594,7 +2602,7 @@ export const InspectionHistory: React.FC<InspectionHistoryProps> = ({ onNavigate
 
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                     {otherItems.map((item) => {
-                      const photo = activeRecord.photos?.find((p) => p.itemId === item.id);
+                      const itemPhotos = photosFor(item.id);
                       const isProminentCheck = item.id === 'lights_indicators' || item.id === 'emergency_equipment';
 
                       // Resolve all statutory verification checks
@@ -2700,26 +2708,7 @@ export const InspectionHistory: React.FC<InspectionHistoryProps> = ({ onNavigate
                             </span>
                           </div>
 
-                          {photo && (
-                            <div
-                              onClick={() => setPreviewPhoto(photo)}
-                              className="relative group cursor-pointer rounded-lg overflow-hidden border border-slate-200 h-24"
-                            >
-                              <img
-                                src={photo.url}
-                                alt={item.title}
-                                className="w-full h-full object-cover"
-                                onError={(e) => handlePhotoImgError(e, photo.url, item.code)}
-                              />
-                              <div className="absolute top-1 left-1 bg-slate-900/75 backdrop-blur-xs text-white text-[9px] font-bold px-1.5 py-0.5 rounded max-w-[90%] truncate">
-                                {photo.slotName || 'Verification Photo'}
-                              </div>
-                              <div className="absolute inset-0 bg-slate-900/40 opacity-0 group-hover:opacity-100 transition flex items-center justify-center text-white">
-                                <Maximize2 className="w-4 h-4" />
-                              </div>
-                            </div>
-                          )}
-                          {photo && renderPhotoQaBadge(photo)}
+                          {renderPhotoTiles(itemPhotos, item.code, item.title, 'h-24')}
 
                           {totalChecks > 0 && (
                             <div className="bg-white p-2.5 rounded-lg border border-slate-200 space-y-1.5 shadow-2xs">
