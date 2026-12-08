@@ -23,19 +23,19 @@ import { Chip, Field, inputCls } from './emailReportParts';
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
 /** What a filter applies to, per block type */
-const FILTER_KIND: Partial<Record<BlockType, { drivers?: boolean; trucks?: boolean; depots?: boolean; days?: boolean; missed?: boolean; defect?: boolean; sort?: boolean }>> = {
-  kpi: { drivers: true, trucks: true, days: true },
-  depotTable: { drivers: true, depots: true, days: true, sort: true },
-  depotChart: { drivers: true, depots: true, days: true, sort: true },
-  depotRanking: { drivers: true, depots: true, days: true },
-  missingDrivers: { drivers: true, depots: true, days: true, missed: true, sort: true },
-  repeatMisses: { drivers: true, days: true, missed: true },
-  trend: { drivers: true, days: true },
+const FILTER_KIND: Partial<Record<BlockType, { trucks?: boolean; depots?: boolean; days?: boolean; missed?: boolean; defect?: boolean; sort?: boolean }>> = {
+  kpi: { trucks: true, days: true },
+  depotTable: { trucks: true, depots: true, days: true, sort: true },
+  depotChart: { trucks: true, depots: true, days: true, sort: true },
+  depotRanking: { trucks: true, depots: true, days: true },
+  missingDrivers: { trucks: true, depots: true, days: true, missed: true, sort: true },
+  repeatMisses: { trucks: true, days: true, missed: true },
+  trend: { trucks: true, days: true },
   groundedVehicles: { trucks: true, days: true, defect: true },
   uninspectedVehicles: { trucks: true },
 };
 
-const SORT_LABELS: Record<(typeof SORTS)[number], string> = { default: 'Normal order', worst: 'Worst first', best: 'Best first', name: 'By name' };
+const SORT_LABELS: Record<(typeof SORTS)[number], string> = { default: 'Normal order', worst: 'Worst first', best: 'Best first', name: 'By name / code' };
 
 /** A comma separated list in a text box (kept as typed until you leave the box) */
 const ListInput: React.FC<{ value: string[] | undefined; onChange: (v: string[]) => void; placeholder: string }> = ({ value, onChange, placeholder }) => {
@@ -70,11 +70,6 @@ export const FilterEditor: React.FC<{ block: EmailBlock; onChange: (f: BlockFilt
         Filters
         {block.filters && <button type="button" className="text-[10px] font-bold text-blue-600 hover:underline" onClick={() => onChange(undefined)}>Clear</button>}
       </div>
-      {kind.drivers && (
-        <Field label="Only these designations" hint="e.g. DRIVER, SALESMAN. Empty = everybody.">
-          <ListInput value={f.designations} onChange={(designations) => set({ designations })} placeholder="DRIVER, SALESMAN" />
-        </Field>
-      )}
       {kind.trucks && (
         <>
           <Field label="Only these truck types">

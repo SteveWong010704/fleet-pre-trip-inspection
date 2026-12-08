@@ -181,6 +181,10 @@ export interface DepotItem {
   supervisorName?: string;
   phone?: string;
   active: boolean;
+  /** Counted in the Executive Dashboard and the email reports (default on). Off = testing / not started yet */
+  countInReports?: boolean;
+  /** First day (YYYY-MM-DD) the reports count for this depot; '' = always */
+  reportsFrom?: string;
   routesCount?: number;
   vehiclesCount?: number;
   assignedVehiclePlates?: string[];

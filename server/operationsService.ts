@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { RegionItem, DepotItem, RouteItem, Vehicle } from '../src/types';
+import { cleanReportsFrom } from '../src/lib/reportScope';
 
 const DATA_DIR = path.join(process.cwd(), 'data');
 const REGIONS_FILE = path.join(DATA_DIR, 'master_regions.json');
@@ -266,6 +267,8 @@ export function createDepot(item: Partial<DepotItem>): DepotItem {
     supervisorName: item.supervisorName || '',
     phone: item.phone || '',
     active: item.active !== false,
+    countInReports: item.countInReports !== false,
+    reportsFrom: cleanReportsFrom(item.reportsFrom),
   };
   memoryDepots.push(newDep);
   saveDepots();
@@ -278,13 +281,20 @@ export function updateDepot(id: string, updates: Partial<DepotItem>): DepotItem 
   const oldCode = memoryDepots[idx].code;
   const newCode = updates.code ? updates.code.trim().toUpperCase() : oldCode;
   
+  const current = memoryDepots[idx];
+  // Keep the depot's full name (e.g. BALAKONG): the edit form only sends the code. A name that
+  // was just the old code follows a code change.
+  const givenName = typeof updates.name === 'string' ? updates.name.trim().toUpperCase() : '';
+  const name = givenName || (!current.name || current.name === oldCode ? newCode : current.name);
   memoryDepots[idx] = {
-    ...memoryDepots[idx],
+    ...current,
     ...updates,
     id: newCode,
     code: newCode,
-    name: newCode,
-    regionId: updates.regionId ? updates.regionId.trim().toUpperCase() : memoryDepots[idx].regionId,
+    name,
+    regionId: updates.regionId ? updates.regionId.trim().toUpperCase() : current.regionId,
+    countInReports: updates.countInReports === undefined ? current.countInReports !== false : updates.countInReports !== false,
+    reportsFrom: updates.reportsFrom === undefined ? cleanReportsFrom(current.reportsFrom) : cleanReportsFrom(updates.reportsFrom),
   };
   saveDepots();
 

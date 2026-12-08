@@ -575,7 +575,7 @@ export async function runSchedule(
       });
       const { rendered } = built;
       if (rendered.blockedReason || !rendered.hasData) {
-        skip(r.email, depotLabel, rendered.blockedReason || 'Nothing to report: no active drivers or trucks in these depots');
+        skip(r.email, depotLabel, rendered.blockedReason || 'Nothing to report: no active routes or trucks in these depots');
         opts.onDone?.(r.email);
         continue;
       }
@@ -599,7 +599,7 @@ export async function runSchedule(
       });
       results.push(addLog({
         ...base, to: r.email, depots: depotLabel, status: 'sent',
-        detail: `${rendered.totals.missing} not done of ${rendered.totals.drivers} (${messageId})`,
+        detail: `${rendered.totals.missing} not done of ${rendered.totals.routes} routes (${messageId})`,
       }));
       opts.onDone?.(r.email);
     } catch (err: any) {
@@ -658,7 +658,7 @@ export function previewTemplate(input: {
     variables: built.rendered.variables,
     totals: built.rendered.totals,
     hasFindings: built.rendered.hasFindings,
-    blockedReason: built.rendered.blockedReason || (built.rendered.hasData ? '' : 'Nothing to show: no active drivers or trucks in these depots'),
+    blockedReason: built.rendered.blockedReason || (built.rendered.hasData ? '' : 'Nothing to show: no active routes or trucks in these depots'),
     period: { from: built.period.from, to: built.period.to, workingDays: built.period.dates.length, label: built.period.label },
     nonWorkingReason: built.period.dates.length === 0 && built.period.single ? nonWorkingReason(built.period.from) : null,
   };

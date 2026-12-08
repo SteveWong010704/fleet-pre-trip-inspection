@@ -94,7 +94,8 @@ export const ExecutiveDashboard: React.FC = () => {
     fetchDepots()
       .then(deps => {
         if (deps && deps.length > 0) {
-          setMasterDepots(deps.map(d => d.code));
+          // Depots switched off in Manage Route, Depo, Region are not part of the dashboard
+          setMasterDepots(deps.filter(d => d.countInReports !== false).map(d => d.code));
         }
       })
       .catch(() => {});

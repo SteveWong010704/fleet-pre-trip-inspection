@@ -33,6 +33,7 @@ import {
   weekdayOf,
   type DepotSet,
   type DepotStat,
+  type RouteStat,
   type Population,
   type ReportPeriod,
 } from './emailReportData';
@@ -77,9 +78,9 @@ export interface RenderedEmail {
   text: string;
   variables: Record<string, string>;
   tables: ExportTable[];
-  /** Something to report: drivers who did not inspect, failed inspections, trucks not inspected ... */
+  /** Something to report: routes not inspected, failed inspections, trucks not inspected ... */
   hasFindings: boolean;
-  /** There are drivers or trucks in this person's scope at all */
+  /** There are routes or trucks in this person's scope at all */
   hasData: boolean;
   /** Why nothing can be sent (empty scope), if so */
   blockedReason?: string;
@@ -171,7 +172,7 @@ export function renderEmail(template: EmailTemplate, ctx: RenderContext): Render
     depots: codesText(defaultPop.depots.map((d) => d.depot)),
     regions: ctx.regionNames,
     missing: String(defaultPop.totals.missing),
-    total: String(defaultPop.totals.drivers),
+    total: String(defaultPop.totals.routes),
     rate: `${defaultPop.totals.rate}%`,
     recipient: ctx.recipientName,
   };
@@ -188,8 +189,7 @@ export function renderEmail(template: EmailTemplate, ctx: RenderContext): Render
   };
 
   let findings = defaultPop.totals.missing > 0;
-  let dataSeen = defaultPop.totals.drivers > 0;
-  let sharedNote = false;
+  let dataSeen = defaultPop.totals.routes > 0;
   const parts: string[] = [];
   const footers: string[] = [];
 
@@ -294,21 +294,21 @@ export function renderEmail(template: EmailTemplate, ctx: RenderContext): Render
         const pop = engine.population(period, setFor(block), f);
         const t = pop.totals;
         if (p.display === 'sentence') {
-          dataSeen = dataSeen || t.drivers > 0;
-          if (t.drivers === 0) {
-            parts.push(row(muted('No active drivers in this report.')));
+          dataSeen = dataSeen || t.routes > 0;
+          if (t.routes === 0) {
+            parts.push(row(muted('No active routes in this report.')));
           } else if (t.missing === 0) {
-            parts.push(row(`<div style="padding:10px;background:#ecfdf5;border:1px solid #a7f3d0;${radius}color:#065f46;font-weight:bold;font-size:${base}px;${FAMILY}">All completed ✓ 全部完成 — every driver did the inspection${period.single ? '' : ' on every working day'}.</div>`));
+            parts.push(row(`<div style="padding:10px;background:#ecfdf5;border:1px solid #a7f3d0;${radius}color:#065f46;font-weight:bold;font-size:${base}px;${FAMILY}">All completed ✓ 全部完成 — every route was inspected${period.single ? '' : ' on every working day'}.</div>`));
           } else {
-            const what = period.single ? 'did not do the inspection' : 'missed at least one inspection';
-            parts.push(row(`<div style="color:#9f1239;font-weight:bold;font-size:${base}px;${FAMILY}">${t.missing} of ${t.drivers} drivers ${what}.</div>`));
+            const what = period.single ? 'were not inspected' : 'missed at least one inspection';
+            parts.push(row(`<div style="color:#9f1239;font-weight:bold;font-size:${base}px;${FAMILY}">${t.missing} of ${t.routes} routes ${what}.</div>`));
           }
           break;
         }
         const grounded = engine.groundedVehicles(period, setFor(block), f).length;
         const uninspected = engine.uninspectedVehicles(period, setFor(block), f).length;
         findings = findings || grounded > 0 || uninspected > 0;
-        dataSeen = dataSeen || t.drivers > 0 || grounded > 0 || uninspected > 0;
+        dataSeen = dataSeen || t.routes > 0 || grounded > 0 || uninspected > 0;
 
         // the period just before, for the ▲ ▼ line
         const before = p.compare && ctx.previousPeriod ? ctx.previousPeriod(period) : null;
@@ -325,7 +325,7 @@ export function renderEmail(template: EmailTemplate, ctx: RenderContext): Render
         };
 
         const values: Record<string, { value: string; color: string; extra: string }> = {
-          drivers: { value: String(t.drivers), color: '#0f172a', extra: delta(t.drivers, prev?.drivers, 'none') },
+          routes: { value: String(t.routes), color: '#0f172a', extra: delta(t.routes, prev?.routes, 'none') },
           inspected: { value: String(t.inspected), color: '#065f46', extra: delta(t.inspected, prev?.inspected, 'up') },
           missing: { value: String(t.missing), color: t.missing ? '#9f1239' : '#065f46', extra: delta(t.missing, prev?.missing, 'down') },
           rate: {
@@ -352,15 +352,14 @@ export function renderEmail(template: EmailTemplate, ctx: RenderContext): Render
       case 'depotTable': {
         const period = periodFor(block);
         const pop = engine.population(period, setFor(block), f);
-        dataSeen = dataSeen || pop.totals.drivers > 0;
+        dataSeen = dataSeen || pop.totals.routes > 0;
         const depots = depotsOf(pop, f);
         if (depots.length === 0) break;
-        sharedNote = sharedNote || pop.hasShared;
         const cols = visible(DEPOT_TABLE_COLUMNS, p.columns, policy);
         const colored = p.colorRate !== false;
         const rows = depots.map((d) => {
           const cell: Record<string, string> = {
-            drivers: String(d.drivers),
+            routes: String(d.routes),
             inspected: String(d.inspected),
             missing: `<b style="color:${d.missing ? '#9f1239' : '#065f46'}">${d.missing}</b>`,
             rate: d.missing ? (colored ? chip(`${d.rate}%`, tone(d.rate)) : `${d.rate}%`) : colored ? chip('All completed ✓', TONE.good) : 'All completed ✓',
@@ -370,15 +369,15 @@ export function renderEmail(template: EmailTemplate, ctx: RenderContext): Render
         const showTotal = Boolean(p.showTotal && depots.length > 1 && depots.length === pop.depots.length);
         if (showTotal) {
           const t = pop.totals;
-          const cell: Record<string, string> = { drivers: String(t.drivers), inspected: String(t.inspected), missing: String(t.missing), rate: `${t.rate}%` };
+          const cell: Record<string, string> = { routes: String(t.routes), inspected: String(t.inspected), missing: String(t.missing), rate: `${t.rate}%` };
           rows.push(['Total', ...cols.map((c) => cell[c.key])]);
         }
         parts.push(row(table(block, [{ label: block.format?.labels?.depot || 'Depot' }, ...cols.map((c) => ({ label: labelOf(block, c) }))], rows, showTotal)));
         addTable('depotTable', 'Summary',
-          [{ key: 'date', label: 'Date' }, { key: 'depot', label: 'Depot' }, { key: 'depotName', label: 'Depot name' }, { key: 'drivers', label: 'Drivers' }, { key: 'inspected', label: 'Inspected' }, { key: 'missing', label: 'Not done' }, { key: 'rate', label: 'Completed %' }],
+          [{ key: 'date', label: 'Date' }, { key: 'depot', label: 'Depot' }, { key: 'depotName', label: 'Depot name' }, { key: 'routes', label: 'Routes' }, { key: 'inspected', label: 'Inspected' }, { key: 'missing', label: 'Not done' }, { key: 'rate', label: 'Completed %' }],
           [
-            ...depots.map((d) => [period.label, d.depot, d.depotName, d.drivers, d.inspected, d.missing, d.rate]),
-            ...(depots.length > 1 ? [[period.label, 'TOTAL', 'Each driver counted once', pop.totals.drivers, pop.totals.inspected, pop.totals.missing, pop.totals.rate]] : []),
+            ...depots.map((d) => [period.label, d.depot, d.depotName, d.routes, d.inspected, d.missing, d.rate]),
+            ...(depots.length > 1 ? [[period.label, 'TOTAL', '', pop.totals.routes, pop.totals.inspected, pop.totals.missing, pop.totals.rate]] : []),
           ]);
         break;
       }
@@ -386,7 +385,7 @@ export function renderEmail(template: EmailTemplate, ctx: RenderContext): Render
       case 'depotChart': {
         const period = periodFor(block);
         const pop = engine.population(period, setFor(block), f);
-        dataSeen = dataSeen || pop.totals.drivers > 0;
+        dataSeen = dataSeen || pop.totals.routes > 0;
         const depots = depotsOf(pop, f).slice(0, p.top);
         if (depots.length === 0) break;
         const stacked = p.view === 'stacked';
@@ -394,26 +393,25 @@ export function renderEmail(template: EmailTemplate, ctx: RenderContext): Render
           .map((d) => {
             const t = tone(d.rate);
             const barHtml = stacked
-              ? bar([[d.drivers ? (d.inspected / d.drivers) * 100 : 0, TONE.good.bar], [d.drivers ? (d.missing / d.drivers) * 100 : 0, TONE.bad.bar]], 14)
+              ? bar([[d.routes ? (d.inspected / d.routes) * 100 : 0, TONE.good.bar], [d.routes ? (d.missing / d.routes) * 100 : 0, TONE.bad.bar]], 14)
               : bar([[d.rate, t.bar]], 14);
-            const right = stacked ? `${d.inspected} / ${d.drivers}` : `${d.rate}%`;
+            const right = stacked ? `${d.inspected} / ${d.routes}` : `${d.rate}%`;
             return `<tr><td style="padding:3px 8px 3px 0;font-size:${small}px;font-weight:bold;white-space:nowrap;${FAMILY}">${esc(d.depot)}</td><td width="100%" style="padding:3px 0">${barHtml}</td><td style="padding:3px 0 3px 8px;font-size:${small}px;font-weight:bold;white-space:nowrap;color:${stacked ? '#0f172a' : t.text};${FAMILY}">${right}</td></tr>`;
           })
           .join('');
         const legend = stacked
-          ? `<div style="margin-top:4px;font-size:${small - 1}px;color:#64748b;${FAMILY}"><span style="color:${TONE.good.bar}">■</span> drivers who did it &nbsp; <span style="color:${TONE.bad.bar}">■</span> drivers who did not</div>`
+          ? `<div style="margin-top:4px;font-size:${small - 1}px;color:#64748b;${FAMILY}"><span style="color:${TONE.good.bar}">■</span> routes inspected &nbsp; <span style="color:${TONE.bad.bar}">■</span> routes not inspected</div>`
           : `<div style="margin-top:4px;font-size:${small - 1}px;color:#64748b;${FAMILY}"><span style="color:${TONE.good.bar}">■</span> ${st.good}%+ &nbsp; <span style="color:${TONE.warn.bar}">■</span> ${st.warn}–${st.good - 1}% &nbsp; <span style="color:${TONE.bad.bar}">■</span> under ${st.warn}%</div>`;
-        parts.push(row(`${heading(stacked ? 'Drivers who did the inspection, by depot' : 'Completed % by depot')}<table role="presentation" cellpadding="0" cellspacing="0" style="width:100%">${body}</table>${legend}`));
+        parts.push(row(`${heading(stacked ? 'Routes inspected, by depot' : 'Completed % by depot')}<table role="presentation" cellpadding="0" cellspacing="0" style="width:100%">${body}</table>${legend}`));
         break;
       }
 
       case 'missingDrivers': {
         const period = periodFor(block);
         const pop = engine.population(period, setFor(block), f);
-        dataSeen = dataSeen || pop.totals.drivers > 0;
-        sharedNote = sharedNote || pop.hasShared;
+        dataSeen = dataSeen || pop.totals.routes > 0;
         const minDays = f?.minMissedDays || 1;
-        const orderStats = (list: DepotStat['stats']) => (f?.sort === 'worst' ? [...list].sort((a, b) => b.missedDays - a.missedDays || a.name.localeCompare(b.name)) : list);
+        const orderStats = (list: DepotStat['stats']) => (f?.sort === 'worst' ? [...list].sort((a, b) => b.missedDays - a.missedDays || a.route.localeCompare(b.route)) : list);
         const groups = depotsOf(pop, f)
           .map((d) => ({ depot: d, missing: orderStats(d.stats.filter((s) => s.missedDays >= minDays)) }))
           .filter((g) => g.missing.length > 0);
@@ -423,21 +421,19 @@ export function renderEmail(template: EmailTemplate, ctx: RenderContext): Render
         const cols = visible(MISSING_COLUMNS, keys, policy);
         const limit = Math.min(p.maxRows, policy.maxRowsPerTable);
         let shown = 0;
-        const cellOf = (s: any, depot: string, key: string) => {
+        const cellOf = (s: RouteStat, depot: string, key: string) => {
           switch (key) {
-            case 'name': return esc(s.name);
-            case 'employeeId': return esc(s.employeeId);
+            case 'route': return `<b>${esc(s.route)}</b>`;
             case 'depot': return esc(depot);
-            case 'designation': return esc(s.designation);
-            case 'phone': return esc(s.phone);
-            case 'lastVehicle': return esc(s.lastVehicle);
+            case 'vehicle': return esc(s.vehicle);
+            case 'lastDriver': return esc(s.lastDriver);
             case 'lastInspection': return esc(lastInspectionText(s.lastInspection));
             case 'missedDays': return String(s.missedDays);
             default: return '';
           }
         };
         const heads = cols.map((c) => ({ label: labelOf(block, c) }));
-        const flat: { depot: string; s: any }[] = [];
+        const flat: { depot: string; s: RouteStat }[] = [];
         for (const g of groups) for (const s of g.missing) flat.push({ depot: g.depot.depot, s });
         const total = flat.length;
         if (p.groupByDepot) {
@@ -454,33 +450,27 @@ export function renderEmail(template: EmailTemplate, ctx: RenderContext): Render
         }
         if (shown < total) parts.push(row(muted(`…and ${total - shown} more. The attached file has the full list.`)));
         const excelCols = [
-          { key: 'date', label: 'Date' }, { key: 'depot', label: 'Depot' }, { key: 'name', label: 'Name' }, { key: 'employeeId', label: 'Employee ID' },
-          { key: 'loginId', label: 'Login ID' }, { key: 'designation', label: 'Designation' },
-          ...(policy.hidePhoneNumbers ? [] : [{ key: 'phone', label: 'Phone' }]),
-          { key: 'lastVehicle', label: 'Last vehicle' }, { key: 'lastInspection', label: 'Last inspection' }, { key: 'missedDays', label: 'Days missed' },
+          { key: 'date', label: 'Date' }, { key: 'depot', label: 'Depot' }, { key: 'route', label: 'Route' }, { key: 'vehicle', label: 'Truck' },
+          { key: 'lastDriver', label: 'Last driver' }, { key: 'lastInspection', label: 'Last inspection' }, { key: 'missedDays', label: 'Days missed' },
         ];
         addTable('missingDrivers', 'Not done', excelCols,
-          flat.map(({ depot, s }) => [
-            dfmt(period.label), depot, s.name, s.employeeId, s.loginId, s.designation,
-            ...(policy.hidePhoneNumbers ? [] : [s.phone]),
-            s.lastVehicle, lastInspectionText(s.lastInspection), s.missedDays,
-          ]));
+          flat.map(({ depot, s }) => [dfmt(period.label), depot, s.route, s.vehicle, s.lastDriver, lastInspectionText(s.lastInspection), s.missedDays]));
         break;
       }
 
       case 'depotRanking': {
         const period = periodFor(block);
         const pop = engine.population(period, setFor(block), f);
-        dataSeen = dataSeen || pop.totals.drivers > 0;
+        dataSeen = dataSeen || pop.totals.routes > 0;
         const sorted = depotsOf(pop, f, p.order === 'best' ? 'best' : 'worst').slice(0, p.top);
         if (sorted.length === 0) break;
-        const head = ['#', 'Depot', 'Completed', '', 'Not done', 'Drivers'].map((l) => `<th ${look(block).th}>${esc(l)}</th>`).join('');
+        const head = ['#', 'Depot', 'Completed', '', 'Not done', 'Routes'].map((l) => `<th ${look(block).th}>${esc(l)}</th>`).join('');
         const lk = look(block);
         const body = sorted.map((d, i) =>
-          `<tr><td ${lk.td}>${i + 1}</td><td ${lk.td}><b>${esc(d.depot)}</b></td><td ${lk.td}>${chip(`${d.rate}%`, tone(d.rate))}</td><td ${lk.td} width="35%">${bar([[d.rate, tone(d.rate).bar]])}</td><td ${lk.td}>${d.missing}</td><td ${lk.td}>${d.drivers}</td></tr>`).join('');
+          `<tr><td ${lk.td}>${i + 1}</td><td ${lk.td}><b>${esc(d.depot)}</b></td><td ${lk.td}>${chip(`${d.rate}%`, tone(d.rate))}</td><td ${lk.td} width="35%">${bar([[d.rate, tone(d.rate).bar]])}</td><td ${lk.td}>${d.missing}</td><td ${lk.td}>${d.routes}</td></tr>`).join('');
         parts.push(row(`${heading(p.order === 'best' ? 'Best depots' : 'Depots that need attention first')}<table role="presentation" cellpadding="0" cellspacing="0" style="border-collapse:collapse;width:100%"><tr>${head}</tr>${body}</table>`));
-        addTable('depotRanking', 'Ranking', [{ key: 'rank', label: '#' }, { key: 'depot', label: 'Depot' }, { key: 'rate', label: 'Completed %' }, { key: 'missing', label: 'Not done' }, { key: 'drivers', label: 'Drivers' }],
-          sorted.map((d, i) => [i + 1, d.depot, d.rate, d.missing, d.drivers]));
+        addTable('depotRanking', 'Ranking', [{ key: 'rank', label: '#' }, { key: 'depot', label: 'Depot' }, { key: 'rate', label: 'Completed %' }, { key: 'missing', label: 'Not done' }, { key: 'routes', label: 'Routes' }],
+          sorted.map((d, i) => [i + 1, d.depot, d.rate, d.missing, d.routes]));
         break;
       }
 
@@ -488,26 +478,25 @@ export function renderEmail(template: EmailTemplate, ctx: RenderContext): Render
         const period = periodFor(block);
         const set = setFor(block);
         const pop = engine.population(period, set, f);
-        dataSeen = dataSeen || pop.totals.drivers > 0;
+        dataSeen = dataSeen || pop.totals.routes > 0;
         const min = Math.max(p.minMissed, f?.minMissedDays || 0);
-        const list = pop.drivers.filter((d) => d.missedDays >= min).sort((a, b) => b.missedDays - a.missedDays || a.name.localeCompare(b.name));
+        const list = pop.routes.filter((d) => d.missedDays >= min).sort((a, b) => b.missedDays - a.missedDays || a.route.localeCompare(b.route));
         const title = `Missed ${min} or more working days (${dfmt(period.label)})`;
         if (list.length === 0) {
           if (!block.hideWhenEmpty) parts.push(row(`${heading(title)}${muted(period.dates.length < min ? `This period has only ${period.dates.length} working day(s).` : 'Nobody. ✓')}`));
           break;
         }
         findings = true;
-        sharedNote = sharedNote || pop.hasShared;
         const cols = visible(MISSING_COLUMNS, p.columns, policy);
         const depotsText = (d: (typeof list)[number]) => d.depots.filter((c) => hasDepot(set, c)).join(', ');
         const cellOf = (d: (typeof list)[number], key: string) =>
-          ({ name: esc(d.name), employeeId: esc(d.employeeId), depot: esc(depotsText(d)), designation: esc(d.designation), phone: esc(d.phone), lastVehicle: esc(d.lastVehicle), lastInspection: esc(lastInspectionText(d.lastInspection)), missedDays: String(d.missedDays) } as Record<string, string>)[key];
+          ({ route: `<b>${esc(d.route)}</b>`, depot: esc(depotsText(d)), vehicle: esc(d.vehicle), lastDriver: esc(d.lastDriver), lastInspection: esc(lastInspectionText(d.lastInspection)), missedDays: String(d.missedDays) } as Record<string, string>)[key];
         const limit = Math.min(p.maxRows, policy.maxRowsPerTable);
         parts.push(row(`${heading(`${title} — ${list.length}`)}${table(block, cols.map((c) => ({ label: labelOf(block, c) })), list.slice(0, limit).map((d) => cols.map((c) => cellOf(d, c.key))))}`));
         if (list.length > limit) parts.push(row(muted(`…and ${list.length - limit} more. The attached file has the full list.`)));
         addTable('repeatMisses', 'Repeat misses',
-          [{ key: 'name', label: 'Name' }, { key: 'employeeId', label: 'Employee ID' }, { key: 'depot', label: 'Depot' }, { key: 'designation', label: 'Designation' }, ...(policy.hidePhoneNumbers ? [] : [{ key: 'phone', label: 'Phone' }]), { key: 'missedDays', label: 'Days missed' }, { key: 'lastInspection', label: 'Last inspection' }],
-          list.map((d) => [d.name, d.employeeId, depotsText(d), d.designation, ...(policy.hidePhoneNumbers ? [] : [d.phone]), d.missedDays, lastInspectionText(d.lastInspection)]));
+          [{ key: 'route', label: 'Route' }, { key: 'depot', label: 'Depot' }, { key: 'vehicle', label: 'Truck' }, { key: 'missedDays', label: 'Days missed' }, { key: 'lastInspection', label: 'Last inspection' }, { key: 'lastDriver', label: 'Last driver' }],
+          list.map((d) => [d.route, depotsText(d), d.vehicle, d.missedDays, lastInspectionText(d.lastInspection), d.lastDriver]));
         break;
       }
 
@@ -534,7 +523,7 @@ export function renderEmail(template: EmailTemplate, ctx: RenderContext): Render
           }).join('');
           parts.push(row(`${heading('Completed % per working day')}<table role="presentation" cellpadding="0" cellspacing="0" style="width:100%">${body}</table>`));
         }
-        addTable('trend', 'Trend', [{ key: 'date', label: 'Date' }, { key: 'rate', label: 'Completed %' }, { key: 'inspected', label: 'Inspected' }, { key: 'expected', label: 'Drivers' }],
+        addTable('trend', 'Trend', [{ key: 'date', label: 'Date' }, { key: 'rate', label: 'Completed %' }, { key: 'inspected', label: 'Inspected' }, { key: 'expected', label: 'Routes' }],
           rows.map((r) => [ddmm(r.date), r.rate, r.inspected, r.expected]));
         break;
       }
@@ -612,9 +601,6 @@ export function renderEmail(template: EmailTemplate, ctx: RenderContext): Render
   }
 
   // Notes the reader needs, added by the system before the footer
-  if (sharedNote) {
-    parts.push(row(muted('Drivers who cover several depots (Senior / Executive SPV) are listed under each of their depots but counted once in the total.'), '0 0 8px'));
-  }
   if (attachmentName) parts.push(row(`<div style="font-size:${small}px;color:#475569;${FAMILY}">Attached: ${esc(attachmentName)}</div>`, '0 0 8px'));
 
   const width = st.width;

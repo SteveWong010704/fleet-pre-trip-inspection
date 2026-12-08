@@ -92,7 +92,7 @@ export interface EmailBlock {
 
 export const SORTS = ['default', 'worst', 'best', 'name'] as const;
 export interface BlockFilters {
-  /** Drivers: only these designations (DRIVER, SALESMAN, SPV ...). Empty = all */
+  /** No longer used (reports count routes, not drivers); kept so old templates still load */
   designations?: string[];
   /** Trucks: only these truck categories. Empty = all */
   truckCategories?: string[];
@@ -106,7 +106,7 @@ export interface BlockFilters {
   minRate?: number;
   /** Failed inspections: only defects that contain this word */
   defectText?: string;
-  /** Driver lists: at least this many working days missed (0 = off) */
+  /** Route lists: at least this many working days missed (0 = off) */
   minMissedDays?: number;
   sort?: (typeof SORTS)[number];
 }
@@ -136,13 +136,12 @@ export interface ColumnDef {
   personal?: boolean;
 }
 
+/** Routes not inspected. Reports count routes, not drivers: who drove does not matter. */
 export const MISSING_COLUMNS: ColumnDef[] = [
-  { key: 'name', label: 'Name' },
-  { key: 'employeeId', label: 'Employee ID' },
+  { key: 'route', label: 'Route' },
   { key: 'depot', label: 'Depot' },
-  { key: 'designation', label: 'Designation' },
-  { key: 'phone', label: 'Phone', personal: true },
-  { key: 'lastVehicle', label: 'Last vehicle' },
+  { key: 'vehicle', label: 'Truck' },
+  { key: 'lastDriver', label: 'Last driver' },
   { key: 'lastInspection', label: 'Last inspection' },
   { key: 'missedDays', label: 'Days missed' },
 ];
@@ -161,13 +160,13 @@ export const UNINSPECTED_COLUMNS: ColumnDef[] = [
   { key: 'lastInspection', label: 'Last inspection' },
 ];
 export const DEPOT_TABLE_COLUMNS: ColumnDef[] = [
-  { key: 'drivers', label: 'Drivers' },
+  { key: 'routes', label: 'Routes' },
   { key: 'inspected', label: 'Inspected' },
   { key: 'missing', label: 'Not done' },
   { key: 'rate', label: 'Completed' },
 ];
 export const KPI_METRICS: ColumnDef[] = [
-  { key: 'drivers', label: 'Drivers' },
+  { key: 'routes', label: 'Routes' },
   { key: 'inspected', label: 'Inspected' },
   { key: 'missing', label: 'Not done' },
   { key: 'rate', label: 'Completed' },
@@ -185,11 +184,11 @@ export interface BlockInfo {
 
 export const BLOCK_CATALOG: Record<BlockType, BlockInfo> = {
   header: { label: 'Title', description: 'Big title and a smaller line under it', group: 'Text & layout', usesData: false },
-  kpi: { label: 'Key numbers', description: 'Drivers, inspected, not done, completed % (one sentence or number cards)', group: 'Inspection data', usesData: true },
+  kpi: { label: 'Key numbers', description: 'Routes, inspected, not done, completed % (one sentence or number cards)', group: 'Inspection data', usesData: true },
   depotTable: { label: 'Depot summary', description: 'One row per depot with the numbers', group: 'Inspection data', usesData: true },
-  missingDrivers: { label: 'Who did not inspect', description: 'The drivers who did not do an inspection (columns of your choice)', group: 'Inspection data', usesData: true },
+  missingDrivers: { label: 'Routes not inspected', description: 'The route codes with no inspection (columns of your choice)', group: 'Inspection data', usesData: true },
   depotRanking: { label: 'Depot ranking', description: 'Depots ordered by how many inspected', group: 'Inspection data', usesData: true },
-  repeatMisses: { label: 'Repeat misses', description: 'Drivers who missed several working days in the period', group: 'Inspection data', usesData: true },
+  repeatMisses: { label: 'Repeat misses', description: 'Routes missed on several working days in the period', group: 'Inspection data', usesData: true },
   trend: { label: 'Trend', description: 'Completed % for each of the last working days, as bars', group: 'Inspection data', usesData: true },
   depotChart: { label: 'Depot chart', description: 'A bar for every depot: completed %, or done vs not done', group: 'Inspection data', usesData: true },
   groundedVehicles: { label: 'Failed inspections', description: 'Trucks that failed an inspection (grounded) in the period', group: 'Vehicles', usesData: true },
@@ -208,8 +207,8 @@ export const EMAIL_VARIABLES: { key: string; label: string; example: string }[] 
   { key: 'today', label: 'The day the email is sent', example: '01/12/2026' },
   { key: 'depots', label: 'Depots in the report', example: 'BL, KL' },
   { key: 'regions', label: 'Regions in the report', example: 'CENTRAL' },
-  { key: 'missing', label: 'Number of drivers who did not inspect', example: '6' },
-  { key: 'total', label: 'Number of drivers', example: '40' },
+  { key: 'missing', label: 'Number of routes not inspected', example: '6' },
+  { key: 'total', label: 'Number of routes', example: '40' },
   { key: 'rate', label: 'Completed %', example: '85%' },
   { key: 'recipient', label: 'Name of the person receiving it', example: 'Siti' },
 ];
@@ -303,13 +302,13 @@ export function newBlock(type: BlockType): EmailBlock {
   const props: Record<string, any> = {};
   switch (type) {
     case 'header': props.title = 'Inspection report — {date}'; props.subtitle = ''; break;
-    case 'kpi': props.display = 'cards'; props.metrics = ['drivers', 'inspected', 'missing', 'rate']; props.compare = false; props.progress = true; break;
-    case 'depotTable': props.columns = ['drivers', 'inspected', 'missing', 'rate']; props.showTotal = true; props.colorRate = true; break;
+    case 'kpi': props.display = 'cards'; props.metrics = ['routes', 'inspected', 'missing', 'rate']; props.compare = false; props.progress = true; break;
+    case 'depotTable': props.columns = ['routes', 'inspected', 'missing', 'rate']; props.showTotal = true; props.colorRate = true; break;
     case 'missingDrivers':
-      props.columns = ['name', 'employeeId', 'designation', 'phone', 'lastVehicle', 'lastInspection'];
+      props.columns = ['route'];
       props.groupByDepot = true; props.maxRows = 100; break;
     case 'depotRanking': props.order = 'worst'; props.top = 10; break;
-    case 'repeatMisses': props.minMissed = 3; props.columns = ['name', 'depot', 'designation', 'missedDays', 'lastInspection']; props.maxRows = 50; break;
+    case 'repeatMisses': props.minMissed = 3; props.columns = ['route', 'depot', 'missedDays', 'lastInspection']; props.maxRows = 50; break;
     case 'trend': props.days = 7; props.view = 'bars'; break;
     case 'depotChart': props.view = 'rate'; props.top = 20; break;
     case 'groundedVehicles': props.columns = ['date', 'vehicleNo', 'depot', 'driver', 'defect']; props.maxRows = 50; break;
@@ -340,7 +339,7 @@ export function builtInTemplates(): EmailTemplate[] {
     {
       id: 'tpl_daily_missing',
       name: 'Daily missing inspection',
-      description: 'Who did not do the inspection, depot by depot, with names and phone numbers. This is the report that is sent now.',
+      description: 'The routes with no inspection, depot by depot (route codes only). This is the report that is sent now.',
       builtIn: true,
       style: defaultStyle(),
       suggested: { period: 'yesterday', frequency: 'daily', weekday: 1, time: '07:00', subject: '[Missing Inspection] {date} — {depots}: {missing} not done' },
@@ -348,20 +347,20 @@ export function builtInTemplates(): EmailTemplate[] {
         mk('header', 'h1', { title: 'Missing pre-trip inspection — {date} ({weekday})', subtitle: '' }),
         mk('kpi', 'k1', { display: 'sentence', metrics: [] }),
         mk('depotTable', 'd1', {}),
-        mk('missingDrivers', 'm1', { columns: ['name', 'employeeId', 'designation', 'phone', 'lastVehicle', 'lastInspection'], groupByDepot: true, maxRows: 100 }),
+        mk('missingDrivers', 'm1', { columns: ['route'], groupByDepot: true, maxRows: 100 }),
         mk('footer', 'f1', { text: FOOTER }),
       ],
     },
     {
       id: 'tpl_manager_summary',
       name: 'Daily manager summary',
-      description: 'Only the numbers: key figures and the depot ranking. No names and no phone numbers.',
+      description: 'Only the numbers: key figures and the depot ranking. No lists.',
       builtIn: true,
       style: { ...defaultStyle(), accent: '#334155' },
       suggested: { period: 'yesterday', frequency: 'daily', weekday: 1, time: '07:30', subject: '[Inspection summary] {date}: {rate} completed' },
       blocks: [
         mk('header', 'h1', { title: 'Inspection summary — {date}', subtitle: '{depots}' }),
-        mk('kpi', 'k1', { display: 'cards', metrics: ['drivers', 'inspected', 'missing', 'rate'], compare: true }),
+        mk('kpi', 'k1', { display: 'cards', metrics: ['routes', 'inspected', 'missing', 'rate'], compare: true }),
         mk('depotChart', 'c1', { view: 'rate', top: 20 }),
         mk('depotRanking', 'r1', { order: 'worst', top: 15 }),
         mk('footer', 'f1', { text: FOOTER }),
@@ -370,13 +369,13 @@ export function builtInTemplates(): EmailTemplate[] {
     {
       id: 'tpl_weekly_compliance',
       name: 'Weekly compliance',
-      description: 'The last 7 days: key figures, trend, depot ranking and the drivers who keep missing.',
+      description: 'The last 7 days: key figures, trend, depot ranking and the routes that keep missing.',
       builtIn: true,
       style: { ...defaultStyle(), accent: '#0f766e' },
       suggested: { period: 'last7', frequency: 'weekly', weekday: 1, time: '08:00', subject: '[Weekly compliance] {date}: {rate} completed' },
       blocks: [
         mk('header', 'h1', { title: 'Weekly inspection compliance', subtitle: '{date} • {depots}' }),
-        mk('kpi', 'k1', { display: 'cards', metrics: ['drivers', 'missing', 'rate'], compare: true }),
+        mk('kpi', 'k1', { display: 'cards', metrics: ['routes', 'missing', 'rate'], compare: true }),
         mk('trend', 't1', { days: 7, view: 'columns' }),
         mk('depotChart', 'c1', { view: 'stacked', top: 20 }),
         mk('depotRanking', 'r1', { order: 'worst', top: 15 }),
@@ -402,13 +401,13 @@ export function builtInTemplates(): EmailTemplate[] {
     {
       id: 'tpl_repeat_misses',
       name: 'Repeat misses',
-      description: 'Drivers who missed 3 or more working days in the last 7 days, by depot.',
+      description: 'Routes missed on 3 or more working days in the last 7 days, by depot.',
       builtIn: true,
       style: { ...defaultStyle(), accent: '#b45309' },
-      suggested: { period: 'last7', frequency: 'weekly', weekday: 1, time: '08:00', subject: '[Repeat misses] {date}: {missing} drivers' },
+      suggested: { period: 'last7', frequency: 'weekly', weekday: 1, time: '08:00', subject: '[Repeat misses] {date}: {missing} routes' },
       blocks: [
-        mk('header', 'h1', { title: 'Drivers who keep missing the inspection', subtitle: '{date}' }),
-        mk('repeatMisses', 'x1', { minMissed: 3, columns: ['name', 'depot', 'employeeId', 'designation', 'phone', 'missedDays', 'lastInspection'], maxRows: 100 }),
+        mk('header', 'h1', { title: 'Routes that keep missing the inspection', subtitle: '{date}' }),
+        mk('repeatMisses', 'x1', { minMissed: 3, columns: ['route', 'depot', 'missedDays', 'lastInspection', 'lastDriver'], maxRows: 100 }),
         mk('footer', 'f1', { text: FOOTER }),
       ],
     },
@@ -438,9 +437,14 @@ const intIn = (v: unknown, min: number, max: number, dflt: number) => {
 const codeList = (v: unknown, max = 200) =>
   Array.from(new Set((Array.isArray(v) ? v : []).map((c) => str(c, 40).toUpperCase().replace(/[^A-Z0-9 _-]/g, '')).filter(Boolean))).slice(0, max);
 const pick = <T extends string>(v: unknown, allowed: readonly T[], dflt: T): T => (allowed.includes(v as T) ? (v as T) : dflt);
+/**
+ * Column / metric keys from before reports counted routes. Saved templates still use them:
+ * they become the route equivalent, and driver-only columns (ID, designation, phone) drop out.
+ */
+export const LEGACY_COLUMN_KEYS: Record<string, string> = { drivers: 'routes', name: 'route', lastVehicle: 'vehicle' };
 const cols = (v: unknown, defs: ColumnDef[], dflt: string[]) => {
   const ok = new Set(defs.map((d) => d.key));
-  const list = Array.from(new Set((Array.isArray(v) ? v : []).map(String).filter((c) => ok.has(c)))).slice(0, LIMITS.columns);
+  const list = Array.from(new Set((Array.isArray(v) ? v : []).map((c) => LEGACY_COLUMN_KEYS[String(c)] || String(c)).filter((c) => ok.has(c)))).slice(0, LIMITS.columns);
   return list.length ? list : dflt;
 };
 
@@ -489,8 +493,6 @@ const textList = (v: unknown, max = 40) =>
 export function normalizeFilters(input: any): BlockFilters | undefined {
   if (!input || typeof input !== 'object') return undefined;
   const f: BlockFilters = {};
-  const designations = textList(input.designations).map((x) => x.toUpperCase());
-  if (designations.length) f.designations = designations;
   const cats = textList(input.truckCategories);
   if (cats.length) f.truckCategories = cats;
   const routes = textList(input.routes).map((x) => x.toUpperCase());
@@ -525,7 +527,7 @@ export function normalizeFormat(input: any): BlockFormat | undefined {
     const labels: Record<string, string> = {};
     for (const [k, v] of Object.entries(input.labels).slice(0, 20)) {
       const label = str(v, 40);
-      if (/^[A-Za-z]{1,30}$/.test(k) && label) labels[k] = label;
+      if (/^[A-Za-z]{1,30}$/.test(k) && label) labels[LEGACY_COLUMN_KEYS[k] || k] = label;
     }
     if (Object.keys(labels).length) f.labels = labels;
   }

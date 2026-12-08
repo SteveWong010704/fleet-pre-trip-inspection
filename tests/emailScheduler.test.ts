@@ -28,8 +28,9 @@ before(async () => {
   svc = await import('../server/emailReportService');
   const storage = await import('../server/storage');
   const rbac = await import('../server/rbacService');
-  // One driver who never inspects, in depot ZS1
+  // One route in depot ZS1 that nobody inspects (reports count routes, not drivers)
   storage.createDriver({ loginId: 'S1', employeeId: 'ES1', name: 'Sched Driver', password: 'x', designation: 'SALESMAN', depot: 'ZS1' });
+  (await import('../server/operationsService')).createRoute({ code: 'ZS1R01', depotId: 'ZS1' });
   // Recipients are staff accounts: two people for depot ZS1 who receive the daily report
   rbac.initRbacStore();
   for (const u of ['good', 'bad']) {
