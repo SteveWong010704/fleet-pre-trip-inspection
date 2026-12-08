@@ -121,3 +121,29 @@ test('email: a depot that starts later is not counted before its start date', as
   assert.match(after.html, /No active routes in this report/);
   await api(srv.base, 'PUT', '/api/operations/depots/ZT1', { token: admin, body: { code: 'ZT1', regionId: 'CENTRAL', active: true, countInReports: true, reportsFrom: '' } });
 });
+
+test('depot code change: refused while trucks, drivers or inspections use it; allowed when only routes do', async () => {
+  // ZT2 has a truck, a driver and an inspection: renaming would strand them
+  const r = await api(srv.base, 'PUT', '/api/operations/depots/ZT2', { token: admin, body: { code: 'ZT8', regionId: 'CENTRAL', active: true } });
+  assert.equal(r.status, 400);
+  assert.match(r.json.error, /1 truck\(s\), 1 driver\(s\), 1 inspection record\(s\).*Add Depot/);
+  assert.ok((await depots()).some((d) => d.code === 'ZT2'));
+
+  // a code that already exists is refused
+  await depot('ZT7');
+  const dup = await api(srv.base, 'PUT', '/api/operations/depots/ZT7', { token: admin, body: { code: 'ZT1', regionId: 'CENTRAL', active: true } });
+  assert.equal(dup.status, 400);
+  assert.match(dup.json.error, /ZT1 already exists/);
+
+  // only a route: the code changes and the route follows
+  const c = await api(srv.base, 'POST', '/api/operations/routes', { token: admin, body: { code: 'ZT7R01', depotId: 'ZT7' } });
+  assert.equal(c.status, 200, JSON.stringify(c.json));
+  const ok = await api(srv.base, 'PUT', '/api/operations/depots/ZT7', { token: admin, body: { code: 'ZT6', regionId: 'CENTRAL', active: true } });
+  assert.equal(ok.status, 200, JSON.stringify(ok.json));
+  const routes = (await api(srv.base, 'GET', '/api/operations/routes', { token: admin })).json.data;
+  assert.equal(routes.find((x: any) => x.code === 'ZT7R01')?.depotId, 'ZT6');
+
+  // editing other fields with the same code still works
+  const same = await api(srv.base, 'PUT', '/api/operations/depots/ZT2', { token: admin, body: { code: 'ZT2', regionId: 'CENTRAL', active: true, countInReports: false } });
+  assert.equal(same.status, 200, JSON.stringify(same.json));
+});

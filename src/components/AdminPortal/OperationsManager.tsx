@@ -731,6 +731,12 @@ export const OperationsManager: React.FC = () => {
                       onChange={e => setFormData({ ...formData, code: e.target.value.toUpperCase() })}
                       className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono font-bold uppercase focus:outline-none focus:ring-1 focus:ring-blue-500"
                     />
+                    {editingItem && (formData.code || '').trim().toUpperCase() !== String(editingItem.code || '').toUpperCase() && (
+                      <p className="mt-1 text-[11px] leading-snug text-amber-700">
+                        Changing the code only moves this depot's routes. It is not allowed while trucks, drivers,
+                        staff accounts or inspections use {editingItem.code}. For a new depot, use Add Depot instead.
+                      </p>
+                    )}
                   </div>
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 mb-1">Assigned Region</label>

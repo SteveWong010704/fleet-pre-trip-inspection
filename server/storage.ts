@@ -3418,7 +3418,45 @@ export function deleteRegion(id: string) { return opDeleteRegion(id); }
 
 export function getDepots() { return opGetDepots(memoryStore.vehicles); }
 export function createDepot(item: any) { return opCreateDepot(item); }
-export function updateDepot(id: string, updates: any) { return opUpdateDepot(id, updates); }
+/**
+ * What still points at a depot code. Changing a depot's code only moves its routes, so a code
+ * change is refused while trucks, drivers, staff accounts or inspections still use the old code
+ * (they would be left on a depot that no longer exists).
+ */
+export function depotCodeUsage(code: string) {
+  const c = String(code || '').trim().toUpperCase();
+  const trucks = memoryStore.vehicles.filter((v) => (v.branch || '').trim().toUpperCase() === c).length;
+  const drivers = memoryStore.drivers.filter((d) => getDriverDepots(d).includes(c)).length;
+  const staff = getRbacUsers().filter((u) =>
+    String(u.assignedDepot || '').split(',').some((x) => x.trim().toUpperCase() === c),
+  ).length;
+  const inspections = memoryStore.inspections.filter((r) => (r.vehicleBranch || '').trim().toUpperCase() === c).length;
+  return { trucks, drivers, staff, inspections };
+}
+
+export function updateDepot(id: string, updates: any) {
+  const current = opGetDepots([]).find((d) => d.id === id || d.code === id);
+  const newCode = typeof updates?.code === 'string' ? updates.code.trim().toUpperCase() : '';
+  if (current && newCode && newCode !== current.code) {
+    if (opGetDepots([]).some((d) => d.code === newCode)) {
+      throw new Error(`Depot ${newCode} already exists.`);
+    }
+    const used = depotCodeUsage(current.code);
+    const parts = [
+      used.trucks && `${used.trucks} truck(s)`,
+      used.drivers && `${used.drivers} driver(s)`,
+      used.staff && `${used.staff} staff account(s)`,
+      used.inspections && `${used.inspections} inspection record(s)`,
+    ].filter(Boolean);
+    if (parts.length) {
+      throw new Error(
+        `Depot code ${current.code} cannot be changed: ${parts.join(', ')} still use it, and only routes move with a code change. ` +
+          `To start a new depot, use Add Depot instead.`,
+      );
+    }
+  }
+  return opUpdateDepot(id, updates);
+}
 export function deleteDepot(id: string) { return opDeleteDepot(id); }
 
 export function getRoutes() { return opGetRoutes(memoryStore.vehicles); }
