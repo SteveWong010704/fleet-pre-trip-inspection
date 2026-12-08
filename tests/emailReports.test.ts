@@ -93,7 +93,7 @@ test('defaults: the report that is sent now is the first template, daily 07:00 f
   );
   assert.deepEqual(s.settings.workDays, [1, 2, 3, 4, 5, 6]);
   assert.deepEqual(s.settings.policy, { hidePhoneNumbers: false, maxRowsPerTable: 100 });
-  assert.deepEqual(s.templates.map((t: any) => t.id), ['tpl_daily_missing', 'tpl_manager_summary', 'tpl_weekly_compliance', 'tpl_vehicle_defects', 'tpl_repeat_misses', 'tpl_blank']);
+  assert.deepEqual(s.templates.map((t: any) => t.id), ['tpl_daily_missing', 'tpl_manager_summary', 'tpl_weekly_compliance', 'tpl_vehicle_defects', 'tpl_blank']);
   assert.ok(s.templates.every((t: any) => t.builtIn));
   // the tests below send for "today", whatever day of the week they run on
   await saveSettings((x) => (x.workDays = [0, 1, 2, 3, 4, 5, 6]));
@@ -209,16 +209,17 @@ test('the daily template lists the route codes not inspected, depot by depot', a
   const r = await preview({ template: await daily(), scope: scopeOf('ZE1', 'ZE2', 'ZE3'), period: TODAY });
   assert.equal(r.status, 200, JSON.stringify(r.json));
   const html: string = r.json.html;
-  const order = ['Missing pre-trip inspection', '2 of 4 routes were not inspected.', '<b>ZE1</b>', 'All completed ✓', '<b>Total</b>',
-    'ZE1 — not done (1)', 'ZE1R02', 'ZE2 — not done (1)', 'ZE2R01', 'Sent automatically by the Fleet Pre-Trip Inspection System'];
+  // bottom line first, then only the depots with routes not done, the rest in one grey line
+  const order = ['Pre-trip inspection', '2 of 4 routes were not inspected — in 2 depots.', 'Routes not inspected',
+    'ZE1 <span', 'ZE1R02', 'ZE2 <span', 'ZE2R01', '✓ All done (1 depot): ZE3', 'Sent automatically by the Fleet Pre-Trip Inspection System'];
   let from = 0;
   for (const piece of order) {
     const at = html.indexOf(piece, from);
     assert.ok(at >= 0, `"${piece}" should appear after position ${from}`);
     from = at;
   }
-  assert.ok(html.includes('>Route</th>'));
-  for (const head of ['Name', 'Employee ID', 'Designation', 'Phone']) assert.ok(!html.includes(`>${head}</th>`), head); // route codes only
+  assert.ok(!html.includes('<th'), 'route codes only: no table, no columns');
+  assert.doesNotMatch(html, /All completed ✓/); // a depot that is fine gets no row of its own
   assert.doesNotMatch(html, /ZE1R01|ZE3R01/); // inspected
   assert.doesNotMatch(html, /Driver M0/); // no driver list at all
   assert.equal(r.json.subject, '[Missing Inspection] ' + r.json.variables.date + ' — ZE1, ZE2, ZE3: 2 not done');
@@ -364,17 +365,32 @@ test('vehicles: failed inspections and trucks nobody inspected', async () => {
   assert.match(r.json.html, /Failed inspections \(1\)/);
   assert.match(r.json.html, /VEH001/);
   assert.match(r.json.html, /Brake fluid leak/);
-  assert.match(r.json.html, /Trucks not inspected \(1\)/);
-  assert.match(r.json.html, /VEH002/);
+  assert.doesNotMatch(r.json.html, /Trucks not inspected/); // the built-in one lists failed inspections only
   assert.equal(r.json.hasFindings, true);
+  // the "trucks not inspected" block is still there for templates that want it
+  const own = { id: 'tpl_trucks_test', name: 'Trucks', blocks: [{ id: 'u', type: 'uninspectedVehicles', props: {} }] };
+  const u = await preview({ template: own, scope: scopeOf('ZE9'), period: TODAY });
+  assert.match(u.json.html, /Trucks not inspected \(1\)/);
+  assert.match(u.json.html, /VEH002/);
 });
 
-test('the manager summary has numbers and a ranking but no names and no phone numbers', async () => {
+test('the management summary: three numbers, only the depots to follow up, the rest in one line, no names', async () => {
   const t = (await state()).templates.find((x: any) => x.id === 'tpl_manager_summary');
   const r = await preview({ template: t, scope: scopeOf('ZE1', 'ZE2', 'ZE3'), period: TODAY });
-  assert.match(r.json.html, /Depots that need attention first/);
-  assert.doesNotMatch(r.json.html, /Driver M0|\+60/);
+  const html: string = r.json.html;
+  assert.match(html, /Depots to follow up \(2\)/);
+  assert.match(html, /50%<\/b> <span[^>]*>· 1 not done/);
+  assert.match(html, /✓ All done \(1 depot\): ZE3/);
+  assert.match(html, />Failed inspections</);
+  assert.doesNotMatch(html, /<th/); // no ranking table
+  assert.doesNotMatch(html, /Driver M0|\+60/);
   assert.equal(r.json.variables.rate.endsWith('%'), true);
+});
+
+test('a template merged into another one: a report that still uses it keeps working', async () => {
+  await saveSettings((s) => (s.schedules[0].templateId = 'tpl_repeat_misses'));
+  assert.equal((await state()).settings.schedules[0].templateId, 'tpl_weekly_compliance');
+  await saveSettings((s) => (s.schedules[0].templateId = 'tpl_daily_missing'));
 });
 
 // ---------------------------------------------------------------- charts, filters and format
@@ -398,7 +414,7 @@ test('charts: depot bars, done-vs-not-done, columns, progress bar and the compar
   assert.match(html, /Completed % by depot/);
   assert.match(html, /Routes inspected, by depot/);
   assert.match(html, /vs before|same as before/);
-  assert.match(html, /&quot;Before&quot; = /);
+  assert.match(html, /Arrows compare with /);
   assert.match(html, /bgcolor="#0f172a"/); // dark title band
   assert.match(html, /bgcolor="#f8fafc"/); // striped rows
   assert.match(html, /\d{1,2} [A-Z][a-z]{2} \d{4}/); // 5 Dec 2026, not 05/12/2026

@@ -303,14 +303,14 @@ export function newBlock(type: BlockType): EmailBlock {
   switch (type) {
     case 'header': props.title = 'Inspection report — {date}'; props.subtitle = ''; break;
     case 'kpi': props.display = 'cards'; props.metrics = ['routes', 'inspected', 'missing', 'rate']; props.compare = false; props.progress = true; break;
-    case 'depotTable': props.columns = ['routes', 'inspected', 'missing', 'rate']; props.showTotal = true; props.colorRate = true; break;
+    case 'depotTable': props.columns = ['routes', 'inspected', 'missing', 'rate']; props.showTotal = true; props.colorRate = true; props.onlyProblems = false; props.okLine = false; break;
     case 'missingDrivers':
       props.columns = ['route'];
-      props.groupByDepot = true; props.maxRows = 100; break;
+      props.groupByDepot = true; props.maxRows = 100; props.layout = 'inline'; props.okLine = true; break;
     case 'depotRanking': props.order = 'worst'; props.top = 10; break;
     case 'repeatMisses': props.minMissed = 3; props.columns = ['route', 'depot', 'missedDays', 'lastInspection']; props.maxRows = 50; break;
     case 'trend': props.days = 7; props.view = 'bars'; break;
-    case 'depotChart': props.view = 'rate'; props.top = 20; break;
+    case 'depotChart': props.view = 'rate'; props.top = 20; props.onlyProblems = false; props.okLine = false; break;
     case 'groundedVehicles': props.columns = ['date', 'vehicleNo', 'depot', 'driver', 'defect']; props.maxRows = 50; break;
     case 'uninspectedVehicles': props.columns = ['vehicleNo', 'depot', 'route', 'lastDriver', 'lastInspection']; props.maxRows = 50; break;
     case 'text': props.text = 'Write your message here.'; break;
@@ -331,83 +331,79 @@ const mk = (type: BlockType, id: string, patch: Record<string, any> = {}, extra:
 };
 
 export const BUILT_IN_TEMPLATE_IDS = [
-  'tpl_daily_missing', 'tpl_manager_summary', 'tpl_weekly_compliance', 'tpl_vehicle_defects', 'tpl_repeat_misses', 'tpl_blank',
+  'tpl_daily_missing', 'tpl_manager_summary', 'tpl_weekly_compliance', 'tpl_vehicle_defects', 'tpl_blank',
 ] as const;
+
+/**
+ * Built-in templates that were merged into another one. A report (schedule) that still points at
+ * one of these uses the template it was merged into.
+ */
+export const RETIRED_TEMPLATE_IDS: Record<string, string> = { tpl_repeat_misses: 'tpl_weekly_compliance' };
+
+/**
+ * The built-in templates follow "bottom line first, only what needs action": one sentence or
+ * three numbers at the top, then only the depots / routes with a problem, the depots that are
+ * fine in one grey line, at most one chart, and every detail in the attached file.
+ */
+const CALM = (): EmailStyle => ({ ...defaultStyle(), accent: '#334155', tableStyle: 'plain' });
 
 export function builtInTemplates(): EmailTemplate[] {
   return [
     {
       id: 'tpl_daily_missing',
+      // the name is also the attachment's file name, which people already receive: unchanged
       name: 'Daily missing inspection',
-      description: 'The routes with no inspection, depot by depot (route codes only). This is the report that is sent now.',
+      description: 'For depot staff. One line with the result, then the route codes not inspected, depot by depot. Depots that are all done share one line.',
       builtIn: true,
-      style: defaultStyle(),
+      style: CALM(),
       suggested: { period: 'yesterday', frequency: 'daily', weekday: 1, time: '07:00', subject: '[Missing Inspection] {date} — {depots}: {missing} not done' },
       blocks: [
-        mk('header', 'h1', { title: 'Missing pre-trip inspection — {date} ({weekday})', subtitle: '' }),
+        mk('header', 'h1', { title: 'Pre-trip inspection — {date} ({weekday})', subtitle: '' }),
         mk('kpi', 'k1', { display: 'sentence', metrics: [] }),
-        mk('depotTable', 'd1', {}),
-        mk('missingDrivers', 'm1', { columns: ['route'], groupByDepot: true, maxRows: 100 }),
+        mk('missingDrivers', 'm1', { columns: ['route'], groupByDepot: true, maxRows: 200, layout: 'inline', okLine: true }),
         mk('footer', 'f1', { text: FOOTER }),
       ],
     },
     {
       id: 'tpl_manager_summary',
-      name: 'Daily manager summary',
-      description: 'Only the numbers: key figures and the depot ranking. No lists.',
+      name: 'Daily summary for management',
+      description: 'For management. Three numbers compared with the working day before, then only the depots that need follow-up.',
       builtIn: true,
-      style: { ...defaultStyle(), accent: '#334155' },
-      suggested: { period: 'yesterday', frequency: 'daily', weekday: 1, time: '07:30', subject: '[Inspection summary] {date}: {rate} completed' },
+      style: CALM(),
+      suggested: { period: 'yesterday', frequency: 'daily', weekday: 1, time: '07:30', subject: '[Inspection summary] {date}: {rate} completed, {missing} routes not done' },
       blocks: [
-        mk('header', 'h1', { title: 'Inspection summary — {date}', subtitle: '{depots}' }),
-        mk('kpi', 'k1', { display: 'cards', metrics: ['routes', 'inspected', 'missing', 'rate'], compare: true }),
-        mk('depotChart', 'c1', { view: 'rate', top: 20 }),
-        mk('depotRanking', 'r1', { order: 'worst', top: 15 }),
+        mk('header', 'h1', { title: 'Pre-trip inspection summary — {date}', subtitle: '{depots}' }),
+        mk('kpi', 'k1', { display: 'cards', metrics: ['rate', 'missing', 'groundedVehicles'], compare: true }),
+        mk('depotChart', 'c1', { view: 'rate', top: 5, onlyProblems: true, okLine: true }, { filters: { sort: 'worst' } }),
         mk('footer', 'f1', { text: FOOTER }),
       ],
     },
     {
       id: 'tpl_weekly_compliance',
-      name: 'Weekly compliance',
-      description: 'The last 7 days: key figures, trend, depot ranking and the routes that keep missing.',
+      name: 'Weekly summary for management',
+      description: 'For management. Three numbers compared with the week before, the day-by-day trend (the only chart), the depots that need follow-up and the routes that keep missing.',
       builtIn: true,
-      style: { ...defaultStyle(), accent: '#0f766e' },
-      suggested: { period: 'last7', frequency: 'weekly', weekday: 1, time: '08:00', subject: '[Weekly compliance] {date}: {rate} completed' },
+      style: CALM(),
+      suggested: { period: 'last7', frequency: 'weekly', weekday: 1, time: '08:00', subject: '[Weekly inspection] {date}: {rate} completed' },
       blocks: [
-        mk('header', 'h1', { title: 'Weekly inspection compliance', subtitle: '{date} • {depots}' }),
-        mk('kpi', 'k1', { display: 'cards', metrics: ['routes', 'missing', 'rate'], compare: true }),
+        mk('header', 'h1', { title: 'Pre-trip inspection — weekly summary', subtitle: '{date} • {depots}' }),
+        mk('kpi', 'k1', { display: 'cards', metrics: ['rate', 'missing', 'groundedVehicles'], compare: true }),
         mk('trend', 't1', { days: 7, view: 'columns' }),
-        mk('depotChart', 'c1', { view: 'stacked', top: 20 }),
-        mk('depotRanking', 'r1', { order: 'worst', top: 15 }),
-        mk('repeatMisses', 'x1', { minMissed: 3, maxRows: 50 }, { hideWhenEmpty: true }),
+        mk('depotChart', 'c1', { view: 'rate', top: 5, onlyProblems: true, okLine: true }, { filters: { sort: 'worst' } }),
+        mk('repeatMisses', 'x1', { minMissed: 3, columns: ['route', 'depot', 'missedDays'], maxRows: 10 }, { hideWhenEmpty: true }),
         mk('footer', 'f1', { text: FOOTER }),
       ],
     },
     {
       id: 'tpl_vehicle_defects',
-      name: 'Vehicle defects & trucks not inspected',
-      description: 'Trucks that failed an inspection and trucks nobody inspected.',
+      name: 'Failed inspections (vehicle defects)',
+      description: 'For workshop / fleet. Only the trucks that failed an inspection, with the defect.',
       builtIn: true,
-      style: { ...defaultStyle(), accent: '#be123c' },
-      suggested: { period: 'yesterday', frequency: 'daily', weekday: 1, time: '07:30', subject: '[Vehicles] {date}: failed inspections and trucks not inspected' },
+      style: CALM(),
+      suggested: { period: 'yesterday', frequency: 'daily', weekday: 1, time: '07:30', subject: '[Vehicle defects] {date}' },
       blocks: [
-        mk('header', 'h1', { title: 'Vehicle report — {date}', subtitle: '{depots}' }),
-        mk('kpi', 'k1', { display: 'cards', metrics: ['groundedVehicles', 'uninspectedVehicles'] }),
-        mk('groundedVehicles', 'g1', {}, { hideWhenEmpty: true }),
-        mk('uninspectedVehicles', 'u1', {}, { hideWhenEmpty: true }),
-        mk('footer', 'f1', { text: FOOTER }),
-      ],
-    },
-    {
-      id: 'tpl_repeat_misses',
-      name: 'Repeat misses',
-      description: 'Routes missed on 3 or more working days in the last 7 days, by depot.',
-      builtIn: true,
-      style: { ...defaultStyle(), accent: '#b45309' },
-      suggested: { period: 'last7', frequency: 'weekly', weekday: 1, time: '08:00', subject: '[Repeat misses] {date}: {missing} routes' },
-      blocks: [
-        mk('header', 'h1', { title: 'Routes that keep missing the inspection', subtitle: '{date}' }),
-        mk('repeatMisses', 'x1', { minMissed: 3, columns: ['route', 'depot', 'missedDays', 'lastInspection', 'lastDriver'], maxRows: 100 }),
+        mk('header', 'h1', { title: 'Failed pre-trip inspections — {date}', subtitle: '{depots}' }),
+        mk('groundedVehicles', 'g1', { columns: ['vehicleNo', 'depot', 'defect', 'date'] }),
         mk('footer', 'f1', { text: FOOTER }),
       ],
     },
@@ -548,11 +544,17 @@ function normalizeBlock(input: any): EmailBlock | null {
       props.compare = Boolean(p.compare);
       props.progress = p.progress !== false;
       break;
-    case 'depotTable': props.columns = cols(p.columns, DEPOT_TABLE_COLUMNS, base.columns); props.showTotal = p.showTotal !== false; props.colorRate = p.colorRate !== false; break;
+    case 'depotTable':
+      props.columns = cols(p.columns, DEPOT_TABLE_COLUMNS, base.columns); props.showTotal = p.showTotal !== false; props.colorRate = p.colorRate !== false;
+      props.onlyProblems = Boolean(p.onlyProblems); props.okLine = Boolean(p.okLine);
+      break;
     case 'missingDrivers':
       props.columns = cols(p.columns, MISSING_COLUMNS, base.columns);
       props.groupByDepot = p.groupByDepot !== false;
       props.maxRows = intIn(p.maxRows, 1, LIMITS.rows, 100);
+      // templates saved before this option keep their table
+      props.layout = pick(p.layout, ['table', 'inline'] as const, 'table');
+      props.okLine = Boolean(p.okLine);
       break;
     case 'depotRanking': props.order = pick(p.order, ['worst', 'best'] as const, 'worst'); props.top = intIn(p.top, 1, 100, 10); break;
     case 'repeatMisses':
@@ -561,7 +563,10 @@ function normalizeBlock(input: any): EmailBlock | null {
       props.maxRows = intIn(p.maxRows, 1, LIMITS.rows, 50);
       break;
     case 'trend': props.days = intIn(p.days, 3, 14, 7); props.view = pick(p.view, ['bars', 'columns'] as const, 'bars'); break;
-    case 'depotChart': props.view = pick(p.view, ['rate', 'stacked'] as const, 'rate'); props.top = intIn(p.top, 1, 100, 20); break;
+    case 'depotChart':
+      props.view = pick(p.view, ['rate', 'stacked'] as const, 'rate'); props.top = intIn(p.top, 1, 100, 20);
+      props.onlyProblems = Boolean(p.onlyProblems); props.okLine = Boolean(p.okLine);
+      break;
     case 'groundedVehicles': props.columns = cols(p.columns, GROUNDED_COLUMNS, base.columns); props.maxRows = intIn(p.maxRows, 1, LIMITS.rows, 50); break;
     case 'uninspectedVehicles': props.columns = cols(p.columns, UNINSPECTED_COLUMNS, base.columns); props.maxRows = intIn(p.maxRows, 1, LIMITS.rows, 50); break;
     case 'text': props.text = rawStr(p.text, LIMITS.text); break;

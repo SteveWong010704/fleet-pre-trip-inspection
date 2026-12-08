@@ -239,6 +239,16 @@ export function renderEmail(template: EmailTemplate, ctx: RenderContext): Render
   };
   const labelOf = (b: EmailBlock, def: { key: string; label: string }) => b.format?.labels?.[def.key] || def.label;
 
+  /** The depots with nothing to do, in one grey line (they need no attention, so no table rows) */
+  const okLine = (pop: Population, f: BlockFilters | undefined) => {
+    const ok = depotsOf(pop, f).filter((d) => d.routes > 0 && d.missing === 0).map((d) => d.depot);
+    if (ok.length === 0) return '';
+    const shown = ok.length > 20 ? `${ok.slice(0, 20).join(', ')} … +${ok.length - 20}` : ok.join(', ');
+    return row(`<div style="font-size:${small}px;color:#64748b;${FAMILY}">✓ All done (${ok.length} ${ok.length === 1 ? 'depot' : 'depots'}): ${esc(shown)}</div>`, '0 0 14px');
+  };
+  /** "…and 4 more" under a shortened list */
+  const moreLine = (n: number, what: string) => (n > 0 ? row(muted(`…and ${n} more ${what}. The attached file has them all.`), '0 0 10px') : '');
+
   /** Text with **bold**, [link](https://…) and "- " bullet lines. Everything is escaped first. */
   const richText = (raw: string, fs: number, color: string) => {
     const inline = (t: string) =>
@@ -301,7 +311,9 @@ export function renderEmail(template: EmailTemplate, ctx: RenderContext): Render
             parts.push(row(`<div style="padding:10px;background:#ecfdf5;border:1px solid #a7f3d0;${radius}color:#065f46;font-weight:bold;font-size:${base}px;${FAMILY}">All completed ✓ 全部完成 — every route was inspected${period.single ? '' : ' on every working day'}.</div>`));
           } else {
             const what = period.single ? 'were not inspected' : 'missed at least one inspection';
-            parts.push(row(`<div style="color:#9f1239;font-weight:bold;font-size:${base}px;${FAMILY}">${t.missing} of ${t.routes} routes ${what}.</div>`));
+            const depotCount = pop.depots.filter((d) => d.missing > 0).length;
+            const where = depotCount > 0 ? ` — in ${depotCount} ${depotCount === 1 ? 'depot' : 'depots'}` : '';
+            parts.push(row(`<div style="padding:10px 12px;background:#fff1f2;border-left:4px solid #e11d48;color:#9f1239;font-weight:bold;font-size:${base + 1}px;${FAMILY}">${t.missing} of ${t.routes} routes ${what}${where}.</div>`));
           }
           break;
         }
@@ -311,8 +323,11 @@ export function renderEmail(template: EmailTemplate, ctx: RenderContext): Render
         dataSeen = dataSeen || t.routes > 0 || grounded > 0 || uninspected > 0;
 
         // the period just before, for the ▲ ▼ line
-        const before = p.compare && ctx.previousPeriod ? ctx.previousPeriod(period) : null;
-        const prev = before ? engine.population(onlyWeekdays(before, f?.weekdays), setFor(block), f).totals : null;
+        // Only compared with a period that had routes: a day off would give meaningless arrows
+        const candidate = p.compare && ctx.previousPeriod ? ctx.previousPeriod(period) : null;
+        const prevTotals = candidate ? engine.population(onlyWeekdays(candidate, f?.weekdays), setFor(block), f).totals : null;
+        const before = prevTotals && prevTotals.routes > 0 ? candidate : null;
+        const prev = before ? prevTotals : null;
         const prevGrounded = before ? engine.groundedVehicles(before, setFor(block), f).length : 0;
         const prevUninspected = before ? engine.uninspectedVehicles(before, setFor(block), f).length : 0;
         const delta = (now: number, was: number | undefined, goodWhen: 'up' | 'down' | 'none', unit = '') => {
@@ -338,14 +353,16 @@ export function renderEmail(template: EmailTemplate, ctx: RenderContext): Render
         };
         const metrics = (p.metrics as string[]).filter((m) => values[m]);
         const cells = metrics.map((m) => {
-          const label = labelOf(block, KPI_METRICS.find((k) => k.key === m)!);
+          // over several days "not done" means the routes that missed at least one day
+          const def = KPI_METRICS.find((k) => k.key === m)!;
+          const label = labelOf(block, m === 'missing' && !period.single ? { ...def, label: 'Routes with a miss' } : def);
           return `<td align="center" style="padding:10px 6px;border:1px solid #e2e8f0;background:#f8fafc;width:${Math.floor(100 / Math.min(metrics.length === 4 ? 4 : 3, metrics.length))}%;${radius}${FAMILY}"><div style="font-size:${base + 9}px;font-weight:bold;color:${values[m].color}">${esc(values[m].value)}</div><div style="font-size:${small - 1}px;color:#64748b">${esc(label)}</div>${values[m].extra}</td>`;
         });
         const rows: string[] = [];
         const perRow = metrics.length === 4 ? 4 : 3;
         for (let i = 0; i < cells.length; i += perRow) rows.push(`<tr>${cells.slice(i, i + perRow).join('')}</tr>`);
         parts.push(row(`<table role="presentation" cellpadding="0" cellspacing="0" style="border-collapse:separate;border-spacing:${st.rounded ? 4 : 0}px;width:100%">${rows.join('')}</table>`));
-        if (before) parts.push(row(muted(`"Before" = ${dfmt(before.label)}`), '0 0 8px'));
+        if (before) parts.push(row(muted(`Arrows compare with ${dfmt(before.label)}.`), '0 0 8px'));
         break;
       }
 
@@ -353,31 +370,36 @@ export function renderEmail(template: EmailTemplate, ctx: RenderContext): Render
         const period = periodFor(block);
         const pop = engine.population(period, setFor(block), f);
         dataSeen = dataSeen || pop.totals.routes > 0;
-        const depots = depotsOf(pop, f);
-        if (depots.length === 0) break;
+        const allDepots = depotsOf(pop, f);
+        const depots = p.onlyProblems ? allDepots.filter((d) => d.missing > 0) : allDepots;
+        if (depots.length === 0) {
+          if (p.okLine) parts.push(okLine(pop, f));
+          break;
+        }
         const cols = visible(DEPOT_TABLE_COLUMNS, p.columns, policy);
         const colored = p.colorRate !== false;
         const rows = depots.map((d) => {
           const cell: Record<string, string> = {
             routes: String(d.routes),
             inspected: String(d.inspected),
-            missing: `<b style="color:${d.missing ? '#9f1239' : '#065f46'}">${d.missing}</b>`,
-            rate: d.missing ? (colored ? chip(`${d.rate}%`, tone(d.rate)) : `${d.rate}%`) : colored ? chip('All completed ✓', TONE.good) : 'All completed ✓',
+            missing: d.missing ? `<b style="color:#9f1239">${d.missing}</b>` : `<span style="color:#94a3b8">0</span>`,
+            rate: d.missing ? (colored ? chip(`${d.rate}%`, tone(d.rate)) : `${d.rate}%`) : `<span style="color:#64748b">✓ 100%</span>`,
           };
           return [`<b>${esc(d.depot)}</b>${d.depotName !== d.depot ? ` ${esc(d.depotName)}` : ''}`, ...cols.map((c) => cell[c.key])];
         });
-        const showTotal = Boolean(p.showTotal && depots.length > 1 && depots.length === pop.depots.length);
+        const showTotal = Boolean(p.showTotal && !p.onlyProblems && depots.length > 1 && depots.length === pop.depots.length);
         if (showTotal) {
           const t = pop.totals;
           const cell: Record<string, string> = { routes: String(t.routes), inspected: String(t.inspected), missing: String(t.missing), rate: `${t.rate}%` };
           rows.push(['Total', ...cols.map((c) => cell[c.key])]);
         }
         parts.push(row(table(block, [{ label: block.format?.labels?.depot || 'Depot' }, ...cols.map((c) => ({ label: labelOf(block, c) }))], rows, showTotal)));
+        if (p.okLine && p.onlyProblems) parts.push(okLine(pop, f));
         addTable('depotTable', 'Summary',
           [{ key: 'date', label: 'Date' }, { key: 'depot', label: 'Depot' }, { key: 'depotName', label: 'Depot name' }, { key: 'routes', label: 'Routes' }, { key: 'inspected', label: 'Inspected' }, { key: 'missing', label: 'Not done' }, { key: 'rate', label: 'Completed %' }],
           [
-            ...depots.map((d) => [period.label, d.depot, d.depotName, d.routes, d.inspected, d.missing, d.rate]),
-            ...(depots.length > 1 ? [[period.label, 'TOTAL', '', pop.totals.routes, pop.totals.inspected, pop.totals.missing, pop.totals.rate]] : []),
+            ...allDepots.map((d) => [period.label, d.depot, d.depotName, d.routes, d.inspected, d.missing, d.rate]),
+            ...(allDepots.length > 1 ? [[period.label, 'TOTAL', '', pop.totals.routes, pop.totals.inspected, pop.totals.missing, pop.totals.rate]] : []),
           ]);
         break;
       }
@@ -386,8 +408,28 @@ export function renderEmail(template: EmailTemplate, ctx: RenderContext): Render
         const period = periodFor(block);
         const pop = engine.population(period, setFor(block), f);
         dataSeen = dataSeen || pop.totals.routes > 0;
-        const depots = depotsOf(pop, f).slice(0, p.top);
-        if (depots.length === 0) break;
+        const all = depotsOf(pop, f);
+        const candidates = p.onlyProblems ? all.filter((d) => d.missing > 0) : all;
+        const depots = candidates.slice(0, p.top);
+        if (depots.length === 0) {
+          if (p.okLine) parts.push(okLine(pop, f));
+          break;
+        }
+        if (p.onlyProblems) {
+          // Depots to follow up: name, a thin bar, and the two numbers that matter
+          const body = depots
+            .map((d) => {
+              const t = tone(d.rate);
+              return `<tr><td style="padding:5px 10px 5px 0;font-size:${base}px;font-weight:bold;white-space:nowrap;${FAMILY}">${esc(d.depot)}</td><td width="100%" style="padding:5px 0">${bar([[d.rate, t.bar]], 8)}</td><td style="padding:5px 0 5px 10px;font-size:${small}px;white-space:nowrap;${FAMILY}"><b style="color:${t.text}">${d.rate}%</b> <span style="color:#64748b">· ${d.missing} not done</span></td></tr>`;
+            })
+            .join('');
+          parts.push(row(`${heading(`Depots to follow up (${candidates.length})`)}<table role="presentation" cellpadding="0" cellspacing="0" style="width:100%">${body}</table>`, '0 0 6px'));
+          parts.push(moreLine(candidates.length - depots.length, candidates.length - depots.length === 1 ? 'depot' : 'depots'));
+          if (p.okLine) parts.push(okLine(pop, f));
+          addTable('depotChart', 'Depots', [{ key: 'depot', label: 'Depot' }, { key: 'routes', label: 'Routes' }, { key: 'inspected', label: 'Inspected' }, { key: 'missing', label: 'Not done' }, { key: 'rate', label: 'Completed %' }],
+            all.map((d) => [d.depot, d.routes, d.inspected, d.missing, d.rate]));
+          break;
+        }
         const stacked = p.view === 'stacked';
         const body = depots
           .map((d) => {
@@ -436,7 +478,27 @@ export function renderEmail(template: EmailTemplate, ctx: RenderContext): Render
         const flat: { depot: string; s: RouteStat }[] = [];
         for (const g of groups) for (const s of g.missing) flat.push({ depot: g.depot.depot, s });
         const total = flat.length;
-        if (p.groupByDepot) {
+        if (p.layout === 'inline') {
+          // The email shows no depot table here; the attachment still gets one (all depots, with totals)
+          if (!tables.some((t) => t.kind === 'depotTable')) {
+            const allDepots = depotsOf(pop, f);
+            addTable('depotTable', 'Summary',
+              [{ key: 'date', label: 'Date' }, { key: 'depot', label: 'Depot' }, { key: 'depotName', label: 'Depot name' }, { key: 'routes', label: 'Routes' }, { key: 'inspected', label: 'Inspected' }, { key: 'missing', label: 'Not done' }, { key: 'rate', label: 'Completed %' }],
+              [
+                ...allDepots.map((d) => [period.label, d.depot, d.depotName, d.routes, d.inspected, d.missing, d.rate]),
+                ...(allDepots.length > 1 ? [[period.label, 'TOTAL', '', pop.totals.routes, pop.totals.inspected, pop.totals.missing, pop.totals.rate]] : []),
+              ]);
+          }
+          // One line per depot with only the route codes: BL (2)  BL01, BL04
+          const lines: string[] = [];
+          for (const g of groups) {
+            if (shown >= limit) break;
+            const codes = g.missing.slice(0, limit - shown).map((s) => esc(s.route));
+            shown += codes.length;
+            lines.push(`<tr><td valign="top" style="padding:6px 12px 6px 0;border-bottom:1px solid #f1f5f9;font-size:${base}px;font-weight:bold;white-space:nowrap;${FAMILY}">${esc(g.depot.depot)} <span style="font-weight:normal;color:#9f1239">(${g.missing.length})</span></td><td style="padding:6px 0;border-bottom:1px solid #f1f5f9;font-size:${base}px;line-height:1.6;${FAMILY}">${codes.join(', ')}</td></tr>`);
+          }
+          parts.push(row(`${heading('Routes not inspected')}<table role="presentation" cellpadding="0" cellspacing="0" style="width:100%">${lines.join('')}</table>`, '0 0 8px'));
+        } else if (p.groupByDepot) {
           for (const g of groups) {
             if (shown >= limit) break;
             const rows = g.missing.slice(0, limit - shown);
@@ -449,6 +511,7 @@ export function renderEmail(template: EmailTemplate, ctx: RenderContext): Render
           parts.push(row(`${heading(`Not done (${total})`)}${table(block, heads, rows.map((r) => cols.map((c) => cellOf(r.s, r.depot, c.key))))}`, '0 0 12px'));
         }
         if (shown < total) parts.push(row(muted(`…and ${total - shown} more. The attached file has the full list.`)));
+        if (p.okLine) parts.push(okLine(pop, f));
         const excelCols = [
           { key: 'date', label: 'Date' }, { key: 'depot', label: 'Depot' }, { key: 'route', label: 'Route' }, { key: 'vehicle', label: 'Truck' },
           { key: 'lastDriver', label: 'Last driver' }, { key: 'lastInspection', label: 'Last inspection' }, { key: 'missedDays', label: 'Days missed' },

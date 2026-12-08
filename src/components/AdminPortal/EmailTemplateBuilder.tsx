@@ -67,11 +67,11 @@ function summary(b: EmailBlock): string {
     case 'header': return String(p.title || '');
     case 'kpi': return p.display === 'sentence' ? 'One sentence' : (p.metrics || []).map((k: string) => KPI_METRICS.find((d) => d.key === k)?.label || k).join(', ');
     case 'depotTable': return cols(DEPOT_TABLE_COLUMNS);
-    case 'missingDrivers': return `${cols(MISSING_COLUMNS)} • up to ${p.maxRows} rows`;
+    case 'missingDrivers': return p.layout === 'inline' ? `Route codes per depot • up to ${p.maxRows}` : `${cols(MISSING_COLUMNS)} • up to ${p.maxRows} rows`;
     case 'repeatMisses': return `${p.minMissed}+ days missed • ${cols(MISSING_COLUMNS)}`;
     case 'depotRanking': return `${p.order === 'best' ? 'Best' : 'Worst'} ${p.top} depots`;
     case 'trend': return `Last ${p.days} working days • ${p.view === 'columns' ? 'columns' : 'bars'}`;
-    case 'depotChart': return p.view === 'stacked' ? 'Done vs not done, by depot' : 'Completed % by depot';
+    case 'depotChart': return p.onlyProblems ? `Depots to follow up (up to ${p.top})` : p.view === 'stacked' ? 'Done vs not done, by depot' : 'Completed % by depot';
     case 'groundedVehicles': return `${cols(GROUNDED_COLUMNS)} • up to ${p.maxRows} rows`;
     case 'uninspectedVehicles': return `${cols(UNINSPECTED_COLUMNS)} • up to ${p.maxRows} rows`;
     case 'text': return String(p.text || '').slice(0, 90);
@@ -383,13 +383,26 @@ export const EmailTemplateBuilder: React.FC<{
                     <Field label="Columns">{tickColumns(selected, 'columns')}</Field>
                     <label className="flex items-center gap-2 text-xs text-slate-700"><input type="checkbox" checked={selected.props.showTotal !== false} onChange={(e) => setProps(selected, { showTotal: e.target.checked }, 'showTotal')} /> Show a total row</label>
                     <label className="flex items-center gap-2 text-xs text-slate-700"><input type="checkbox" checked={selected.props.colorRate !== false} onChange={(e) => setProps(selected, { colorRate: e.target.checked }, 'colorRate')} /> Colour the completed % (green / amber / red)</label>
+                    <label className="flex items-center gap-2 text-xs text-slate-700"><input type="checkbox" checked={Boolean(selected.props.onlyProblems)} onChange={(e) => setProps(selected, { onlyProblems: e.target.checked }, 'onlyProblems')} /> Only depots with routes not done</label>
+                    <label className="flex items-center gap-2 text-xs text-slate-700"><input type="checkbox" checked={Boolean(selected.props.okLine)} onChange={(e) => setProps(selected, { okLine: e.target.checked }, 'okLine')} /> Depots that are all done in one grey line</label>
                   </>
                 )}
                 {selected.type === 'missingDrivers' && (
                   <>
-                    <Field label="Columns">{tickColumns(selected, 'columns')}</Field>
-                    <label className="flex items-center gap-2 text-xs text-slate-700"><input type="checkbox" checked={selected.props.groupByDepot !== false} onChange={(e) => setProps(selected, { groupByDepot: e.target.checked }, 'groupByDepot')} /> One table per depot</label>
-                    {num(selected, 'maxRows', 'Most rows shown', 1, LIMITS.rows)}
+                    <Field label="Show as">
+                      <select className={inputCls} value={selected.props.layout || 'table'} onChange={(e) => setProps(selected, { layout: e.target.value }, 'layout')}>
+                        <option value="inline">Route codes on one line per depot (BL01, BL04)</option>
+                        <option value="table">Table with columns</option>
+                      </select>
+                    </Field>
+                    {selected.props.layout !== 'inline' && (
+                      <>
+                        <Field label="Columns">{tickColumns(selected, 'columns')}</Field>
+                        <label className="flex items-center gap-2 text-xs text-slate-700"><input type="checkbox" checked={selected.props.groupByDepot !== false} onChange={(e) => setProps(selected, { groupByDepot: e.target.checked }, 'groupByDepot')} /> One table per depot</label>
+                      </>
+                    )}
+                    <label className="flex items-center gap-2 text-xs text-slate-700"><input type="checkbox" checked={Boolean(selected.props.okLine)} onChange={(e) => setProps(selected, { okLine: e.target.checked }, 'okLine')} /> Depots that are all done in one grey line</label>
+                    {num(selected, 'maxRows', selected.props.layout === 'inline' ? 'Most route codes shown' : 'Most rows shown', 1, LIMITS.rows)}
                   </>
                 )}
                 {selected.type === 'depotRanking' && (
@@ -430,6 +443,8 @@ export const EmailTemplateBuilder: React.FC<{
                       </select>
                     </Field>
                     {num(selected, 'top', 'Most depots shown', 1, 100)}
+                    <label className="flex items-center gap-2 text-xs text-slate-700"><input type="checkbox" checked={Boolean(selected.props.onlyProblems)} onChange={(e) => setProps(selected, { onlyProblems: e.target.checked }, 'onlyProblems')} /> Only depots with routes not done ("Depots to follow up")</label>
+                    <label className="flex items-center gap-2 text-xs text-slate-700"><input type="checkbox" checked={Boolean(selected.props.okLine)} onChange={(e) => setProps(selected, { okLine: e.target.checked }, 'okLine')} /> Depots that are all done in one grey line</label>
                   </>
                 )}
                 {(selected.type === 'groundedVehicles' || selected.type === 'uninspectedVehicles') && (

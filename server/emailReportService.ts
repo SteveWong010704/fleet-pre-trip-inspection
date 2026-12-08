@@ -28,6 +28,7 @@ import {
   DEFAULT_TEMPLATE_ID,
   LIMITS,
   MAX_RECIPIENTS,
+  RETIRED_TEMPLATE_IDS,
   SCHEDULE_PERIODS,
   defaultPeriod,
   defaultScope,
@@ -237,7 +238,9 @@ export function normalizeEmailSettings(input: any, knownTemplates: Set<string> =
   const schedules: EmailSchedule[] = (Array.isArray(input?.schedules) ? input.schedules : []).slice(0, 10).map((s: any, i: number) => {
     const time = str(s?.time, 5) || '07:00';
     if (!TIME_RE.test(time)) throw new EmailReportError(`Report ${i + 1}: the time must be HH:MM (24-hour).`);
-    const templateId = str(s?.templateId, 60) || DEFAULT_TEMPLATE_ID;
+    const rawTemplateId = str(s?.templateId, 60) || DEFAULT_TEMPLATE_ID;
+    // a built-in template that was merged into another one
+    const templateId = RETIRED_TEMPLATE_IDS[rawTemplateId] || rawTemplateId;
     if (!knownTemplates.has(templateId)) throw new EmailReportError(`Report ${i + 1}: the template no longer exists.`);
     const frequency: ScheduleFrequency = s?.frequency === 'weekly' || s?.frequency === 'monthly' ? s.frequency : 'daily';
     const weekday = Math.trunc(Number(s?.weekday));

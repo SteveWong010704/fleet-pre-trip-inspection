@@ -127,8 +127,17 @@ export function resolvePeriod(filter: PeriodFilter, today: string, isWorkingDay:
 
 export const weekdayOf = (date: string) => WEEKDAY_NAMES[dayOfWeek(date)];
 
-/** Same length as `period`, ending the day before it starts (for "compared with the period before") */
+/**
+ * The period to compare with ("vs before"). One day: the working day before it (Monday is
+ * compared with Saturday, not with Sunday, which has no routes). Longer: the same number of
+ * days just before it.
+ */
 export function previousPeriod(period: ReportPeriod, isWorkingDay: (date: string) => boolean): ReportPeriod {
+  if (period.single) {
+    let d = addDays(period.from, -1);
+    for (let i = 0; i < 14 && !isWorkingDay(d); i++) d = addDays(d, -1);
+    return { type: 'custom', from: d, to: d, dates: isWorkingDay(d) ? [d] : [], label: ddmmyyyy(d), single: true };
+  }
   const len = dateRange(period.from, period.to).length;
   const to = addDays(period.from, -1);
   const from = addDays(to, -(len - 1));
