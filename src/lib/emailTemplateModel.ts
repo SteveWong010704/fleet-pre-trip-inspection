@@ -367,13 +367,13 @@ export function builtInTemplates(): EmailTemplate[] {
     {
       id: 'tpl_manager_summary',
       name: 'Daily summary for management',
-      description: 'For management. Three numbers compared with the working day before, then only the depots that need follow-up.',
+      description: 'For management. Inspected, missed and completion compared with the working day before, then only the depots that need follow-up.',
       builtIn: true,
       style: CALM(),
       suggested: { period: 'yesterday', frequency: 'daily', weekday: 1, time: '07:30', subject: '[Inspection summary] {date}: {rate} completed, {missing} routes not done' },
       blocks: [
         mk('header', 'h1', { title: 'Pre-trip inspection summary — {date}', subtitle: '{depots}' }),
-        mk('kpi', 'k1', { display: 'cards', metrics: ['rate', 'missing', 'groundedVehicles'], compare: true }),
+        mk('kpi', 'k1', { display: 'cards', metrics: ['inspected', 'missing', 'rate', 'groundedVehicles'], compare: true }),
         mk('depotChart', 'c1', { view: 'rate', top: 5, onlyProblems: true, okLine: true }, { filters: { sort: 'worst' } }),
         mk('footer', 'f1', { text: FOOTER }),
       ],
