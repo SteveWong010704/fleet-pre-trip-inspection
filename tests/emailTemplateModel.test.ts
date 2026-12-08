@@ -18,7 +18,7 @@ import { htmlToText } from '../server/emailRender';
 const working = (date: string) => new Date(`${date}T00:00:00Z`).getUTCDay() !== 0; // Sunday is off
 
 test('every built-in template is valid and survives cleaning unchanged', () => {
-  assert.equal(BUILT_IN_TEMPLATES.length, 6);
+  assert.equal(BUILT_IN_TEMPLATES.length, 5);
   for (const t of BUILT_IN_TEMPLATES) {
     assert.deepEqual(templateProblems(t), [], t.id);
     const clean = normalizeTemplate(JSON.parse(JSON.stringify(t)), { forceBuiltIn: true });
