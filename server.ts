@@ -113,6 +113,7 @@ import {
 } from './server/http/security';
 import { registerOperationsRoutes } from './server/routes/operations';
 import { registerRbacRoutes } from './server/routes/rbac';
+import { registerManualRoutes } from './server/routes/manual';
 import { registerChecklistRoutes } from './server/routes/checklist';
 import { registerEmailReportRoutes } from './server/routes/emailReports';
 import { initEmailReports } from './server/emailReportService';
@@ -257,6 +258,8 @@ async function startServer() {
       lastModified: true,
     })
   );
+  // User manual screenshots (public/manual), shown in the User Manual tab
+  app.use('/manual', express.static(path.join(process.cwd(), 'public', 'manual'), { maxAge: '1d', etag: true, fallthrough: false }));
   // Static uploads directory with caching headers to eliminate redundant image re-downloads
   const uploadsDir = path.join(process.cwd(), 'uploads');
   if (!fs.existsSync(uploadsDir)) {
@@ -622,6 +625,7 @@ async function startServer() {
 
   registerOperationsRoutes(app);
   registerRbacRoutes(app);
+  registerManualRoutes(app);
   registerChecklistRoutes(app);
   registerEmailReportRoutes(app);
 
