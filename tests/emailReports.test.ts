@@ -461,7 +461,10 @@ test('a table can go only into the attached Excel, or only into the email', asyn
   assert.equal(res.status, 200);
   const book = XLSX.read(Buffer.from(await res.arrayBuffer()), { type: 'buffer' });
   assert.deepEqual(book.SheetNames, ['Summary', 'Not done']);
-  assert.deepEqual(XLSX.utils.sheet_to_json<any>(book.Sheets['Not done']).map((x) => x.Route), ['ZE7R01']);
+  const rows = XLSX.utils.sheet_to_json<any>(book.Sheets['Not done']);
+  assert.deepEqual(rows.map((x) => x.Route), ['ZE7R01']);
+  // working days in a row without an inspection; nothing was inspected before today, so 1
+  assert.equal(rows[0]['Days missed in a row'], 1);
 });
 
 test('the "Not done" sheet is there even when every route was inspected', async () => {
