@@ -441,6 +441,40 @@ test('filters: routes, depot % limits, order and weekdays narrow what a block co
   assert.ok((above.json.html.match(/<b>ZE\d<\/b>/g) || []).length <= rows);
 });
 
+test('a table can go only into the attached Excel, or only into the email', async () => {
+  await route('ZE7R01', 'ZE7', 'EMR071');
+  const tpl = {
+    id: 'tpl_placement_test', name: 'Placement test',
+    blocks: [
+      { id: 'd', type: 'depotTable', props: { columns: ['routes', 'inspected', 'missing', 'rate'] } },
+      { id: 'm', type: 'missingDrivers', props: { columns: ['route', 'vehicle'], layout: 'table' }, placement: 'file' },
+      { id: 'g', type: 'groundedVehicles', props: {}, placement: 'email' },
+    ],
+  };
+  const r = await preview({ template: tpl, scope: scopeOf('ZE7'), period: TODAY });
+  assert.doesNotMatch(r.json.html, /ZE7R01/); // the route list is not in the email
+  assert.match(r.json.html, /Failed inspections/); // the email-only block is
+  const res = await fetch(`${srv.base}/api/email-reports/export`, {
+    method: 'POST', headers: { Authorization: `Bearer ${admin}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ template: tpl, scope: scopeOf('ZE7'), period: TODAY, format: 'xlsx' }),
+  });
+  assert.equal(res.status, 200);
+  const book = XLSX.read(Buffer.from(await res.arrayBuffer()), { type: 'buffer' });
+  assert.deepEqual(book.SheetNames, ['Summary', 'Not done']);
+  assert.deepEqual(XLSX.utils.sheet_to_json<any>(book.Sheets['Not done']).map((x) => x.Route), ['ZE7R01']);
+});
+
+test('the "Not done" sheet is there even when every route was inspected', async () => {
+  const tpl = { id: 'tpl_empty_sheet', name: 'Empty sheet', blocks: [{ id: 'm', type: 'missingDrivers', props: {}, placement: 'file' }] };
+  const res = await fetch(`${srv.base}/api/email-reports/export`, {
+    method: 'POST', headers: { Authorization: `Bearer ${admin}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ template: tpl, scope: scopeOf('ZE3'), period: TODAY, format: 'xlsx' }),
+  });
+  const book = XLSX.read(Buffer.from(await res.arrayBuffer()), { type: 'buffer' });
+  assert.deepEqual(book.SheetNames, ['Not done']);
+  assert.match(JSON.stringify(XLSX.utils.sheet_to_json(book.Sheets['Not done'])), /Nothing to report/);
+});
+
 test('format: rich text, background box, renamed and re-ordered columns', async () => {
   const tpl = {
     id: 'tpl_format_test', name: 'Format test',

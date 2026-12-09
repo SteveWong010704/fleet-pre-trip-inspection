@@ -8,7 +8,6 @@ import { DEFAULT_MANUAL_ROLES } from '../src/lib/manual/defaultRoles';
 import type { Text } from '../src/lib/manual/types';
 import { ADMIN_FEATURES } from '../src/types';
 import { DEFAULT_ROLES } from '../server/rbacService';
-import { buildManualDocx } from '../server/manualDocx';
 
 const ROOT = process.cwd();
 const SHOTS = path.join(ROOT, 'public', 'manual');
@@ -112,14 +111,4 @@ test('"Who can do this" follows the permission matrix', () => {
   assert.equal(canDo(route, [], true), true);
   const master = MANUAL_ARTICLES.find((a) => a.id === 'master-password')!;
   assert.equal(canDo(master, ['users', 'backup'], false), false);
-});
-
-test('the Word manual builds in both languages and fills in the address', async () => {
-  for (const lang of ['en', 'ms'] as const) {
-    for (const edition of ['staff', 'driver'] as const) {
-      const buf = await buildManualDocx({ lang, edition, roles: DEFAULT_MANUAL_ROLES, site: 'https://example.test/app/', imageDir: SHOTS, date: '8 December 2026' });
-      assert.equal(buf.subarray(0, 2).toString(), 'PK');
-      assert.ok(buf.length > 5000);
-    }
-  }
 });

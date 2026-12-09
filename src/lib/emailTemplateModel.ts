@@ -84,11 +84,16 @@ export interface EmailBlock {
   period?: PeriodFilter;
   /** Leave the block out when it has nothing to show */
   hideWhenEmpty?: boolean;
+  /** Tables only: 'file' = only in the attached Excel/CSV, 'email' = only in the email. Empty = both */
+  placement?: BlockPlacement;
   /** Narrows the people / trucks / days this block counts (on top of depots and dates) */
   filters?: BlockFilters;
   /** How this block looks (spacing, background, alignment ...) */
   format?: BlockFormat;
 }
+
+export const PLACEMENTS = ['file', 'email'] as const;
+export type BlockPlacement = (typeof PLACEMENTS)[number];
 
 export const SORTS = ['default', 'worst', 'best', 'name'] as const;
 export interface BlockFilters {
@@ -180,19 +185,21 @@ export interface BlockInfo {
   group: 'Text & layout' | 'Inspection data' | 'Vehicles';
   /** Takes the schedule's depot / region and dates */
   usesData: boolean;
+  /** Also becomes a sheet in the attached Excel / CSV */
+  hasSheet?: boolean;
 }
 
 export const BLOCK_CATALOG: Record<BlockType, BlockInfo> = {
   header: { label: 'Title', description: 'Big title and a smaller line under it', group: 'Text & layout', usesData: false },
   kpi: { label: 'Key numbers', description: 'Routes, inspected, not done, completed % (one sentence or number cards)', group: 'Inspection data', usesData: true },
-  depotTable: { label: 'Depot summary', description: 'One row per depot with the numbers', group: 'Inspection data', usesData: true },
-  missingDrivers: { label: 'Routes not inspected', description: 'The route codes with no inspection (columns of your choice)', group: 'Inspection data', usesData: true },
-  depotRanking: { label: 'Depot ranking', description: 'Depots ordered by how many inspected', group: 'Inspection data', usesData: true },
-  repeatMisses: { label: 'Repeat misses', description: 'Routes missed on several working days in the period', group: 'Inspection data', usesData: true },
-  trend: { label: 'Trend', description: 'Completed % for each of the last working days, as bars', group: 'Inspection data', usesData: true },
-  depotChart: { label: 'Depot chart', description: 'A bar for every depot: completed %, or done vs not done', group: 'Inspection data', usesData: true },
-  groundedVehicles: { label: 'Failed inspections', description: 'Trucks that failed an inspection (grounded) in the period', group: 'Vehicles', usesData: true },
-  uninspectedVehicles: { label: 'Trucks not inspected', description: 'Trucks nobody inspected in the period', group: 'Vehicles', usesData: true },
+  depotTable: { label: 'Depot summary', description: 'One row per depot with the numbers', group: 'Inspection data', usesData: true, hasSheet: true },
+  missingDrivers: { label: 'Routes not inspected', description: 'The route codes with no inspection (columns of your choice)', group: 'Inspection data', usesData: true, hasSheet: true },
+  depotRanking: { label: 'Depot ranking', description: 'Depots ordered by how many inspected', group: 'Inspection data', usesData: true, hasSheet: true },
+  repeatMisses: { label: 'Repeat misses', description: 'Routes missed on several working days in the period', group: 'Inspection data', usesData: true, hasSheet: true },
+  trend: { label: 'Trend', description: 'Completed % for each of the last working days, as bars', group: 'Inspection data', usesData: true, hasSheet: true },
+  depotChart: { label: 'Depot chart', description: 'A bar for every depot: completed %, or done vs not done', group: 'Inspection data', usesData: true, hasSheet: true },
+  groundedVehicles: { label: 'Failed inspections', description: 'Trucks that failed an inspection (grounded) in the period', group: 'Vehicles', usesData: true, hasSheet: true },
+  uninspectedVehicles: { label: 'Trucks not inspected', description: 'Trucks nobody inspected in the period', group: 'Vehicles', usesData: true, hasSheet: true },
   text: { label: 'Text', description: 'A note or message (variables like {date} work)', group: 'Text & layout', usesData: false },
   button: { label: 'Button', description: 'A button that opens a link, e.g. the system', group: 'Text & layout', usesData: false },
   divider: { label: 'Divider', description: 'A thin line', group: 'Text & layout', usesData: false },
@@ -578,6 +585,7 @@ function normalizeBlock(input: any): EmailBlock | null {
   if (input?.scope) block.scope = normalizeScope(input.scope);
   if (input?.period) block.period = normalizePeriod(input.period);
   if (input?.hideWhenEmpty) block.hideWhenEmpty = true;
+  if (BLOCK_CATALOG[type].hasSheet && (PLACEMENTS as readonly string[]).includes(input?.placement)) block.placement = input.placement;
   if (BLOCK_CATALOG[type].usesData) {
     const filters = normalizeFilters(input?.filters);
     if (filters) block.filters = filters;
