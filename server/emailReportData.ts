@@ -167,6 +167,8 @@ export interface RouteStat {
   expectedDays: number;
   missedDays: number;
   missedDates: string[];
+  /** Working days in a row with no inspection, counted back from the last missed day of the period (may reach before the period) */
+  missedInRow: number;
   lastInspection: string;
   /** Who did the most recent inspection of this route (not necessarily in the period) */
   lastDriver: string;
@@ -325,12 +327,29 @@ export class ReportEngine {
         expectedDays: expected.length,
         missedDays: missedDates.length,
         missedDates,
+        missedInRow: missedDates.length ? this.missedInRow(r, missedDates[missedDates.length - 1], days, last ? '' : period.from) : 0,
         lastInspection: last || 'Never',
         lastDriver: visit?.driver || '',
       });
     }
     this.statCache.set(key, stats);
     return stats;
+  }
+
+  /**
+   * Working days in a row the route went without an inspection, ending on `to`, back to its last inspection.
+   * A route never inspected is counted only inside the period (`notBefore`): nothing says when it was created.
+   */
+  private missedInRow(r: ExpectedRoute, to: string, days: Map<string, RouteVisit> | undefined, notBefore: string): number {
+    let n = 0;
+    for (let d = to, i = 0; i < 400; d = addDays(d, -1), i++) {
+      if (notBefore && d < notBefore) break;
+      if (!this.isWorkingDay(d)) continue;
+      if (!countsOn(this.scope, r.depot, d)) break; // before the depot started
+      if (days?.has(d)) break;
+      n++;
+    }
+    return n;
   }
 
   private routeFilter(filters?: BlockFilters) {
