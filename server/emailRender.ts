@@ -465,13 +465,13 @@ export function renderEmail(template: EmailTemplate, ctx: RenderContext): Render
         const pop = engine.population(period, setFor(block), f);
         dataSeen = dataSeen || pop.totals.routes > 0;
         const minDays = f?.minMissedDays || 1;
-        const orderStats = (list: DepotStat['stats']) => (f?.sort === 'worst' ? [...list].sort((a, b) => b.missedDays - a.missedDays || a.route.localeCompare(b.route)) : list);
+        const orderStats = (list: DepotStat['stats']) => (f?.sort === 'worst' ? [...list].sort((a, b) => b.missedInRow - a.missedInRow || b.missedDays - a.missedDays || a.route.localeCompare(b.route)) : list);
         const groups = depotsOf(pop, f)
           .map((d) => ({ depot: d, missing: orderStats(d.stats.filter((s) => s.missedDays >= minDays)) }))
           .filter((g) => g.missing.length > 0);
         const excelCols = [
           { key: 'date', label: 'Date' }, { key: 'depot', label: 'Depot' }, { key: 'route', label: 'Route' }, { key: 'vehicle', label: 'Truck' },
-          { key: 'lastDriver', label: 'Last driver' }, { key: 'lastInspection', label: 'Last inspection' }, { key: 'missedDays', label: 'Days missed' },
+          { key: 'lastDriver', label: 'Last driver' }, { key: 'lastInspection', label: 'Last inspection' }, { key: 'missedDays', label: 'Days missed in a row' },
         ];
         if (groups.length === 0) {
           // The attached file still gets the sheet, so people see the list was checked and is empty
@@ -490,11 +490,12 @@ export function renderEmail(template: EmailTemplate, ctx: RenderContext): Render
             case 'vehicle': return esc(s.vehicle);
             case 'lastDriver': return esc(s.lastDriver);
             case 'lastInspection': return esc(lastInspectionText(s.lastInspection));
-            case 'missedDays': return String(s.missedDays);
+            case 'missedDays': return String(s.missedInRow);
             default: return '';
           }
         };
-        const heads = cols.map((c) => ({ label: labelOf(block, c) }));
+        // Here the column counts the working days in a row without an inspection, not the days in the period
+        const heads = cols.map((c) => ({ label: labelOf(block, c.key === 'missedDays' ? { ...c, label: 'Days missed in a row' } : c) }));
         const flat: { depot: string; s: RouteStat }[] = [];
         for (const g of groups) for (const s of g.missing) flat.push({ depot: g.depot.depot, s });
         const total = flat.length;
@@ -533,7 +534,7 @@ export function renderEmail(template: EmailTemplate, ctx: RenderContext): Render
         if (shown < total) parts.push(row(muted(`…and ${total - shown} more. The attached file has the full list.`)));
         if (p.okLine) parts.push(okLine(pop, f));
         addTable('missingDrivers', 'Not done', excelCols,
-          flat.map(({ depot, s }) => [dfmt(period.label), depot, s.route, s.vehicle, s.lastDriver, lastInspectionText(s.lastInspection), s.missedDays]));
+          flat.map(({ depot, s }) => [dfmt(period.label), depot, s.route, s.vehicle, s.lastDriver, lastInspectionText(s.lastInspection), s.missedInRow]));
         break;
       }
 
