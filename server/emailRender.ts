@@ -305,6 +305,17 @@ export function renderEmail(template: EmailTemplate, ctx: RenderContext): Render
         const t = pop.totals;
         if (p.display === 'sentence') {
           dataSeen = dataSeen || t.routes > 0;
+          if (t.routes > 0) {
+            // The three numbers people look for first: inspected, missed, completion
+            const one = period.single;
+            const cell = (value: string, label: string, color: string) =>
+              `<td align="center" style="padding:8px 6px;border:1px solid #e2e8f0;background:#f8fafc;width:33%;${radius}${FAMILY}"><div style="font-size:${base + 8}px;font-weight:bold;color:${color}">${value}</div><div style="font-size:${small - 1}px;color:#64748b">${label}</div></td>`;
+            parts.push(row(`<table role="presentation" cellpadding="0" cellspacing="0" style="border-collapse:separate;border-spacing:${st.rounded ? 4 : 0}px;width:100%"><tr>`
+              + cell(`${t.inspected}<span style="font-size:${small}px;color:#64748b;font-weight:normal"> / ${t.routes}</span>`, one ? 'Inspected' : 'Routes done every day', '#0f172a')
+              + cell(String(t.missing), one ? 'Missed' : 'Routes with a miss', t.missing ? '#9f1239' : '#065f46')
+              + cell(`${t.rate}%`, 'Completion', tone(t.rate).text)
+              + `</tr></table>`, '0 0 6px'));
+          }
           if (t.routes === 0) {
             parts.push(row(muted('No active routes in this report.')));
           } else if (t.missing === 0) {

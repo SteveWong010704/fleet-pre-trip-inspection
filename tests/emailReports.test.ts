@@ -210,7 +210,7 @@ test('the daily template lists the route codes not inspected, depot by depot', a
   assert.equal(r.status, 200, JSON.stringify(r.json));
   const html: string = r.json.html;
   // bottom line first, then only the depots with routes not done, the rest in one grey line
-  const order = ['Pre-trip inspection', '2 of 4 routes were not inspected — in 2 depots.', 'Routes not inspected',
+  const order = ['Pre-trip inspection', '>2<span', ' / 4<', '>Inspected<', '>Missed<', '>50%<', '>Completion<', '2 of 4 routes were not inspected — in 2 depots.', 'Routes not inspected',
     'ZE1 <span', 'ZE1R02', 'ZE2 <span', 'ZE2R01', '✓ All done (1 depot): ZE3', 'Sent automatically by the Fleet Pre-Trip Inspection System'];
   let from = 0;
   for (const piece of order) {
