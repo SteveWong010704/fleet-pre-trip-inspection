@@ -129,6 +129,8 @@ const SortableBlock: React.FC<{
         <span className="flex items-center gap-1.5 text-xs font-bold text-slate-900">
           {info.label}
           {block.hideWhenEmpty && <span className="text-[9px] font-bold bg-slate-100 text-slate-500 rounded px-1">hidden when empty</span>}
+          {block.placement === 'file' && <span className="text-[9px] font-bold bg-emerald-100 text-emerald-800 rounded px-1">Excel only</span>}
+          {block.placement === 'email' && <span className="text-[9px] font-bold bg-sky-100 text-sky-800 rounded px-1">email only</span>}
           {(block.scope || block.period || block.filters) && <span className="text-[9px] font-bold bg-amber-100 text-amber-800 rounded px-1">own filter</span>}
         </span>
         {text && <span className="block text-[11px] text-slate-500 truncate">{text}</span>}
@@ -470,6 +472,18 @@ export const EmailTemplateBuilder: React.FC<{
                   <Field label="Text"><textarea className={`${inputCls} min-h-[60px]`} maxLength={500} value={selected.props.text || ''} onChange={(e) => setProps(selected, { text: e.target.value }, 'text')} /></Field>
                 )}
 
+                {info.hasSheet && (
+                  <div className="border-t border-slate-100 pt-3">
+                    <Field label="Where does this table go?">
+                      <select className={inputCls} value={selected.placement || ''} onChange={(e) => updateBlock(selected.id, { placement: (e.target.value || undefined) as EmailBlock['placement'] })}>
+                        <option value="">In the email and in the attached Excel</option>
+                        <option value="file">Only in the attached Excel (not shown in the email)</option>
+                        <option value="email">Only in the email (no sheet in the Excel)</option>
+                      </select>
+                    </Field>
+                    <p className="mt-1 text-[11px] text-slate-500">Each table is one sheet in the Excel. Add a block and pick "Only in the attached Excel" to give the Excel a sheet the email does not show, e.g. the full "Not done" list.</p>
+                  </div>
+                )}
                 {info.usesData && (
                   <div className="border-t border-slate-100 pt-3 space-y-2.5">
                     <label className="flex items-center gap-2 text-xs text-slate-700">

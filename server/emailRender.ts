@@ -278,6 +278,7 @@ export function renderEmail(template: EmailTemplate, ctx: RenderContext): Render
     const fmt = block.format || {};
     const pBefore = parts.length;
     const fBefore = footers.length;
+    const tBefore = tables.length;
     const textColor = fmt.color || '#0f172a';
     const emphasis = `${fmt.bold ? 'font-weight:bold;' : ''}${fmt.italic ? 'font-style:italic;' : ''}`;
 
@@ -468,7 +469,15 @@ export function renderEmail(template: EmailTemplate, ctx: RenderContext): Render
         const groups = depotsOf(pop, f)
           .map((d) => ({ depot: d, missing: orderStats(d.stats.filter((s) => s.missedDays >= minDays)) }))
           .filter((g) => g.missing.length > 0);
-        if (groups.length === 0) break;
+        const excelCols = [
+          { key: 'date', label: 'Date' }, { key: 'depot', label: 'Depot' }, { key: 'route', label: 'Route' }, { key: 'vehicle', label: 'Truck' },
+          { key: 'lastDriver', label: 'Last driver' }, { key: 'lastInspection', label: 'Last inspection' }, { key: 'missedDays', label: 'Days missed' },
+        ];
+        if (groups.length === 0) {
+          // The attached file still gets the sheet, so people see the list was checked and is empty
+          addTable('missingDrivers', 'Not done', excelCols, []);
+          break;
+        }
         findings = true;
         const keys: string[] = p.groupByDepot ? p.columns.filter((k: string) => k !== 'depot') : p.columns.includes('depot') ? p.columns : ['depot', ...p.columns];
         const cols = visible(MISSING_COLUMNS, keys, policy);
@@ -523,10 +532,6 @@ export function renderEmail(template: EmailTemplate, ctx: RenderContext): Render
         }
         if (shown < total) parts.push(row(muted(`…and ${total - shown} more. The attached file has the full list.`)));
         if (p.okLine) parts.push(okLine(pop, f));
-        const excelCols = [
-          { key: 'date', label: 'Date' }, { key: 'depot', label: 'Depot' }, { key: 'route', label: 'Route' }, { key: 'vehicle', label: 'Truck' },
-          { key: 'lastDriver', label: 'Last driver' }, { key: 'lastInspection', label: 'Last inspection' }, { key: 'missedDays', label: 'Days missed' },
-        ];
         addTable('missingDrivers', 'Not done', excelCols,
           flat.map(({ depot, s }) => [dfmt(period.label), depot, s.route, s.vehicle, s.lastDriver, lastInspectionText(s.lastInspection), s.missedDays]));
         break;
@@ -657,6 +662,14 @@ export function renderEmail(template: EmailTemplate, ctx: RenderContext): Render
       case 'footer':
         footers.push(row(`<div style="font-size:${small - 1}px;color:${fmt.color || '#94a3b8'};${emphasis}${FAMILY}">${esc(fill(p.text)).replace(/\n/g, '<br>')}</div>`, '4px 0 0'));
         break;
+    }
+
+    // Where the block goes: only in the attached file, only in the email, or both (default)
+    if (block.placement === 'file') {
+      parts.length = pBefore;
+      footers.length = fBefore;
+    } else if (block.placement === 'email') {
+      for (const t of tables.splice(tBefore)) sheetNames.delete(t.name);
     }
 
     // Spacing / background / alignment chosen for this block

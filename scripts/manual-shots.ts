@@ -9,7 +9,11 @@
  *   MANUAL_URL=http://localhost:3999 MANUAL_USER=steve MANUAL_PASSWORD=... \
  *   MANUAL_DRIVER_ID=7662 MANUAL_DRIVER_PIN=... npm run manual:shots
  *
- * Optional: MANUAL_ONLY=add_route,qr  to retake only some screenshots.
+ * Optional: MANUAL_ONLY=add_route,qr  to retake only some screenshots (MANUAL_ONLY=phone for the
+ * driver's phone pictures; that run submits one real inspection on the test server).
+ *
+ * With --pdf (npm run manual:pdf) it instead saves the manuals as PDF into docs/manuals/, exactly as
+ * the User Manual tab prints them.
  */
 import { spawn } from 'child_process';
 import fs from 'fs';
@@ -24,6 +28,8 @@ const DRIVER_PIN = process.env.MANUAL_DRIVER_PIN || '';
 const ONLY = (process.env.MANUAL_ONLY || '').split(',').map((s) => s.trim()).filter(Boolean);
 const OUT = path.join(process.cwd(), 'public', 'manual');
 const PORT = 9333;
+const PDF_MODE = process.argv.includes('--pdf');
+const PDF_OUT = path.join(process.cwd(), 'docs', 'manuals');
 
 if (!/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(BASE) && process.env.MANUAL_ALLOW_REMOTE !== 'yes') {
   console.error(`Refusing to run against ${BASE}: use a local test server (set MANUAL_ALLOW_REMOTE=yes to override).`);
@@ -187,6 +193,28 @@ window.H = {
     for (let n = walk.nextNode(); n; n = walk.nextNode()) { const v = fix(n.nodeValue); if (v !== n.nodeValue) n.nodeValue = v; }
     document.querySelectorAll('input,textarea').forEach((i) => { const v = fix(i.value); if (v !== i.value) i.value = v; });
   },
+  /** For people who never used the app: darkens the rest of the screen, boxes the one thing to
+   *  press and points a big arrow at it */
+  focus(target, n, within) {
+    const el = typeof target === 'string' ? H.clickable(H.get(target, within)) : target;
+    H.mark(el, n);
+    const layer = document.getElementById('__marks');
+    const r = H.rect(el);
+    const dim = document.createElement('div');
+    dim.style.cssText = 'position:absolute;border-radius:12px;box-shadow:0 0 0 4000px rgba(15,23,42,.55)';
+    Object.assign(dim.style, { left: r.x - 6 + 'px', top: r.y - 6 + 'px', width: r.w + 12 + 'px', height: r.h + 12 + 'px' });
+    layer.insertBefore(dim, layer.firstChild);
+    // Arrow above the target pointing down, or below it pointing up when there is no room above
+    const up = r.y - scrollY < 110;
+    const a = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    a.setAttribute('viewBox', '0 0 60 80');
+    a.setAttribute('width', '54'); a.setAttribute('height', '72');
+    a.innerHTML = '<path d="M30 76 L4 44 H20 V4 H40 V44 H56 Z" fill="#e11d48" stroke="#fff" stroke-width="4" stroke-linejoin="round"/>';
+    const ax = r.x + Math.min(r.w - 40, Math.max(r.w * 0.7, 20)) - 27;
+    a.style.cssText = 'position:absolute;filter:drop-shadow(0 2px 3px rgba(0,0,0,.35))' + (up ? ';transform:rotate(180deg)' : '');
+    Object.assign(a.style, { left: ax + 'px', top: (up ? r.y + r.h + 8 : r.y - 82) + 'px' });
+    layer.appendChild(a);
+  },
   clearMarks() { document.getElementById('__marks')?.remove(); },
 };
 true;
@@ -282,18 +310,6 @@ const SHOTS: Shot[] = [
     marks: ['Select Backup ZIP File', 'Download Full ZIP'], clip: `H.union([H.card(H.get('Select Backup ZIP File'), 400), H.clickable(H.get('Download Full ZIP'))], 12)` },
   { key: 'logs', view: 'admin', tab: 'Security Audit Logs', prepare: `await H.wait('Severity Level');`,
     marks: ['Severity Level', 'Export CSV'], clip: `H.section(['Severity Level', 'Export CSV'], 600)` },
-
-  // Phone
-  { key: 'm_login', view: 'phone', prepare: `await H.wait('Sign In & Continue Inspection'); H.setValue(H.field('Driver / Employee ID'), window.__driverId);`,
-    marks: ['Driver / Employee ID', 'Sign In & Continue Inspection'], clip: `({x:0,y:0,w:innerWidth,h:innerHeight})` },
-  { key: 'm_vehicle', view: 'phone', prepare: `await window.__driverLogin(); await H.wait('Next');`,
-    marks: ['Next'], clip: `({x:0,y:0,w:innerWidth,h:innerHeight})` },
-  { key: 'm_card', view: 'phone', prepare: `await window.__driverLogin(); await H.click('Next'); await H.wait('Normal (Pass)');`,
-    marks: ['Normal (Pass)', 'Defect (Fail)'], clip: `(()=>{const p=H.clickable(H.get('Normal (Pass)')); p.scrollIntoView({block:'center'}); return {x:0,y:scrollY,w:innerWidth,h:innerHeight};})()` },
-  { key: 'm_defect', view: 'phone', prepare: `await window.__driverLogin(); await H.click('Next'); await H.click('Defect (Fail)'); await H.sleep(500);`,
-    marks: ['Defect (Fail)'], clip: `(()=>{const p=H.clickable(H.get('Defect (Fail)')); p.scrollIntoView({block:'start'}); scrollBy(0,-80); return {x:0,y:scrollY,w:innerWidth,h:innerHeight};})()` },
-  { key: 'm_submit', view: 'phone', prepare: `await window.__driverLogin(); await H.click('Next'); await H.sleep(800);`, photos: true,
-    marks: ['Submit Inspection & Issue Road Pass'], clip: `(()=>{const p=H.clickable(H.get('Submit Inspection & Issue Road Pass')); p.scrollIntoView({block:'end'}); scrollBy(0,40); return {x:0,y:scrollY,w:innerWidth,h:innerHeight};})()` },
 ];
 
 const SAMPLE_PHOTO = path.join(process.cwd(), 'public', 'sample-photos', 'front_left_tyre.jpg');
@@ -324,6 +340,83 @@ async function fillCards(page: Cdp) {
       return true; })()`);
   }
   throw new Error('Could not reach the declaration screen');
+}
+
+const PHONE_SHOTS = ['m_login', 'm_vehicle', 'm_capture', 'm_photo', 'm_pass', 'm_next', 'm_defect', 'm_defect_part', 'm_defect_tag', 'm_engine', 'm_meter', 'm_odometer', 'm_declare', 'm_done'];
+
+/**
+ * The driver manual: one driver goes through a whole inspection on a phone and every screen is
+ * photographed with the one thing to press boxed, pointed at, and the rest darkened.
+ * The last step really submits an inspection (local test server only).
+ */
+async function phoneJourney(page: Cdp, snapTo: (key: string, focusJs: string, clipJs?: string) => Promise<void>) {
+  const capture = async (index = 0) => {
+    await page.send('Page.setInterceptFileChooserDialog', { enabled: true });
+    await page.eval(`(() => { const b = [...document.querySelectorAll('button')].filter((b) => H.vis(b) && /capture|take meter photo/i.test(b.innerText))[${index}]; b && b.click(); return true; })()`);
+    await sleep(500);
+    await page.eval(`(async () => { for (let i = 0; i < 10; i++) { const y = [...document.querySelectorAll('button')].find((b) => H.vis(b) && /engine started/i.test(b.innerText)); if (y) { y.click(); break; } await H.sleep(200); } return true; })()`);
+    await sleep(300);
+    const { root } = await page.send('DOM.getDocument', { depth: -1 });
+    const { nodeId } = await page.send('DOM.querySelector', { nodeId: root.nodeId, selector: 'input[type=file]' });
+    if (nodeId) await page.send('DOM.setFileInputFiles', { nodeId, files: [SAMPLE_PHOTO] }).catch(() => undefined);
+    await sleep(2500);
+  };
+  const captureButtons = `[...document.querySelectorAll('button')].filter((b) => H.vis(b) && /capture|take meter photo/i.test(b.innerText))`;
+  const nextButton = `[...document.querySelectorAll('button')].find((b) => H.vis(b) && /^(next \\(card|complete all)/i.test(H.norm(b.innerText)))`;
+
+  // 1. Sign in
+  await page.eval(`(async () => { await H.wait('Sign In & Continue Inspection'); H.setValue(H.field('Driver / Employee ID'), window.__driverId); H.setValue(document.querySelector('input[type=password]'), '••••'); return true; })()`);
+  await snapTo('m_login', `H.mark(H.field('Driver / Employee ID'), 1); H.mark(document.querySelector('input[type=password]'), 2); H.focus('Sign In & Continue Inspection', 3);`);
+  await page.eval(`(async () => { await window.__driverLogin(); await H.wait('Next'); return true; })()`);
+
+  // 2. The truck
+  await snapTo('m_vehicle', `H.mark(H.up(H.get('Vehicle plate'), 1)); H.focus('Next', 0);`);
+  await page.eval(`(async () => { await H.click('Next'); await H.wait('Normal (Pass)'); return true; })()`);
+
+  // 3. First card: take the photo
+  await snapTo('m_capture', `const b = ${captureButtons}[0]; b.scrollIntoView({ block: 'center' }); H.focus(b, 0);`);
+  await capture(0);
+  await snapTo('m_photo', `const img = [...document.querySelectorAll('img')].filter((i) => H.vis(i) && i.getBoundingClientRect().width > 60 && /^data:|^blob:/.test(i.src)).pop(); if (!img) throw new Error('no photo shown'); img.scrollIntoView({ block: 'center' }); H.mark(img);`);
+  for (let i = 0, n = await page.eval<number>(`${captureButtons}.length`); i < n; i++) await capture(0);
+
+  // 4. A defect, shown and then taken back
+  await snapTo('m_defect', `const b = H.clickable(H.get('Defect (Fail)')); b.scrollIntoView({ block: 'center' }); H.focus(b, 0);`);
+  await page.eval(`(async () => { H.clickable(H.get('Defect (Fail)')).click(); await H.sleep(600); return true; })()`);
+  await snapTo('m_defect_part', `const t = H.get('Choose which photo slot / part failed'); t.scrollIntoView({ block: 'start' }); scrollBy(0, -60); const chip = [...H.up(t, 2).querySelectorAll('button')].find((b) => H.vis(b)); if (!chip) throw new Error('no part'); H.focus(chip, 0);`);
+  await page.eval(`(async () => { const t = H.get('Choose which photo slot / part failed'); const chip = [...H.up(t, 2).querySelectorAll('button')].find((b) => H.vis(b)); chip.click(); await H.sleep(600); return true; })()`);
+  await snapTo('m_defect_tag', `const t = H.get('Tap any defect reason'); t.scrollIntoView({ block: 'start' }); scrollBy(0, -260); const tag = [...document.querySelectorAll('button')].find((x) => H.vis(x) && /overflow-y-auto/.test(x.parentElement.className) && x.getBoundingClientRect().top > t.getBoundingClientRect().bottom); if (!tag) throw new Error('no tag'); H.focus(tag, 0);`);
+  await page.eval(`(async () => { H.clickable(H.get('Normal (Pass)')).click(); await H.sleep(600); return true; })()`);
+
+  // 5. Pass and go to the next card
+  await snapTo('m_pass', `const b = H.clickable(H.get('Normal (Pass)')); b.scrollIntoView({ block: 'center' }); H.focus(b, 0);`);
+  await snapTo('m_next', `const b = ${nextButton}; if (!b) throw new Error('no next button'); b.scrollIntoView({ block: 'center' }); H.focus(b, 0);`);
+
+  // 6. The other cards; the engine card is photographed on the way
+  for (let card = 0; card < 25; card++) {
+    if (await page.eval(`!!H.find('Submit Inspection & Issue Road Pass')`)) break;
+    await page.eval(`(async () => { const b = ${nextButton}; b && b.click(); await H.sleep(1200); return true; })()`);
+    if (await page.eval(`!!H.find('Submit Inspection & Issue Road Pass')`)) break;
+    const isKey = await page.eval<boolean>(`!!H.find('Start Engine & Take Meter Photo')`);
+    if (isKey) {
+      await snapTo('m_meter', `const b = H.clickable(H.get('Start Engine & Take Meter Photo')); b.scrollIntoView({ block: 'center' }); H.focus(b, 0);`);
+      await page.eval(`(async () => { H.clickable(H.get('Start Engine & Take Meter Photo')).click(); await H.sleep(700); return true; })()`);
+      await snapTo('m_engine', `const y = [...document.querySelectorAll('button')].find((b) => H.vis(b) && /engine started/i.test(b.innerText)); if (!y) throw new Error('no engine prompt'); H.focus(y, 0);`);
+      await page.eval(`(async () => { const y = [...document.querySelectorAll('button')].find((b) => H.vis(b) && /engine started/i.test(b.innerText)); y && y.click(); await H.sleep(300); return true; })()`);
+      const { root } = await page.send('DOM.getDocument', { depth: -1 });
+      const { nodeId } = await page.send('DOM.querySelector', { nodeId: root.nodeId, selector: 'input[type=file]' });
+      if (nodeId) await page.send('DOM.setFileInputFiles', { nodeId, files: [SAMPLE_PHOTO] }).catch(() => undefined);
+      await sleep(2500);
+    }
+    for (let i = 0, n = await page.eval<number>(`${captureButtons}.length`); i < n; i++) await capture(0);
+    await page.eval(`(async () => { const p = H.find('Normal (Pass)'); if (p) H.clickable(p).click(); await H.sleep(300); document.querySelectorAll('input[type=checkbox]').forEach((c) => { if (!c.checked && H.vis(c) && c.closest('label')) c.click(); }); await H.sleep(300); return true; })()`);
+  }
+  if (!(await page.eval(`!!H.find('Submit Inspection & Issue Road Pass')`))) throw new Error('Could not reach the declaration screen');
+
+  // 7. Odometer, fuel, declaration, submit
+  await snapTo('m_odometer', `const o = H.field('Current Odometer Reading (KM)'); o.scrollIntoView({ block: 'center' }); scrollBy(0, 60); H.mark(o, 1); const f = document.querySelector('input[type=range]'); if (f) H.mark(f, 2);`);
+  await snapTo('m_declare', `const c = [...document.querySelectorAll('input[type=checkbox]')].filter((x) => H.vis(x)).pop(); const s = H.clickable(H.get('Submit Inspection & Issue Road Pass')); s.scrollIntoView({ block: 'end' }); scrollBy(0, 40); if (c) H.mark(H.up(c, 1), 1); H.focus(s, 2);`);
+  await page.eval(`(async () => { const c = [...document.querySelectorAll('input[type=checkbox]')].filter((x) => H.vis(x)).pop(); if (c && !c.checked) c.click(); await H.sleep(300); H.clickable(H.get('Submit Inspection & Issue Road Pass')).click(); await H.wait('Done & Exit Now', 20000); await H.sleep(800); return true; })()`);
+  await snapTo('m_done', `const b = H.clickable(H.get('Done & Exit Now')); window.scrollTo(0, 0); H.focus(b, 0);`);
 }
 
 async function api(pathname: string, init: RequestInit = {}, token = '') {
@@ -385,6 +478,37 @@ async function main() {
       await page!.eval(HELPERS);
     };
 
+    if (PDF_MODE) {
+      fs.mkdirSync(PDF_OUT, { recursive: true });
+      for (const lang of ['en', 'ms'] as const) {
+        for (const edition of ['staff', 'driver'] as const) {
+          await open(`${BASE}/`, false);
+          await page.eval(`localStorage.clear(); sessionStorage.clear(); localStorage.setItem('FLEET_ADMIN_JWT', ${JSON.stringify(login.token)}); sessionStorage.setItem('FLEET_ADMIN_JWT', ${JSON.stringify(login.token)}); sessionStorage.setItem('FLEET_ACTIVE_ADMIN', ${JSON.stringify(JSON.stringify(login.admin))}); true`);
+          await open(`${BASE}/`, false);
+          const button = edition === 'driver' ? (lang === 'ms' ? 'Manual pemandu (PDF)' : 'Driver manual (PDF)') : (lang === 'ms' ? 'Manual admin (PDF)' : 'Admin manual (PDF)');
+          await page.eval(`(async () => {
+            window.print = () => {};
+            await H.wait('User Manual'); await H.click('User Manual'); await H.sleep(800);
+            ${lang === 'ms' ? `await H.click('Bahasa Melayu');` : ''}
+            await H.click(${JSON.stringify(button)});
+            for (let i = 0; i < 100; i++) { const imgs = [...document.querySelectorAll('#manual-print-root img')]; if (imgs.length && imgs.every((i) => i.complete)) break; await H.sleep(200); }
+            // This copy goes into the public repository: no system address in it
+            const cover = document.querySelector('#manual-print-root .break-all');
+            if (cover) cover.textContent = ${JSON.stringify(lang === 'ms' ? 'Tanya admin anda' : 'Ask your administrator')};
+            const here = location.origin + location.pathname;
+            const walk = document.createTreeWalker(document.getElementById('manual-print-root'), NodeFilter.SHOW_TEXT);
+            for (let n = walk.nextNode(); n; n = walk.nextNode()) if (n.nodeValue.includes(here)) n.nodeValue = n.nodeValue.split(here).join(${JSON.stringify(lang === 'ms' ? 'alamat sistem (tanya admin anda)' : 'the system address (ask your administrator)')});
+            await H.sleep(500);
+            return true; })()`);
+          const pdf = await page.send('Page.printToPDF', { printBackground: true, preferCSSPageSize: true, displayHeaderFooter: false });
+          const file = path.join(PDF_OUT, `${edition === 'driver' ? 'Driver' : 'Admin'}_Manual_${lang === 'ms' ? 'BM' : 'EN'}.pdf`);
+          fs.writeFileSync(file, Buffer.from(pdf.data, 'base64'));
+          console.log(`  wrote ${path.relative(process.cwd(), file)}`);
+        }
+      }
+      return;
+    }
+
     for (const shot of SHOTS) {
       if (ONLY.length && !ONLY.includes(shot.key)) continue;
       try {
@@ -430,6 +554,41 @@ async function main() {
           fs.writeFileSync(path.join(os.tmpdir(), `manual-shot-failed-${shot.key}.jpg`), Buffer.from(dbg.data, 'base64'));
         } catch { /* ignore */ }
         console.log(`  FAIL ${shot.key}: ${String(err.message || err).split('\n')[0]}`);
+      }
+    }
+
+    const wantPhone = !ONLY.length || ONLY.some((k) => PHONE_SHOTS.includes(k) || k === 'phone');
+    if (wantPhone) {
+      try {
+        await open(`${BASE}/`, true);
+        await page.eval(`localStorage.clear(); sessionStorage.clear(); true`);
+        await open(`${BASE}/?plate=${encodeURIComponent(truck.vehicleNo)}&token=${encodeURIComponent(truck.qrToken || '')}&view=driver`, true);
+        await page.eval(`
+          window.__driverId = ${JSON.stringify(DRIVER_ID)};
+          window.__driverLogin = async () => {
+            H.setValue(H.field('Driver / Employee ID'), ${JSON.stringify(DRIVER_ID)});
+            H.setValue(document.querySelector('input[type=password]'), ${JSON.stringify(DRIVER_PIN)});
+            await H.click('Sign In & Continue Inspection');
+            await H.sleep(1500);
+          };
+          true;`);
+        await phoneJourney(page, async (key, focusJs) => {
+          await page!.eval(`window.__names = ${JSON.stringify(names)}; H.anonymise(); H.clearMarks(); true`);
+          await page!.eval(`(async () => { ${focusJs}; return true; })()`);
+          await sleep(250);
+          const vp = await page!.eval<{ y: number; w: number; h: number }>(`({ y: scrollY, w: innerWidth, h: innerHeight })`);
+          const res = await page!.send('Page.captureScreenshot', { format: 'jpeg', quality: 86, clip: { x: 0, y: vp.y, width: vp.w, height: vp.h, scale: 1 } });
+          fs.writeFileSync(path.join(OUT, `${key}.jpg`), Buffer.from(res.data, 'base64'));
+          await page!.eval(`H.clearMarks(); true`);
+          console.log(`  ok  ${key}`);
+        });
+      } catch (err: any) {
+        failed.push('phone journey');
+        try {
+          const dbg = await page.send('Page.captureScreenshot', { format: 'jpeg', quality: 60 });
+          fs.writeFileSync(path.join(os.tmpdir(), 'manual-shot-failed-phone.jpg'), Buffer.from(dbg.data, 'base64'));
+        } catch { /* ignore */ }
+        console.log(`  FAIL phone journey: ${String(err.message || err).split('\n')[0]}`);
       }
     }
   } finally {
