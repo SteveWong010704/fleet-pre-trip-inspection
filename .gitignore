@@ -12,3 +12,4 @@ data/
 !.env.example
 # Sample photos uploaded in the Checklist Manager (runtime data, backed up daily)
 public/sample-photos/cms/
+.vercel

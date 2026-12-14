@@ -5,6 +5,7 @@ import crypto from 'crypto';
 import { logger } from '../logger';
 import { safeEqual } from '../passwordHash';
 import { getStaffAccess } from '../rbacService';
+import { DATA_DIR } from '../paths';
 
 // Moved verbatim from server.ts (rate limiting, JWT tokens, auth middleware, master password).
 
@@ -118,7 +119,7 @@ export const generalApiLimiter = chainLimiters(
 
 // Cryptographic JWT Token Engine (Node native crypto, HMAC-SHA256)
 // Security: Generate a robust persistent random key if not configured in environment
-const JWT_SECRET_FILE = path.join(process.cwd(), 'data', '.jwt_secret');
+const JWT_SECRET_FILE = path.join(DATA_DIR, '.jwt_secret');
 function getOrGenerateJwtSecret(): string {
   if (process.env.JWT_SECRET && process.env.JWT_SECRET.trim().length >= 16) {
     return process.env.JWT_SECRET.trim();

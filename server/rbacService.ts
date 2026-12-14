@@ -3,8 +3,9 @@ import path from 'path';
 import crypto from 'crypto';
 import { RbacRole, RbacUser, ADMIN_FEATURES, SENIOR_SPV_ROLE, EXECUTIVE_SPV_ROLE, MULTI_DEPOT_ROLES, isMultiDepotRole, parseAssignedDepots, formatAssignedDepots } from '../src/types';
 import { verifyPassword, hashPassword, passwordForStorage, isHashingEnabled } from './passwordHash';
+import { DATA_DIR } from './paths';
 
-const DATA_DIR = path.join(process.cwd(), 'data');
+
 const RBAC_FILE = path.join(DATA_DIR, 'rbac_store.json');
 const RBAC_BACKUP_FILE = path.join(DATA_DIR, 'rbac_store.json.bak');
 

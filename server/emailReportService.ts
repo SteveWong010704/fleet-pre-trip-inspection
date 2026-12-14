@@ -49,12 +49,13 @@ import {
 import { ReportEngine, depotSetFromAssigned, previousPeriod, resolvePeriod, type ReportPeriod } from './emailReportData';
 import { renderEmail, type ExportTable, type RenderedEmail } from './emailRender';
 import { dayOfWeek, malaysiaNow, WEEKDAY_NAMES, dateRange } from './malaysiaTime';
+import { DATA_DIR } from './paths';
 
 export { malaysiaNow, addDays, dayOfWeek } from './malaysiaTime';
 export { DEFAULT_SUBJECT } from '../src/lib/emailTemplateModel';
 export type { EmailSchedule, EmailReportSettings, EmailPolicy } from '../src/lib/emailTemplateModel';
 
-const DATA_DIR = path.join(process.cwd(), 'data');
+
 const STORE_FILE = path.join(DATA_DIR, 'email_reports.json');
 const LOG_LIMIT = 500;
 const MAX_ATTEMPTS = 4;

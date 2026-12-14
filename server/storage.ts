@@ -61,6 +61,7 @@ import {
   updateRbacUser,
   deleteRbacUser,
 } from './rbacService';
+import { DATA_DIR, UPLOADS_DIR } from './paths';
 import {
   connectMssql,
   isMssqlConnected,
@@ -83,8 +84,7 @@ import {
   dbClearInspections,
 } from './mssql';
 
-const DATA_DIR = path.join(process.cwd(), 'data');
-const UPLOADS_DIR = path.join(process.cwd(), 'uploads');
+
 const STORE_FILE = path.join(DATA_DIR, 'fleet_store.json');
 const STORE_BACKUP_FILE = path.join(DATA_DIR, 'fleet_store.json.bak');
 const STORE_TMP_FILE = path.join(DATA_DIR, 'fleet_store.json.tmp');

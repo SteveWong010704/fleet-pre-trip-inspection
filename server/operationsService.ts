@@ -2,8 +2,9 @@ import fs from 'fs';
 import path from 'path';
 import { RegionItem, DepotItem, RouteItem, Vehicle } from '../src/types';
 import { cleanReportsFrom } from '../src/lib/reportScope';
+import { DATA_DIR } from './paths';
 
-const DATA_DIR = path.join(process.cwd(), 'data');
+
 const REGIONS_FILE = path.join(DATA_DIR, 'master_regions.json');
 const DEPOTS_FILE = path.join(DATA_DIR, 'master_depots.json');
 const ROUTES_FILE = path.join(DATA_DIR, 'master_routes.json');
