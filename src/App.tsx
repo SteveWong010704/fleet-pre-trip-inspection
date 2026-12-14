@@ -4,6 +4,7 @@ import { Driver, Vehicle, InspectionCheckItem, InspectionPhoto, InspectionRecord
 import { Navbar } from './components/Navbar';
 import { DriverAuth } from './components/DriverApp/DriverAuth';
 import { QrVehicleConfirm } from './components/DriverApp/QrVehicleConfirm';
+import { LorryMoveCard } from './components/DriverApp/LorryMoveCard';
 import { Checklist10Points } from './components/DriverApp/Checklist10Points';
 import { DeclarationAndSubmit } from './components/DriverApp/DeclarationAndSubmit';
 import { InspectionCertificate } from './components/DriverApp/InspectionCertificate';
@@ -22,11 +23,12 @@ import { ChecklistManager } from './components/AdminPortal/ChecklistManager';
 import { EmailReports } from './components/AdminPortal/EmailReports';
 import { DriverQaPatternReport } from './components/AdminPortal/DriverQaPatternReport';
 import { UserManual } from './components/AdminPortal/UserManual';
+import { MaintenanceHub } from './components/AdminPortal/Maintenance/MaintenanceHub';
 import { fetchVehicleByPlate, checkDriverDailyInspection, checkVehicleDailyInspection, clearAuthToken, setActiveAuthRole } from './lib/api';
 import { syncPublicBaseUrlFromServer } from './lib/publicUrl';
 import { loadResolvedChecklist, builtInResolvedChecklist } from './lib/checklistClient';
 import { createInspectionItems, type ResolvedChecklist } from './lib/checklistModel';
-import { Smartphone, LayoutDashboard, Truck, ClipboardList, Send, FileCheck, ArrowLeft, ArrowRight, ShieldCheck, Users, AlertTriangle, HardDrive, TrendingUp, Route, UserCheck, AlertOctagon, ListChecks, Mail, BookOpen } from 'lucide-react';
+import { Smartphone, LayoutDashboard, Truck, ClipboardList, Send, FileCheck, ArrowLeft, ArrowRight, ShieldCheck, Users, AlertTriangle, HardDrive, TrendingUp, Route, UserCheck, AlertOctagon, ListChecks, Mail, BookOpen, Wrench } from 'lucide-react';
 
 export default function App() {
   // Check if opened from a Driver QR code scan (?plate=XXX or ?view=driver or ?certId=XXX)
@@ -44,7 +46,7 @@ export default function App() {
   // Keep API calls on the token that belongs to the view being shown (admin vs driver)
   setActiveAuthRole(currentView);
 
-  type AdminTab = 'analytics' | 'fleet' | 'drivers' | 'operations' | 'history' | 'qa_pattern' | 'bulk' | 'qr' | 'logs' | 'backup' | 'checklist' | 'email_reports' | 'users' | 'manual';
+  type AdminTab = 'analytics' | 'fleet' | 'drivers' | 'operations' | 'history' | 'qa_pattern' | 'bulk' | 'qr' | 'logs' | 'backup' | 'checklist' | 'email_reports' | 'maintenance' | 'users' | 'manual';
 
   const ALL_ADMIN_TABS: { id: AdminTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
     { id: 'analytics', label: 'Executive Analytics', icon: TrendingUp },
@@ -59,6 +61,7 @@ export default function App() {
     { id: 'backup', label: 'Daily Backup (C:\\ Drive)', icon: HardDrive },
     { id: 'checklist', label: 'Checklist Manager', icon: ListChecks },
     { id: 'email_reports', label: 'Email Reports', icon: Mail },
+    { id: 'maintenance', label: 'Maintenance', icon: Wrench },
     { id: 'users', label: 'User Management & RBAC', icon: UserCheck },
   ];
 
@@ -82,7 +85,9 @@ export default function App() {
       return [...ALL_ADMIN_TABS.map(t => t.id), 'manual'];
     }
     const perms = activeAdmin.permissions || [];
-    const valid = ALL_ADMIN_TABS.map(t => t.id).filter(id => perms.includes(id));
+    // Any of the maintenance permissions opens the Maintenance tab (it shows only what the role may use)
+    const MAINT = ['maintenance', 'maintenance_tech', 'maintenance_setup', 'inventory'];
+    const valid = ALL_ADMIN_TABS.map(t => t.id).filter(id => perms.includes(id) || (id === 'maintenance' && MAINT.some(m => perms.includes(m))));
     // The User Manual is open to every staff account
     return [...(valid.length > 0 ? valid : ['analytics' as AdminTab]), 'manual'];
   }, [activeAdmin]);
@@ -408,6 +413,7 @@ export default function App() {
                   onRetry={qrPlateInUrl && !selectedVehicle ? () => { loadQrVehicle(); } : undefined}
                   onNext={handleVehicleSelected}
                 />
+                {/SPARE\s*FEEDER/i.test(activeDriver.designation || '') && <LorryMoveCard plate={selectedVehicle?.vehicleNo} />}
               </div>
             )}
 
@@ -626,6 +632,17 @@ export default function App() {
                       <span>Email Reports</span>
                     </button>
                   )}
+                  {permittedTabs.includes('maintenance') && (
+                    <button
+                      onClick={() => setAdminTab('maintenance')}
+                      className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center space-x-2 cursor-pointer ${
+                        adminTab === 'maintenance' ? 'bg-blue-600 text-white shadow-md shadow-blue-500/20' : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                      }`}
+                    >
+                      <Wrench className="w-4 h-4" />
+                      <span>Maintenance</span>
+                    </button>
+                  )}
                   {permittedTabs.includes('users') && (
                     <button
                       onClick={() => setAdminTab('users')}
@@ -666,6 +683,7 @@ export default function App() {
                 {adminTab === 'backup' && <BackupRetentionManager />}
                 {adminTab === 'checklist' && permittedTabs.includes('checklist') && <ChecklistManager activeAdmin={activeAdmin} />}
                 {adminTab === 'email_reports' && permittedTabs.includes('email_reports') && <EmailReports />}
+                {adminTab === 'maintenance' && permittedTabs.includes('maintenance') && activeAdmin && <MaintenanceHub activeAdmin={activeAdmin} />}
                 {adminTab === 'users' && permittedTabs.includes('users') && <UserManagement />}
                 {adminTab === 'manual' && <UserManual activeAdmin={activeAdmin} />}
               </>

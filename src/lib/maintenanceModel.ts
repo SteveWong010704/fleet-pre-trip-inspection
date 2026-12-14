@@ -286,6 +286,8 @@ export interface Job {
   createdAt: string;
   checkedInAt?: string;
   completedAt?: string;
+  /** The lorry left maintenance (completed, or cancelled after check-in): today's earlier inspection no longer counts */
+  releasedAt?: string;
   closedReason?: string;
   events: JobEvent[];
 }

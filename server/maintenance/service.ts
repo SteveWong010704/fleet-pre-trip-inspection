@@ -81,7 +81,7 @@ export function resetMaintenanceForTests() {
 
 export function initMaintenance() {
   load();
-  setMaintenanceHoldProvider((plate) => isHeld(plate));
+  setMaintenanceHoldProvider({ held: isHeld, releasedAt });
 }
 
 const nowIso = () => new Date().toISOString();
@@ -148,6 +148,15 @@ export function isHeld(plate: string): boolean {
   load();
   const p = plateKey(plate);
   return data.jobs.some((j) => j.plate === p && j.status === 'in_progress');
+}
+
+/** When the lorry last left maintenance (completed or cancelled after check-in) */
+export function releasedAt(plate: string): string | undefined {
+  load();
+  const p = plateKey(plate);
+  let last: string | undefined;
+  for (const j of data.jobs) if (j.plate === p && j.releasedAt && (!last || j.releasedAt > last)) last = j.releasedAt;
+  return last;
 }
 
 // ---------------------------------------------------------------- setup CRUD
@@ -728,6 +737,7 @@ export function completeJob(id: string, input: any, actor: Actor) {
   const done = today();
   job.status = 'completed';
   job.completedAt = nowIso();
+  job.releasedAt = job.completedAt;
   // Next service / Puspakom: what the technician wrote, else the default interval
   if (type?.setsNextService || job.category === 'scheduled') {
     if (!job.nextServiceDate && s.serviceIntervalMonths > 0) job.nextServiceDate = addMonths(done, s.serviceIntervalMonths);
@@ -761,6 +771,7 @@ export function cancelJob(id: string, reason: string, actor: Actor) {
   const wasHeld = job.status === 'in_progress';
   job.status = 'cancelled';
   job.closedReason = String(reason).slice(0, 500);
+  if (wasHeld) job.releasedAt = nowIso();
   releaseIssues(job);
   event(job, actor, 'Cancelled', reason);
   save();

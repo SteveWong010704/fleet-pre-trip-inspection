@@ -362,3 +362,33 @@ test('files: photos and PDFs only, checked by content', async () => {
   const exe = `data:application/x-msdownload;base64,${Buffer.from('MZ').toString('base64')}`;
   assert.equal((await call('POST', `/jobs/${job.id}/attachments`, { name: 'x.exe', dataBase64: exe }, tech)).status, 400);
 });
+
+test('a pass from before the repair does not count: Pending Inspection until a new check passes', async () => {
+  await lorry('MRL9009');
+  const mk = async (id: string, des: string) => {
+    const r = await api(srv.base, 'POST', '/api/drivers/create', { token: admin, body: { loginId: id, employeeId: `E${id}`, name: `Driver ${id}`, password: `pw-${id}`, designation: des, depot: 'MT1' } });
+    assert.equal(r.status, 200, JSON.stringify(r.json));
+    return (await api(srv.base, 'POST', '/api/drivers/login', { body: { loginId: id, password: `pw-${id}` } })).json.token as string;
+  };
+  const pass = { vehicleNo: 'MRL9009', overallResult: 'Pass', odometer: 5000, items: [{ id: 'lights', title: 'Lights', status: 'Pass' }] };
+  const morning = await api(srv.base, 'POST', '/api/inspections', { token: await mk('MRL1', 'DRIVER'), body: pass });
+  assert.equal(morning.status, 200, JSON.stringify(morning.json));
+  const statusNow = async () => {
+    const r = await api(srv.base, 'GET', '/api/vehicles', { token: admin });
+    const list = r.json.vehicles || r.json.data || r.json;
+    return list.find((v: any) => v.vehicleNo === 'MRL9009').currentStatus as string;
+  };
+  assert.equal(await statusNow(), 'Ready');
+
+  const job = await ok('POST', '/jobs', { plate: 'MRL9009', jobTypeId: 'scheduled', problem: 'Service' });
+  await ok('POST', `/jobs/${job.id}/check-in`, {}, tech);
+  assert.equal(await statusNow(), 'Grounded'); // in the workshop, whatever the morning check said
+  await ok('POST', `/jobs/${job.id}/steps/service/complete`, {}, tech);
+  await ok('POST', `/jobs/${job.id}/complete`, { workPerformed: 'Oil changed' }, tech);
+  assert.equal(await statusNow(), 'Pending Inspection'); // the morning pass was before the work
+
+  await new Promise((r) => setTimeout(r, 20));
+  const recheck = await api(srv.base, 'POST', '/api/inspections', { token: await mk('MRL2', 'SPV'), body: pass });
+  assert.equal(recheck.status, 200, JSON.stringify(recheck.json)); // a supervisor may check it again today
+  assert.equal(await statusNow(), 'Ready');
+});

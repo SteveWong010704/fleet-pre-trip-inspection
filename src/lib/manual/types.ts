@@ -17,7 +17,7 @@ export interface ManualStep {
 }
 
 export type ManualGroupId =
-  | 'start' | 'daily' | 'fleet' | 'drivers' | 'checklist' | 'email' | 'staff' | 'system' | 'driver';
+  | 'start' | 'daily' | 'fleet' | 'drivers' | 'checklist' | 'email' | 'maintenance' | 'staff' | 'system' | 'driver';
 
 export interface ManualGroup {
   id: ManualGroupId;

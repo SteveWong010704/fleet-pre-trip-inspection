@@ -522,9 +522,15 @@ function indexInspectionsForDay(targetDate: Date | string): Map<string, Inspecti
  * Grounded whatever today's inspection says, until the job is completed. Registered by
  * server/maintenance so storage does not import it.
  */
-let maintenanceHold: ((plate: string) => boolean) | null = null;
-export function setMaintenanceHoldProvider(fn: ((plate: string) => boolean) | null) {
-  maintenanceHold = fn;
+export interface MaintenanceHoldProvider {
+  /** Checked in at an outlet or out at a vendor */
+  held: (plate: string) => boolean;
+  /** When the lorry last came back from maintenance (ISO time), if ever */
+  releasedAt: (plate: string) => string | undefined;
+}
+let maintenanceHold: MaintenanceHoldProvider | null = null;
+export function setMaintenanceHoldProvider(provider: MaintenanceHoldProvider | null) {
+  maintenanceHold = provider;
   invalidateFleetStatsCache();
 }
 
@@ -534,7 +540,7 @@ export function getVehicleEffectiveStatus(
   dayIndex?: Map<string, InspectionRecord>
 ): VehicleStatus {
   // 0. A lorry in maintenance is not available, whatever else is true
-  if (maintenanceHold && maintenanceHold(normalizePlate(v.vehicleNo))) return 'Grounded';
+  if (maintenanceHold?.held(normalizePlate(v.vehicleNo))) return 'Grounded';
 
   // 1. Check if the vehicle has completed an inspection on the target calendar date
   const cleanPlate = normalizePlate(v.vehicleNo);
@@ -546,6 +552,10 @@ export function getVehicleEffectiveStatus(
       );
 
   if (insp) {
+    // An inspection done before the lorry came back from maintenance that day does not count:
+    // it needs a new check after the work
+    const released = maintenanceHold?.releasedAt(cleanPlate);
+    if (released && isSameDay(released, targetDate) && insp.timestamp < released) return 'Pending Inspection';
     return insp.overallResult === 'Pass' ? 'Ready' : 'Grounded';
   }
 
