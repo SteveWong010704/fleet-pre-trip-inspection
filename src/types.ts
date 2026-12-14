@@ -104,6 +104,10 @@ export const ADMIN_FEATURES: RbacFeature[] = [
   { id: 'checklist_edit', label: 'Checklist Manager (Edit Draft)', category: 'Checklist CMS', description: 'Edit the checklist draft and upload sample photos (needs View). Drivers are not affected until published' },
   { id: 'checklist_publish', label: 'Checklist Manager (Publish)', category: 'Checklist CMS', description: 'Publish the checklist draft to all drivers (needs View). Every publish is versioned and logged' },
   { id: 'email_reports', label: 'Email Reports', category: 'System', description: 'Daily missing-inspection email: schedule, format, working days, holidays, recipients and send log' },
+  { id: 'maintenance', label: 'Maintenance (Jobs & Approvals)', category: 'Maintenance', description: 'Defects, work orders, outlet booking, due services and Puspakom, lorry history and cost reports' },
+  { id: 'maintenance_tech', label: 'Maintenance (Technician)', category: 'Maintenance', description: 'Check lorries in, record diagnosis, parts used, costs, files and finish job steps' },
+  { id: 'maintenance_setup', label: 'Maintenance Setup', category: 'Maintenance', description: 'Outlets, vendors, job types and their steps, approvers and the parts list' },
+  { id: 'inventory', label: 'Inventory', category: 'Maintenance', description: 'Stock in, transfers between outlets, stock take and the parts import' },
   { id: 'users', label: 'User Management & RBAC', category: 'System', description: 'Staff account provisioning, depot assignment, custom positions, and permission matrix' },
 ];
 

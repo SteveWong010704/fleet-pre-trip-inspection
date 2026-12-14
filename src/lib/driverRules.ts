@@ -4,7 +4,7 @@
  */
 
 /** The only designations a driver account may have */
-export const DRIVER_DESIGNATIONS = ['SALESMAN', 'DRIVER', 'SPV', 'SENIOR SPV', 'EXECUTIVE SPV', 'DELIVERY', 'ATS'] as const;
+export const DRIVER_DESIGNATIONS = ['SALESMAN', 'DRIVER', 'SPV', 'SENIOR SPV', 'EXECUTIVE SPV', 'DELIVERY', 'ATS', 'SPARE FEEDER'] as const;
 
 const DESIGNATION_ALIASES: Record<string, string> = {
   'SUPERVISOR': 'SPV',
@@ -15,6 +15,8 @@ const DESIGNATION_ALIASES: Record<string, string> = {
   'EXECUTIVE SUPERVISOR': 'EXECUTIVE SPV',
   'EXEC SPV': 'EXECUTIVE SPV',
   'DELIVERY CREW': 'DELIVERY',
+  'SPAREFEEDER': 'SPARE FEEDER',
+  'SPARE DRIVER': 'SPARE FEEDER',
 };
 
 /** 'supervisor ' -> 'SPV';  'BL11' -> '' (not a designation) */

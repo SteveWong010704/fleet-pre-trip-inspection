@@ -308,6 +308,9 @@ export function nonWorkingReason(date: string, settings: EmailReportSettings = s
 
 const isWorkingDay = (date: string) => nonWorkingReason(date) === null;
 
+/** A public holiday in the Email Reports calendar (shared with the maintenance outlet booking) */
+export const isPublicHoliday = (date: string) => state.settings.holidays.some((h) => h.date === date);
+
 // ---------------------------------------------------------------- recipients
 
 export interface StaffEntry {
@@ -411,6 +414,12 @@ async function sendMail(message: MailMessage): Promise<string> {
   const name = (process.env.MAIL_FROM_NAME || 'Fleet Inspection System').replace(/["\r\n]/g, '');
   const info = await getTransporter().sendMail({ from: `"${name}" <${s.from || 'noreply@localhost'}>`, ...message });
   return info.messageId || 'sent';
+}
+
+/** Any other part of the system sending a plain notification through the same mail settings */
+export async function sendSystemMail(message: MailMessage): Promise<string> {
+  if (!getMailStatus().configured) throw new Error('Email is not configured');
+  return sendMail(message);
 }
 
 // ---------------------------------------------------------------- building a report

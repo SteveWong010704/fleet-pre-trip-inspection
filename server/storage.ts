@@ -517,11 +517,25 @@ function indexInspectionsForDay(targetDate: Date | string): Map<string, Inspecti
   return index;
 }
 
+/**
+ * Maintenance can hold a lorry (checked in at an outlet, or out at a vendor): it then shows as
+ * Grounded whatever today's inspection says, until the job is completed. Registered by
+ * server/maintenance so storage does not import it.
+ */
+let maintenanceHold: ((plate: string) => boolean) | null = null;
+export function setMaintenanceHoldProvider(fn: ((plate: string) => boolean) | null) {
+  maintenanceHold = fn;
+  invalidateFleetStatsCache();
+}
+
 export function getVehicleEffectiveStatus(
   v: Vehicle,
   targetDate: Date | string = new Date(),
   dayIndex?: Map<string, InspectionRecord>
 ): VehicleStatus {
+  // 0. A lorry in maintenance is not available, whatever else is true
+  if (maintenanceHold && maintenanceHold(normalizePlate(v.vehicleNo))) return 'Grounded';
+
   // 1. Check if the vehicle has completed an inspection on the target calendar date
   const cleanPlate = normalizePlate(v.vehicleNo);
   const insp = dayIndex

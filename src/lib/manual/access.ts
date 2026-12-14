@@ -28,7 +28,7 @@ export interface WhoCanDo {
 export function whoCanDo(article: ManualArticle, roles: readonly ManualRole[], lang: ManualLang): WhoCanDo {
   const ms = lang === 'ms';
   if (article.access === 'driver') {
-    return { need: ms ? 'Akaun pemandu (dalam telefon)' : 'A driver account (on the phone)', positions: ['SALESMAN', 'DRIVER', 'SPV', 'SENIOR SPV', 'EXECUTIVE SPV', 'DELIVERY', 'ATS'] };
+    return { need: ms ? 'Akaun pemandu (dalam telefon)' : 'A driver account (on the phone)', positions: ['SALESMAN', 'DRIVER', 'SPV', 'SENIOR SPV', 'EXECUTIVE SPV', 'DELIVERY', 'ATS', 'SPARE FEEDER'] };
   }
   if (article.access === 'any') {
     return { need: ms ? 'Mana-mana akaun kakitangan' : 'Any staff account', positions: [ms ? 'Semua jawatan' : 'All positions'] };

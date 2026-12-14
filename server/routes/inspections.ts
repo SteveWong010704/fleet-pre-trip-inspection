@@ -1,4 +1,5 @@
 import express from 'express';
+import { issuesFromInspection } from '../maintenance/service';
 import {
   hasVehicles, getVehicleByPlate, getDriverByLogin, getDriverDailyInspections,
   isSupervisor, getVehicleDailyInspection, getInspections, addInspection, waitForInspectionPhotos,
@@ -82,6 +83,8 @@ export function registerInspectionRoutes(app: express.Express) {
       }
 
       const created = addInspection(inspectionData);
+      // Failed items become defects in Maintenance (never blocks the inspection itself)
+      try { issuesFromInspection(created); } catch (e) { console.error('[Maintenance] could not record defects:', e); }
       // Reply only once the photos are on disk (they are written without blocking the server)
       await waitForInspectionPhotos(created);
       res.json({ success: true, inspection: created });
