@@ -123,6 +123,7 @@ import { registerDriverRoutes } from './server/routes/drivers';
 import { registerInspectionRoutes } from './server/routes/inspections';
 import { UPLOADS_DIR } from './server/paths';
 import { registerMaintenanceRoutes } from './server/routes/maintenance';
+import { registerPreviewRoutes } from './server/routes/preview';
 
 
 function getCompressionMiddleware(): express.RequestHandler | null {
@@ -640,6 +641,7 @@ export async function buildApp() {
 
   registerInspectionRoutes(app);
   registerMaintenanceRoutes(app);
+  if (SERVERLESS) registerPreviewRoutes(app);
 
   // Wipe entire fleet database (Admin & Master Password protected)
   app.post('/api/storage/clear-all', requireAdmin, requireSecurityPassword, (req, res) => {

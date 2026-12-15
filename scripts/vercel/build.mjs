@@ -15,12 +15,14 @@ fs.cpSync('dist', `${out}/static`, { recursive: true });
 const fn = `${out}/functions/api.func`;
 fs.mkdirSync(fn, { recursive: true });
 await build({
-  entryPoints: ['scripts/vercel/entry.ts'],
+  // index.cjs: what Vercel calls. app.cjs: the server, loaded again when the demo data changed elsewhere
+  entryPoints: { index: 'scripts/vercel/entry.ts', app: 'scripts/vercel/app.ts' },
   bundle: true,
   platform: 'node',
   target: 'node22',
   format: 'cjs',
-  outfile: `${fn}/index.cjs`,
+  outdir: fn,
+  outExtension: { '.js': '.cjs' },
   external: ['vite', 'lightningcss', 'fsevents'],
   logLevel: 'warning',
 });

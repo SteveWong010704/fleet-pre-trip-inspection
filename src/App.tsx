@@ -24,6 +24,7 @@ import { EmailReports } from './components/AdminPortal/EmailReports';
 import { DriverQaPatternReport } from './components/AdminPortal/DriverQaPatternReport';
 import { UserManual } from './components/AdminPortal/UserManual';
 import { MaintenanceHub } from './components/AdminPortal/Maintenance/MaintenanceHub';
+import { PreviewBanner } from './components/PreviewBanner';
 import { fetchVehicleByPlate, checkDriverDailyInspection, checkVehicleDailyInspection, clearAuthToken, setActiveAuthRole } from './lib/api';
 import { syncPublicBaseUrlFromServer } from './lib/publicUrl';
 import { loadResolvedChecklist, builtInResolvedChecklist } from './lib/checklistClient';
@@ -329,6 +330,7 @@ export default function App() {
 
       {/* Main Container */}
       <main className="flex-1 max-w-7xl w-full mx-auto p-3 sm:p-6 lg:p-8 overflow-x-hidden">
+        {currentView !== 'driver' && activeAdmin && <PreviewBanner />}
         {currentView === 'driver' ? (
           /* ================= DRIVER INSPECTION APP ================= */
           <div className="space-y-4 sm:space-y-6">

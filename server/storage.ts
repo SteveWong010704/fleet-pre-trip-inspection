@@ -470,8 +470,10 @@ export function saveStoreSync() {
   }
   try {
     const serialized = JSON.stringify(memoryStore);
-    fs.writeFileSync(STORE_TMP_FILE, serialized, 'utf-8');
-    fs.renameSync(STORE_TMP_FILE, STORE_FILE);
+    // Its own temp file: an asynchronous save may be writing the other one right now
+    const tmp = `${STORE_FILE}.sync.tmp`;
+    fs.writeFileSync(tmp, serialized, 'utf-8');
+    fs.renameSync(tmp, STORE_FILE);
     try {
       fs.copyFileSync(STORE_FILE, STORE_BACKUP_FILE);
     } catch {}
