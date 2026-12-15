@@ -1146,6 +1146,48 @@ function seedPreview() {
     data.movements.push({ id: rid('MV'), at: t, by: 'seed', partId: p.id, outletId: 'CENTRAL', qty: p.unit === 'L' ? 200 : 30, kind: 'opening', unitCost: p.unit === 'L' ? 18 : 25, ref: 'Demo' });
     p.unitCost = p.unit === 'L' ? 18 : 25;
   }
+  seedPreviewDefects();
+}
+
+/** Preview only: 15 made-up defects to practise triage on (some lorries have two) */
+const DEMO_DEFECTS: { item: string; category: string; note: string; tags: string[]; driver: string }[] = [
+  { item: 'Head lamp', category: 'Lights', note: 'Left head lamp not working', tags: ['Not working'], driver: 'Demo Driver A' },
+  { item: 'Brake', category: 'Safety', note: 'Brake pedal soft, need to press deep', tags: ['Soft'], driver: 'Demo Driver A' },
+  { item: 'Tyre', category: 'Tyres', note: 'Front right tyre tread low, wire showing', tags: ['Worn'], driver: 'Demo Driver B' },
+  { item: 'Wiper', category: 'Cab', note: 'Wiper blade torn, leaves streaks in rain', tags: ['Damaged'], driver: 'Demo Driver C' },
+  { item: 'Signal lamp', category: 'Lights', note: 'Rear left signal lamp blinking fast', tags: ['Not working'], driver: 'Demo Driver C' },
+  { item: 'Engine oil', category: 'Engine', note: 'Oil level below minimum on dipstick', tags: ['Low'], driver: 'Demo Driver D' },
+  { item: 'Aircond', category: 'Cab', note: 'Aircond not cold', tags: [], driver: 'Demo Driver E' },
+  { item: 'Side mirror', category: 'Cab', note: 'Right side mirror glass cracked', tags: ['Cracked'], driver: 'Demo Driver F' },
+  { item: 'Horn', category: 'Safety', note: 'Horn very weak', tags: ['Weak'], driver: 'Demo Driver G' },
+  { item: 'Coolant', category: 'Engine', note: 'Coolant leaking under the lorry, small puddle', tags: ['Leak'], driver: 'Demo Driver H' },
+  { item: 'Brake lamp', category: 'Lights', note: 'Both brake lamps dim', tags: ['Dim'], driver: 'Demo Driver H' },
+  { item: 'Box door', category: 'Body', note: 'Rear box door lock hard to close', tags: ['Damaged'], driver: 'Demo Driver I' },
+  { item: 'Seat belt', category: 'Safety', note: 'Driver seat belt does not lock', tags: ['Not working'], driver: 'Demo Driver J' },
+  { item: 'Battery', category: 'Electrical', note: 'Slow to start in the morning', tags: [], driver: 'Demo Driver K' },
+  { item: 'Fire extinguisher', category: 'Safety', note: 'Pressure gauge in red', tags: ['Expired'], driver: 'Demo Driver L' },
+];
+
+function seedPreviewDefects() {
+  const plates = getVehicles().map((v) => v);
+  if (plates.length === 0) return;
+  // Pairs on the same lorry, so "Create job" with two defects can be tried
+  const lorryFor = [0, 0, 1, 2, 2, 3, 4, 5, 6, 7, 7, 8, 9, 10, 11];
+  const now = Date.now();
+  DEMO_DEFECTS.forEach((x, i) => {
+    const v = plates[lorryFor[i] % plates.length];
+    const depot = String(v.branch || '').toUpperCase();
+    data.counters.issue += 1;
+    data.issues.unshift({
+      id: `ISS-${String(data.counters.issue).padStart(5, '0')}`,
+      plate: plateKey(v.vehicleNo), depot, region: String(v.region || depotRegion(depot) || '').toUpperCase(),
+      source: 'manual', item: x.item, category: x.category, note: x.note, tags: x.tags, photos: [],
+      reportedBy: `${x.driver} (demo)`,
+      // Spread over the last 3 days
+      reportedAt: new Date(now - (15 - i) * 4.5 * 3600_000).toISOString(),
+      status: 'open',
+    });
+  });
 }
 
 /** For the routes: the current date in Malaysia */
