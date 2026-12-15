@@ -8,7 +8,7 @@ import { SlotPicker } from './BookingView';
 import { printJob } from './printJob';
 
 export function JobDetail({ id, onClose }: { id: string; onClose: () => void }) {
-  const { can, myRoles, setup, openHistory } = useMaint();
+  const { can, myRoles, setup, openHistory, openInspection } = useMaint();
   const [job, setJob] = useState<JobView | null>(null);
   const { run, busy, error, setError } = useAction();
   const [ok, setOk] = useState('');
@@ -52,7 +52,7 @@ export function JobDetail({ id, onClose }: { id: string; onClose: () => void }) 
             <div className="text-sm space-y-1">
               <div><b>{job.jobTypeName}</b> · priority {job.priority} · by {job.requestedByName} on {dt(job.createdAt)}</div>
               <div className="whitespace-pre-wrap bg-slate-50 rounded-lg p-2">{job.problem}</div>
-              {job.issues.length > 0 && <div className="flex flex-wrap gap-1">{job.issues.map((i) => <Pill key={i.id} tone={i.status === 'resolved' ? 'emerald' : 'rose'}>{i.id} {i.item}</Pill>)}</div>}
+              {job.issues.length > 0 && <div className="flex flex-wrap gap-1">{job.issues.map((i) => <span key={i.id} className="inline-flex items-center gap-1"><Pill tone={i.status === 'resolved' ? 'emerald' : 'rose'}>{i.id} {i.item}</Pill>{i.inspectionId && openInspection && <button className="text-xs text-blue-700 hover:underline cursor-pointer" onClick={() => openInspection({ id: i.inspectionId!, plate: i.plate })}>Inspection audit →</button>}</span>)}</div>}
               {job.issues.flatMap((i) => i.photos).length > 0 && (
                 <div className="flex flex-wrap gap-1 pt-1">{job.issues.flatMap((i) => i.photos).slice(0, 8).map((p) => <a key={p} href={p} target="_blank" rel="noreferrer"><img src={p} alt="" className="w-14 h-14 object-cover rounded" /></a>)}</div>
               )}

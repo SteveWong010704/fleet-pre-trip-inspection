@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { MaintCtx, type MaintCtxValue as Ctx, type Sub } from './context';
+import { MaintCtx, type MaintCtxValue as Ctx, type Sub, type InspectionRef } from './context';
 import { LayoutDashboard, AlertTriangle, ClipboardList, CalendarDays, Boxes, History as HistoryIcon, BarChart3, Settings2, RefreshCw } from 'lucide-react';
 import type { AdminUser } from '../../../types';
 import type { MaintenanceSetup } from '../../../lib/maintenanceModel';
@@ -16,7 +16,7 @@ import { HistoryView } from './HistoryView';
 import { ReportsView } from './ReportsView';
 import { SetupView } from './SetupView';
 
-export function MaintenanceHub({ activeAdmin }: { activeAdmin: AdminUser }) {
+export function MaintenanceHub({ activeAdmin, onOpenInspection }: { activeAdmin: AdminUser; onOpenInspection?: (ref: InspectionRef) => void }) {
   const [setup, setSetup] = useState<MaintenanceSetup | null>(null);
   const [myRoles, setMyRoles] = useState<string[]>([]);
   const [error, setError] = useState('');
@@ -58,6 +58,7 @@ export function MaintenanceHub({ activeAdmin }: { activeAdmin: AdminUser }) {
     setup, reloadSetup, can, myRoles, user: activeAdmin,
     openJob: (id) => setJobId(id),
     openHistory: (plate) => { setHistoryPlate(plate); setSub('history'); setJobId(null); },
+    openInspection: onOpenInspection,
     go: setSub, version, changed: () => setVersion((v) => v + 1),
   } : null;
 

@@ -3053,6 +3053,14 @@ export function mergeRestoredInspections(restoredList: InspectionRecord[]): { ad
   return { added, updated, total: memoryStore.inspections.length };
 }
 
+/** Vercel preview only: put made-up inspections in place (past dates, no daily-limit checks, no audit log) */
+export function insertDemoInspections(records: InspectionRecord[]): void {
+  const have = new Set(memoryStore.inspections.map((i) => i.id));
+  for (const r of records) if (!have.has(r.id)) memoryStore.inspections.push(r);
+  memoryStore.inspections.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+  saveStore();
+}
+
 // Fleet Statistics
 export function getFleetStats(filters?: { branch?: string; date?: string; route?: string; truckCategory?: string; category?: string; tonnage?: string | number }) {
   const selectedBranch = filters?.branch && filters.branch !== 'ALL' ? filters.branch.toUpperCase() : null;

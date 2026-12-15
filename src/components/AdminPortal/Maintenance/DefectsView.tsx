@@ -10,7 +10,7 @@ const STATUS_LABEL = { open: 'New', in_job: 'In a job', no_repair: 'No repair', 
 
 /** Triage: each failed inspection item lands here. Make a job, or close it with a reason. */
 export function DefectsView() {
-  const { version, changed, openJob, openHistory } = useMaint();
+  const { version, changed, openJob, openHistory, openInspection } = useMaint();
   const [status, setStatus] = useState('open');
   const [issues, setIssues] = useState<Issue[]>([]);
   const [picked, setPicked] = useState<string[]>([]);
@@ -57,7 +57,13 @@ export function DefectsView() {
             <><b>{i.item}</b><div className="text-xs text-slate-500">{i.id}{i.category ? ` · ${i.category}` : ''}</div>{i.tags.length > 0 && <div className="mt-1 flex flex-wrap gap-1">{i.tags.map((t) => <Pill key={t}>{t}</Pill>)}</div>}</>,
             <span className="whitespace-pre-wrap text-xs">{i.note}{i.resolution ? <div className="text-slate-500 mt-1">→ {i.resolution}</div> : null}</span>,
             <div className="flex gap-1">{i.photos.slice(0, 3).map((p) => <a key={p} href={p} target="_blank" rel="noreferrer"><img src={p} alt="" className="w-10 h-10 object-cover rounded" /></a>)}</div>,
-            <span className="text-xs">{dt(i.reportedAt)}<div className="text-slate-500">{i.reportedBy}</div></span>,
+            <span className="text-xs">{dt(i.reportedAt)}<div className="text-slate-500">{i.reportedBy}</div>
+              {i.source === 'inspection' && i.inspectionId
+                ? (openInspection
+                  ? <button className="block text-blue-700 hover:underline mt-1 cursor-pointer font-bold" onClick={() => openInspection({ id: i.inspectionId!, plate: i.plate })}>Inspection audit →</button>
+                  : <div className="text-slate-400 mt-1" title="Needs access to Inspection Audit & Export">From a driver inspection</div>)
+                : <div className="text-slate-400 mt-1">Reported by hand</div>}
+            </span>,
             <>
               <Pill tone={STATUS_TONE[i.status]}>{STATUS_LABEL[i.status]}</Pill>
               {i.jobId && <button className="block text-xs text-blue-700 hover:underline mt-1 cursor-pointer" onClick={() => openJob(i.jobId!)}>Open job</button>}

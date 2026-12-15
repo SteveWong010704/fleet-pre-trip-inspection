@@ -9,7 +9,7 @@ import crypto from 'crypto';
 import { DATA_DIR, UPLOADS_DIR } from '../paths';
 import {
   getVehicleByPlate, getInspections, getDepots, addAuditLog, updateVehicle,
-  setMaintenanceHoldProvider, getDriverByLogin, getVehicles,
+  setMaintenanceHoldProvider, getDriverByLogin, getVehicles, insertDemoInspections,
 } from '../storage';
 import { getRbacUsers } from '../rbacService';
 import { isPublicHoliday, sendSystemMail } from '../emailReportService';
@@ -1149,45 +1149,89 @@ function seedPreview() {
   seedPreviewDefects();
 }
 
-/** Preview only: 15 made-up defects to practise triage on (some lorries have two) */
-const DEMO_DEFECTS: { item: string; category: string; note: string; tags: string[]; driver: string }[] = [
-  { item: 'Head lamp', category: 'Lights', note: 'Left head lamp not working', tags: ['Not working'], driver: 'Demo Driver A' },
-  { item: 'Brake', category: 'Safety', note: 'Brake pedal soft, need to press deep', tags: ['Soft'], driver: 'Demo Driver A' },
-  { item: 'Tyre', category: 'Tyres', note: 'Front right tyre tread low, wire showing', tags: ['Worn'], driver: 'Demo Driver B' },
-  { item: 'Wiper', category: 'Cab', note: 'Wiper blade torn, leaves streaks in rain', tags: ['Damaged'], driver: 'Demo Driver C' },
-  { item: 'Signal lamp', category: 'Lights', note: 'Rear left signal lamp blinking fast', tags: ['Not working'], driver: 'Demo Driver C' },
-  { item: 'Engine oil', category: 'Engine', note: 'Oil level below minimum on dipstick', tags: ['Low'], driver: 'Demo Driver D' },
-  { item: 'Aircond', category: 'Cab', note: 'Aircond not cold', tags: [], driver: 'Demo Driver E' },
-  { item: 'Side mirror', category: 'Cab', note: 'Right side mirror glass cracked', tags: ['Cracked'], driver: 'Demo Driver F' },
-  { item: 'Horn', category: 'Safety', note: 'Horn very weak', tags: ['Weak'], driver: 'Demo Driver G' },
-  { item: 'Coolant', category: 'Engine', note: 'Coolant leaking under the lorry, small puddle', tags: ['Leak'], driver: 'Demo Driver H' },
-  { item: 'Brake lamp', category: 'Lights', note: 'Both brake lamps dim', tags: ['Dim'], driver: 'Demo Driver H' },
-  { item: 'Box door', category: 'Body', note: 'Rear box door lock hard to close', tags: ['Damaged'], driver: 'Demo Driver I' },
-  { item: 'Seat belt', category: 'Safety', note: 'Driver seat belt does not lock', tags: ['Not working'], driver: 'Demo Driver J' },
-  { item: 'Battery', category: 'Electrical', note: 'Slow to start in the morning', tags: [], driver: 'Demo Driver K' },
-  { item: 'Fire extinguisher', category: 'Safety', note: 'Pressure gauge in red', tags: ['Expired'], driver: 'Demo Driver L' },
+/**
+ * Preview only: 12 made-up failed driver inspections (15 failed checkpoints, 3 lorries with two),
+ * turned into defects the same way a real inspection is. Each defect links to its inspection in
+ * Inspection Audit, with a placeholder photo marked DEMO.
+ */
+const DEMO_FAILS: { lorry: number; cp: string; title: string; category: string; note: string; tags: string[] }[] = [
+  { lorry: 0, cp: 'lights_indicators', title: 'Lights & Indicators', category: 'Lights', note: 'Left head lamp not working', tags: ['Not working'] },
+  { lorry: 0, cp: 'brake_system', title: 'Brake System & Fluid', category: 'Brakes', note: 'Brake pedal soft, need to press deep', tags: ['Soft pedal'] },
+  { lorry: 1, cp: 'tires_wheels', title: 'Tires & Wheels', category: 'Tyres', note: 'Front right tyre tread low, wire showing', tags: ['Worn'] },
+  { lorry: 2, cp: 'lights_indicators', title: 'Lights & Indicators', category: 'Lights', note: 'Rear left signal lamp blinking fast', tags: ['Not working'] },
+  { lorry: 2, cp: 'body_passenger_doors', title: 'Cargo & Body', category: 'Body', note: 'Right side mirror glass cracked', tags: ['Cracked'] },
+  { lorry: 3, cp: 'fluids_powertrain', title: 'Engine Oil & Powertrain', category: 'Engine', note: 'Oil level below minimum on dipstick', tags: ['Low'] },
+  { lorry: 4, cp: 'dashboard_warnings', title: 'Dashboard & Meter', category: 'Dashboard', note: 'Engine warning light stays on after start', tags: ['Warning light'] },
+  { lorry: 5, cp: 'steering_handling', title: 'Steering & Handling', category: 'Steering', note: 'Steering pulls to the left at speed', tags: ['Pulling'] },
+  { lorry: 6, cp: 'emergency_equipment', title: 'Emergency Equipment (APAD)', category: 'Safety', note: 'Fire extinguisher gauge in the red', tags: ['Expired'] },
+  { lorry: 7, cp: 'radiator_coolant', title: 'Radiator & Coolant', category: 'Engine', note: 'Coolant leaking under the lorry, small puddle', tags: ['Leak'] },
+  { lorry: 7, cp: 'lights_indicators', title: 'Lights & Indicators', category: 'Lights', note: 'Both brake lamps dim', tags: ['Dim'] },
+  { lorry: 8, cp: 'body_passenger_doors', title: 'Cargo & Body', category: 'Body', note: 'Rear box door lock hard to close', tags: ['Damaged'] },
+  { lorry: 9, cp: 'emergency_equipment', title: 'Emergency Equipment (APAD)', category: 'Safety', note: 'Safety triangle missing', tags: ['Missing'] },
+  { lorry: 10, cp: 'diesel_fuel_cap', title: 'Diesel Fuel Cap & Tank', category: 'Fuel', note: 'Fuel cap does not lock', tags: ['Damaged'] },
+  { lorry: 11, cp: 'tires_wheels', title: 'Tires & Wheels', category: 'Tyres', note: 'Rear left outer tyre has a bulge on the side wall', tags: ['Bulge'] },
+];
+const DEMO_CHECKPOINTS: [string, number, string][] = [
+  ['tires_wheels', 1, 'Tires & Wheels'], ['brake_system', 2, 'Brake System & Fluid'], ['lights_indicators', 3, 'Lights & Indicators'],
+  ['steering_handling', 4, 'Steering & Handling'], ['radiator_coolant', 5, 'Radiator & Coolant'], ['dashboard_warnings', 6, 'Dashboard & Meter'],
+  ['emergency_equipment', 7, 'Emergency Equipment (APAD)'], ['body_passenger_doors', 8, 'Cargo & Body'], ['diesel_fuel_cap', 9, 'Diesel Fuel Cap & Tank'],
+  ['fluids_powertrain', 10, 'Engine Oil & Powertrain'],
 ];
 
+const xmlText = (t: string) => t.replace(/[<>&"']/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&#39;' }[c]!));
+
+/** A grey placeholder picture with the plate and the driver's note, clearly marked DEMO */
+function demoPhoto(file: string, plate: string, title: string, note: string): string {
+  const dir = path.join(UPLOADS_DIR, 'demo');
+  fs.mkdirSync(dir, { recursive: true });
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="800" height="600" viewBox="0 0 800 600">
+<rect width="800" height="600" fill="#334155"/><rect x="20" y="20" width="760" height="560" fill="none" stroke="#94a3b8" stroke-width="4" stroke-dasharray="16 10"/>
+<text x="400" y="200" fill="#fbbf24" font-family="Arial" font-size="56" font-weight="bold" text-anchor="middle">DEMO PHOTO</text>
+<text x="400" y="290" fill="#ffffff" font-family="Arial" font-size="44" font-weight="bold" text-anchor="middle">${xmlText(plate)}</text>
+<text x="400" y="360" fill="#e2e8f0" font-family="Arial" font-size="32" text-anchor="middle">${xmlText(title)}</text>
+<text x="400" y="420" fill="#cbd5e1" font-family="Arial" font-size="24" text-anchor="middle">${xmlText(note.slice(0, 60))}</text>
+</svg>`;
+  fs.writeFileSync(path.join(dir, file), svg);
+  return `/uploads/demo/${file}`;
+}
+
 function seedPreviewDefects() {
-  const plates = getVehicles().map((v) => v);
-  if (plates.length === 0) return;
-  // Pairs on the same lorry, so "Create job" with two defects can be tried
-  const lorryFor = [0, 0, 1, 2, 2, 3, 4, 5, 6, 7, 7, 8, 9, 10, 11];
+  const vehicles = getVehicles();
+  if (vehicles.length === 0) return;
+  const lorries = [...new Set(DEMO_FAILS.map((f) => f.lorry))];
   const now = Date.now();
-  DEMO_DEFECTS.forEach((x, i) => {
-    const v = plates[lorryFor[i] % plates.length];
-    const depot = String(v.branch || '').toUpperCase();
-    data.counters.issue += 1;
-    data.issues.unshift({
-      id: `ISS-${String(data.counters.issue).padStart(5, '0')}`,
-      plate: plateKey(v.vehicleNo), depot, region: String(v.region || depotRegion(depot) || '').toUpperCase(),
-      source: 'manual', item: x.item, category: x.category, note: x.note, tags: x.tags, photos: [],
-      reportedBy: `${x.driver} (demo)`,
-      // Spread over the last 3 days
-      reportedAt: new Date(now - (15 - i) * 4.5 * 3600_000).toISOString(),
-      status: 'open',
+  const records: InspectionRecord[] = [];
+  lorries.forEach((n, k) => {
+    const v = vehicles[n % vehicles.length];
+    const plate = plateKey(v.vehicleNo);
+    // Made-up drivers only: never a real person's name, even in the preview
+    const letter = String.fromCharCode(65 + k);
+    // Spread over the last 3 days, never today (so today's checks still work as normal)
+    const when = new Date(now - (24 + (lorries.length - k) * 4) * 3600_000);
+    const ymd = when.toISOString().slice(0, 10).replace(/-/g, '');
+    const id = `INSP-${ymd}-9${String(k + 1).padStart(3, '0')}`;
+    const fails = DEMO_FAILS.filter((f) => f.lorry === n);
+    const photos: InspectionRecord['photos'] = [];
+    const items = DEMO_CHECKPOINTS.map(([cp, code, title]) => {
+      const f = fails.find((x) => x.cp === cp);
+      if (!f) return { id: cp, code, category: title, title, subtext: '', status: 'Pass' as const };
+      const url = demoPhoto(`${id}_${cp}.svg`, plate, title, f.note);
+      photos.push({ url, itemId: cp, itemTitle: title, isDefect: true, caption: f.note, timestamp: when.toISOString() });
+      return { id: cp, code, category: f.category, title, subtext: '', status: 'Fail' as const, defectNote: f.note, defectTags: f.tags, photos: [url] };
     });
+    records.push({
+      id, timestamp: when.toISOString(),
+      formattedDate: new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kuala_Lumpur', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).format(when),
+      driverId: `DEMO${String(k + 1).padStart(2, '0')}`, driverName: `Demo Driver ${letter}`,
+      driverDesignation: 'DRIVER', driverDepot: String(v.branch || ''),
+      vehicleNo: v.vehicleNo, vehicleBrand: v.brand || '', vehicleModel: v.model || '', vehicleBranch: String(v.branch || ''),
+      route: v.assignedRoute || '', odometer: 120000 + k * 7311, fuelLevel: 60, healthDeclaration: true,
+      overallResult: 'Fail', items, defectCount: fails.length, defectSummary: fails.map((f) => `${f.title}: ${f.note}`).join('; '),
+      primaryPhotoUrl: photos[0]?.url, photoCount: photos.length, photos,
+    } as InspectionRecord);
   });
+  insertDemoInspections(records);
+  for (const r of records) issuesFromInspection(r);
 }
 
 /** For the routes: the current date in Malaysia */

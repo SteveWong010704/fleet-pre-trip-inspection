@@ -66,6 +66,8 @@ export default function App() {
   ];
 
   const [adminTab, setAdminTab] = useState<AdminTab>('analytics');
+  // A defect's "Inspection audit" link: open that inspection in the Inspection Audit tab
+  const [auditFocus, setAuditFocus] = useState<{ id: string; plate: string } | null>(null);
 
   // Admin Auth State (session persisted so refresh on 192.168.1.80 maintains admin session)
   const [activeAdmin, setActiveAdmin] = useState<AdminUser | null>(() => {
@@ -674,6 +676,8 @@ export default function App() {
                   <InspectionHistory
                     onNavigateToQaReport={() => setAdminTab('qa_pattern')}
                     activeAdmin={activeAdmin}
+                    focusInspection={auditFocus}
+                    onFocusDone={() => setAuditFocus(null)}
                   />
                 )}
                 {adminTab === 'qa_pattern' && <DriverQaPatternReport />}
@@ -683,7 +687,7 @@ export default function App() {
                 {adminTab === 'backup' && <BackupRetentionManager />}
                 {adminTab === 'checklist' && permittedTabs.includes('checklist') && <ChecklistManager activeAdmin={activeAdmin} />}
                 {adminTab === 'email_reports' && permittedTabs.includes('email_reports') && <EmailReports />}
-                {adminTab === 'maintenance' && permittedTabs.includes('maintenance') && activeAdmin && <MaintenanceHub activeAdmin={activeAdmin} />}
+                {adminTab === 'maintenance' && permittedTabs.includes('maintenance') && activeAdmin && <MaintenanceHub activeAdmin={activeAdmin} onOpenInspection={permittedTabs.includes('history') ? (ref) => { setAuditFocus(ref); setAdminTab('history'); } : undefined} />}
                 {adminTab === 'users' && permittedTabs.includes('users') && <UserManagement />}
                 {adminTab === 'manual' && <UserManual activeAdmin={activeAdmin} />}
               </>

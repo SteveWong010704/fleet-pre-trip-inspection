@@ -5,7 +5,7 @@ import { Card, Table, Btn, Notice, Pill, StatusBadge, Stat, Field, inputCls, use
 
 /** Everything about one lorry: jobs, defects, inspections, moves, costs, due dates */
 export function HistoryView({ initialPlate }: { initialPlate: string }) {
-  const { openJob, version, can } = useMaint();
+  const { openJob, version, can, openInspection } = useMaint();
   const [lorries, setLorries] = useState<Lorry[]>([]);
   const [plate, setPlate] = useState(initialPlate);
   const [h, setH] = useState<History | null>(null);
@@ -59,7 +59,7 @@ export function HistoryView({ initialPlate }: { initialPlate: string }) {
           {tab === 'defects' && <Table head={['Reported', 'Defect', 'Note', 'Status']} empty="No defects"
             rows={h.issues.map((i) => [<span className="text-xs">{dt(i.reportedAt)}</span>, <b>{i.item}</b>, <span className="text-xs">{i.note}{i.resolution ? ` → ${i.resolution}` : ''}</span>, <Pill tone={i.status === 'resolved' ? 'emerald' : i.status === 'open' ? 'rose' : 'slate'}>{i.status}</Pill>])} />}
           {tab === 'inspections' && <Table head={['When', 'Driver', 'Result', 'Odometer', 'Defects']} empty="No inspections"
-            rows={h.inspections.map((i) => [<span className="text-xs">{dt(i.at)}</span>, i.driver, <Pill tone={i.result === 'Pass' ? 'emerald' : 'rose'}>{i.result}</Pill>, i.odometer?.toLocaleString() || '', <span className="text-xs">{i.summary}</span>])} />}
+            rows={h.inspections.map((i) => [<span className="text-xs">{dt(i.at)}</span>, i.driver, <Pill tone={i.result === 'Pass' ? 'emerald' : 'rose'}>{i.result}</Pill>, i.odometer?.toLocaleString() || '', <span className="text-xs">{i.summary}{openInspection && <button className="block text-blue-700 hover:underline mt-1 cursor-pointer font-bold" onClick={() => openInspection({ id: i.id, plate: h.vehicle.plate })}>Inspection audit →</button>}</span>])} />}
           {tab === 'moves' && <Table head={['When', 'Move', 'Place', 'By', 'Note']} empty="No lorry moves"
             rows={h.moves.map((m) => [<span className="text-xs">{dt(m.at)}</span>, m.action === 'pickup' ? 'Picked up' : 'Dropped off', m.locationName, m.byName, m.note || ''])} />}
         </Card>

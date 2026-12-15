@@ -2,6 +2,9 @@ import { createContext, useContext } from 'react';
 import type { AdminUser } from '../../../types';
 import type { MaintenanceSetup } from '../../../lib/maintenanceModel';
 
+/** Which inspection to open in Inspection Audit */
+export interface InspectionRef { id: string; plate: string }
+
 export type Sub = 'overview' | 'defects' | 'jobs' | 'booking' | 'inventory' | 'history' | 'reports' | 'setup';
 
 export interface MaintCtxValue {
@@ -12,6 +15,8 @@ export interface MaintCtxValue {
   user: AdminUser;
   openJob: (id: string) => void;
   openHistory: (plate: string) => void;
+  /** Open the driver's inspection in Inspection Audit (photos, every checkpoint). Undefined without access to that tab. */
+  openInspection?: (ref: InspectionRef) => void;
   go: (s: Sub) => void;
   /** Bumped after any change, so lists reload */
   version: number;
