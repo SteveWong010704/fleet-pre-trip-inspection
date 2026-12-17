@@ -545,7 +545,7 @@ async function runDailyBackup(reason: string): Promise<DailyBackupResult> {
           await fsp.copyFile(emailFile, path.join(dayFolder, 'email_reports.json'));
         }
         // Regions / depots / routes, and Maintenance (jobs, stock, outlets, vendors)
-        for (const name of ['master_regions.json', 'master_depots.json', 'master_routes.json', 'maintenance.json']) {
+        for (const name of ['master_regions.json', 'master_depots.json', 'master_routes.json', 'maintenance.json', 'truck_status.json', 'inspection_limits.json']) {
           const f = path.join(DATA_DIR, name);
           if (await pathExists(f)) await fsp.copyFile(f, path.join(dayFolder, name));
         }

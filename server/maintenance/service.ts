@@ -1223,7 +1223,7 @@ function seedPreviewDefects() {
       id, timestamp: when.toISOString(),
       formattedDate: new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kuala_Lumpur', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).format(when),
       driverId: `DEMO${String(k + 1).padStart(2, '0')}`, driverName: `Demo Driver ${letter}`,
-      driverDesignation: 'DRIVER', driverDepot: String(v.branch || ''),
+      driverDesignation: 'FEEDER', driverDepot: String(v.branch || ''),
       vehicleNo: v.vehicleNo, vehicleBrand: v.brand || '', vehicleModel: v.model || '', vehicleBranch: String(v.branch || ''),
       route: v.assignedRoute || '', odometer: 120000 + k * 7311, fuelLevel: 60, healthDeclaration: true,
       overallResult: 'Fail', items, defectCount: fails.length, defectSummary: fails.map((f) => `${f.title}: ${f.note}`).join('; '),

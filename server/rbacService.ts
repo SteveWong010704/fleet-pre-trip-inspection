@@ -12,6 +12,8 @@ const RBAC_BACKUP_FILE = path.join(DATA_DIR, 'rbac_store.json.bak');
 export interface RbacStoreState {
   users: RbacUser[];
   roles: RbacRole[];
+  /** One-time changes already applied to this store */
+  migrations?: string[];
 }
 
 const ALL_FEATURE_IDS = ADMIN_FEATURES.map(f => f.id);
@@ -78,7 +80,7 @@ export const DEFAULT_ROLES: RbacRole[] = [
     name: 'Logistic Admin',
     description: 'Fleet catalog management, operations depot & route allocation, bulk spreadsheet uploads, and vehicle QR decals.',
     isSystem: false,
-    permissions: ['fleet', 'operations', 'bulk', 'qr', 'history', 'qa_pattern'],
+    permissions: ['fleet', 'truck_status', 'operations', 'bulk', 'qr', 'history', 'qa_pattern'],
     createdAt: new Date().toISOString(),
   },
   {
@@ -240,6 +242,14 @@ export function initRbacStore() {
           rbacStore.roles.push({ ...defRole });
         }
       }
+    }
+
+    // Truck Status is new: the existing Logistic Admin position gets it once (it can be taken away again)
+    const migrations = (rbacStore.migrations ||= []);
+    if (!migrations.includes('truck_status')) {
+      const logistic = rbacStore.roles.find(r => r.id === 'logistic_admin' || r.name.toLowerCase() === 'logistic admin');
+      if (logistic && !logistic.permissions.includes('truck_status')) logistic.permissions.push('truck_status');
+      migrations.push('truck_status');
     }
 
     // Ensure Steve Global Admin account always exists

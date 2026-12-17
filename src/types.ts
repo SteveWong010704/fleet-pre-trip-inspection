@@ -43,7 +43,7 @@ export interface Driver {
   loginId: string;    // e.g. 7620
   password: string;    // e.g. 762001
   name: string;
-  designation: string; // SALESMAN, SPV, DRIVER
+  designation: string; // SALESMAN, FEEDER, SPV ... (DRIVER_DESIGNATIONS)
   depot: string;      // BL, KL, KJ, etc.
   depotName?: string; // BALAKONG, KUALA LUMPUR, etc.
   depots?: string;    // Senior / Executive SPV only: every depot covered ('BL,KL'), the first one equals `depot`
@@ -65,15 +65,6 @@ export function isSupervisor(designation?: string | null): boolean {
   return d === 'SPV' || d.includes('SUPERVISOR') || d.includes('SPV');
 }
 
-/**
- * Returns the maximum allowed daily inspections:
- * - Supervisor: up to 3 inspections per day
- * - Regular drivers / salesmen: 1 inspection per day
- */
-export function getDailyInspectionLimit(designation?: string | null): number {
-  return isSupervisor(designation) ? 3 : 1;
-}
-
 export interface AdminUser {
   username: string; // e.g. steve, admin, etc.
   name: string;
@@ -85,7 +76,7 @@ export interface AdminUser {
 export interface RbacFeature {
   id: string;
   label: string;
-  category: 'Analytics' | 'Fleet & Assets' | 'Operations' | 'Audits & Security' | 'Checklist CMS' | 'System';
+  category: 'Analytics' | 'Fleet & Assets' | 'Operations' | 'Audits & Security' | 'Checklist CMS' | 'Maintenance' | 'System';
   description: string;
 }
 
@@ -93,6 +84,7 @@ export const ADMIN_FEATURES: RbacFeature[] = [
   { id: 'analytics', label: 'Executive Analytics', category: 'Analytics', description: 'Statutory compliance KPI overview, failure hotspots, and executive audit summaries' },
   { id: 'fleet', label: 'Vehicles Catalog', category: 'Fleet & Assets', description: 'Fleet roadworthiness status, chassis, registration, and depot assignment' },
   { id: 'drivers', label: 'Drivers & Accounts', category: 'Operations', description: 'Driver directory, PIN resets, SPV multi-trip designations, and accounts' },
+  { id: 'truck_status', label: 'Truck Status (Puspakom / Workshop)', category: 'Operations', description: 'Mark trucks that are at Puspakom or in the workshop, so they are left out of the completion rate and the reports' },
   { id: 'operations', label: 'Manage Route, Depo, Region', category: 'Operations', description: 'Depot hubs, geographic regions, delivery route allocations, and master sync' },
   { id: 'history', label: 'Inspection Audit & Export', category: 'Audits & Security', description: 'Pre-trip log archive, digital certificates, fault records, and statutory PDF/Excel exports' },
   { id: 'qa_pattern', label: 'Driver QA & Mistake Patterns', category: 'Audits & Security', description: 'Inspection photo verification, wrong spare part / angle audit, false positive/negative analysis, and driver pattern reports' },
@@ -338,6 +330,10 @@ export interface FleetStats {
   todayPassCount: number;
   todayDefectCount: number;
   completionRate?: number;
+  /** Trucks that could be inspected (without Puspakom / workshop) */
+  expectedVehicles?: number;
+  puspakomVehicles?: number;
+  workshopVehicles?: number;
   selectedDate?: string;
   selectedBranch?: string;
   branchBreakdown?: Record<string, { total: number; ready: number; pending: number; grounded: number }>;
@@ -624,6 +620,9 @@ export interface DailyTrendPoint {
   defects: number;
   totalRoutes?: number;
   completedRoutes?: number;
+  /** Routes left out that day: truck at Puspakom / in the workshop (not in totalRoutes) */
+  puspakomRoutes?: number;
+  workshopRoutes?: number;
   complianceRate: number; // Route compliance %: (completedRoutes / totalRoutes) * 100
   defectRate?: number;     // Defect %: (defects / inspected) * 100
   score?: number;          // Combined score from route compliance & grounded vehicles/defects
@@ -634,8 +633,12 @@ export interface DepotRankingItem {
   depot: string;
   depotName: string;
   assignedVehicles: number;
+  /** Routes that could be inspected: without the ones below */
   totalRoutes: number;
   completedRoutes: number;
+  /** Not inspected because the truck was at Puspakom / in the workshop: left out of the rate */
+  puspakomRoutes: number;
+  workshopRoutes: number;
   totalInspections: number;
   passedCount: number;
   defectCount: number;
@@ -666,8 +669,12 @@ export interface DailyDepotMetric {
   depot: string;
   region?: string;
   assignedVehicles: number;
+  /** Routes that could be inspected: without the ones below */
   totalRoutes: number;
   completedRoutes: number;
+  /** Not inspected because the truck was at Puspakom / in the workshop: left out of the rate */
+  puspakomRoutes: number;
+  workshopRoutes: number;
   totalInspections: number;
   passedCount: number;
   defectCount: number;
@@ -684,7 +691,7 @@ export interface RouteDailyMetric {
   /** Route code, e.g. BL01 */
   route: string;
   assignedVehicles: string[];
-  status: 'Inspected' | 'Not inspected';
+  status: 'Inspected' | 'Not inspected' | 'In Puspakom' | 'In workshop';
   totalInspections: number;
   passedCount: number;
   defectCount: number;
@@ -699,6 +706,8 @@ export interface ExecutiveAnalyticsData {
     defectCount: number;
     totalRoutes: number;
     completedRoutes: number;
+    puspakomRoutes: number;
+    workshopRoutes: number;
     complianceRate: number; // based on: (completedRoutes / totalRoutes) * 100
     defectRate: number;     // based on: (defectCount / totalInspections) * 100
     complianceScore: number;// combined score from route compliance and grounded vehicles

@@ -19,6 +19,7 @@ import {
   DriverAuditedInspectionRef,
   getDriverDepots,
   isMultiDepotRole,
+  isSupervisor,
   parseAssignedDepots,
 } from '../src/types';
 import { INITIAL_VEHICLES, INITIAL_DRIVERS } from './seedData';
@@ -62,6 +63,8 @@ import {
   deleteRbacUser,
 } from './rbacService';
 import { DATA_DIR, UPLOADS_DIR } from './paths';
+import { getDailyLimitFor } from './dailyLimitStore';
+import { getOffRoadLookup } from './truckStatusStore';
 import {
   connectMssql,
   isMssqlConnected,
@@ -246,6 +249,8 @@ export function initStore() {
       console.log(`[Storage] Initialized store with starter vehicles, drivers, and inspection audits.`);
     }
 
+    if (renameDriverDesignations().length > 0) saveStore();
+
     // Initialize Master Operations Hierarchy (Regions, Depots, Routes)
     initOperationsStore(memoryStore.vehicles);
     linkAllVehiclesToOperations(memoryStore.vehicles);
@@ -367,6 +372,11 @@ export function initStore() {
               memoryStore.auditLogs = [];
             }
 
+            const renamed = renameDriverDesignations();
+            if (renamed.length > 0) {
+              await dbBulkSaveDrivers(renamed).catch((e) => console.error('[MSSQL Error] rename DRIVER to FEEDER:', e));
+            }
+
             console.log(`[MSSQL Sync] Successfully synchronized with SQL Server: ${memoryStore.vehicles.length} Vehicles, ${memoryStore.drivers.length} Drivers, ${memoryStore.inspections.length} Inspections.`);
             saveStore(true);
             invalidateFleetStatsCache();
@@ -383,6 +393,24 @@ export function initStore() {
   } catch (err) {
     console.error('[Storage Error]', err);
   }
+}
+
+/**
+ * The position DRIVER is called FEEDER now. Accounts that still have the old name are renamed when
+ * the data is loaded; inspections already done keep the position they were done with.
+ */
+function renameDriverDesignations(): Driver[] {
+  const changed = memoryStore.drivers.filter(d => String(d.designation || '').trim().toUpperCase() === 'DRIVER');
+  if (changed.length === 0) return changed;
+  changed.forEach(d => { d.designation = 'FEEDER'; });
+  addAuditLog({
+    eventType: 'DRIVER_DESIGNATION_RENAMED',
+    operator: 'System',
+    ip: '',
+    details: `${changed.length} driver account(s) changed from position DRIVER to FEEDER.`,
+    severity: 'info',
+  });
+  return changed;
 }
 
 // False while the start-up sync with SQL Server is still running. Scheduled emails wait for it,
@@ -531,6 +559,7 @@ export interface MaintenanceHoldProvider {
   releasedAt: (plate: string) => string | undefined;
 }
 let maintenanceHold: MaintenanceHoldProvider | null = null;
+export const isInMaintenance = (plate: string): boolean => Boolean(maintenanceHold?.held(normalizePlate(plate)));
 export function setMaintenanceHoldProvider(provider: MaintenanceHoldProvider | null) {
   maintenanceHold = provider;
   invalidateFleetStatsCache();
@@ -1491,13 +1520,6 @@ export function isSameDay(val1: any, val2: any = new Date()): boolean {
   }
 }
 
-// Helper to determine if a driver is a Supervisor (SPV / SUPERVISOR)
-export function isSupervisor(designation?: string | null): boolean {
-  if (!designation) return false;
-  const d = String(designation).trim().toUpperCase();
-  return d === 'SPV' || d.includes('SUPERVISOR') || d.includes('SPV');
-}
-
 // Get all inspections completed by driver today
 export function getDriverDailyInspections(driverIdentifier: string): InspectionRecord[] {
   if (!driverIdentifier) return [];
@@ -1523,9 +1545,11 @@ export function getDriverDailyInspection(driverId: string): InspectionRecord | n
   return list[0] || null;
 }
 
-// Check Driver Inspection Status with Role-Based Limits (Supervisor up to 3, others 1)
-export function getDriverInspectionStatus(driverId: string, customDesignation?: string): {
+// Check Driver Inspection Status against the limit of the driver's position (Inspection Limits setup)
+export function getDriverInspectionStatus(driverId: string): {
   isSupervisor: boolean;
+  canRecheck: boolean;
+  designation: string;
   maxAllowed: number;
   currentCount: number;
   hasReachedLimit: boolean;
@@ -1533,15 +1557,16 @@ export function getDriverInspectionStatus(driverId: string, customDesignation?: 
   inspections: InspectionRecord[];
 } {
   const driver = getDriverByLogin(driverId);
-  const designation = customDesignation || driver?.designation || '';
-  const isSpv = isSupervisor(designation);
-  const maxAllowed = isSpv ? 3 : 1;
+  const designation = driver?.designation || '';
+  const { perDay: maxAllowed, recheck: canRecheck } = getDailyLimitFor(designation);
   const todayInspections = getDriverDailyInspections(driverId);
   const currentCount = todayInspections.length;
   const hasReachedLimit = currentCount >= maxAllowed;
 
   return {
-    isSupervisor: isSpv,
+    isSupervisor: isSupervisor(designation),
+    canRecheck,
+    designation,
     maxAllowed,
     currentCount,
     hasReachedLimit,
@@ -1562,33 +1587,29 @@ export function getVehicleDailyInspection(vehicleNo: string): InspectionRecord |
   return existing || null;
 }
 
+export function dailyLimitMessage(name: string, designation: string, done: number, max: number): string {
+  return `Daily Inspection Limit Reached: ${name}${designation ? ` (${designation})` : ''} has already done ${done} of ${max} inspection${max === 1 ? '' : 's'} allowed today.`;
+}
+
 // Inspection APIs
 export function addInspection(inspectionData: Omit<InspectionRecord, 'id' | 'timestamp' | 'formattedDate'>): InspectionRecord {
   const todayStr = getCalendarDateString(new Date());
 
   const driver = getDriverByLogin(inspectionData.driverId);
-  const designation = inspectionData.driverDesignation || driver?.designation || '';
-  const isSpv = isSupervisor(designation);
-  const maxAllowed = isSpv ? 3 : 1;
+  // The account's own designation decides, never what the phone sent
+  const designation = driver?.designation || inspectionData.driverDesignation || '';
+  const { perDay: maxAllowed, recheck } = getDailyLimitFor(designation);
   const todayDriverInspections = getDriverDailyInspections(inspectionData.driverId);
 
-  // 1. Enforce driver daily inspection limit:
-  // Supervisor: up to 3 inspections per calendar day
-  // Regular drivers: strictly 1 inspection per calendar day
+  // 1. Enforce the daily limit of the driver's position (Drivers & Accounts → Inspection Limits)
   if (todayDriverInspections.length >= maxAllowed) {
-    if (isSpv) {
-      throw new Error(`Supervisor Daily Limit Reached: Supervisor ${inspectionData.driverName || inspectionData.driverId} has reached the maximum daily limit of 3 vehicle inspections for date ${todayStr}.`);
-    } else {
-      const first = todayDriverInspections[0];
-      throw new Error(`Daily Inspection Limit Reached: Driver ${inspectionData.driverName || inspectionData.driverId} has already completed daily inspection for date ${todayStr} (Cert #${first?.id || 'DONE'}) for vehicle ${first?.vehicleNo || inspectionData.vehicleNo}. Each driver is restricted to 1 vehicle inspection per calendar day.`);
-    }
+    throw new Error(dailyLimitMessage(inspectionData.driverName || inspectionData.driverId, designation, todayDriverInspections.length, maxAllowed));
   }
 
   // 2. Enforce vehicle check:
-  // Regular drivers cannot inspect a truck already inspected today.
-  // Supervisors CAN inspect/re-inspect/audit vehicles (up to their 3 daily inspections quota).
+  // A truck already inspected today can only be inspected again by a position that may re-inspect (SPV by default)
   const existingVehicleToday = getVehicleDailyInspection(inspectionData.vehicleNo);
-  if (existingVehicleToday && !isSpv) {
+  if (existingVehicleToday && !recheck) {
     throw new Error(`Vehicle Already Inspected Today: Truck ${inspectionData.vehicleNo} has already completed daily inspection for date ${todayStr} (Cert #${existingVehicleToday.id}) by driver ${existingVehicleToday.driverName || existingVehicleToday.driverId}. Each truck is limited to 1 inspection per calendar day.`);
   }
 
@@ -2629,7 +2650,11 @@ export function getUninspectedDriversReport(filters?: {
   }
 
   if (desigFilter) {
-    activeDrivers = activeDrivers.filter(d => (d.designation || '').toUpperCase().includes(desigFilter));
+    // SPV means every kind of supervisor; any other position is exact (FEEDER is not SPARE FEEDER)
+    activeDrivers = activeDrivers.filter(d => {
+      const own = (d.designation || '').trim().toUpperCase();
+      return desigFilter === 'SPV' ? own.includes('SPV') : own === desigFilter;
+    });
   }
 
   if (searchFilter) {
@@ -2693,7 +2718,7 @@ export function getUninspectedDriversReport(filters?: {
       name: drv.name,
       depot: getDriverDepots(drv).join(', '),
       depotName: drv.depotName || drv.depot,
-      designation: drv.designation || 'DRIVER',
+      designation: drv.designation || 'FEEDER',
       phone: drv.phone || '',
       status: drv.status || 'A',
       totalDays: dateList.length,
@@ -3108,18 +3133,21 @@ export function getFleetStats(filters?: { branch?: string; date?: string; route?
   let pendingVehicles = 0;
   let groundedVehicles = 0;
   let inspectedCount = 0;
+  let puspakomVehicles = 0;
+  let workshopVehicles = 0;
+  const offRoad = getOffRoadLookup();
   let passedInspections = 0;
   let failedInspections = 0;
 
   const pendingVehicleList: Vehicle[] = [];
 
   // Group by depot
-  const depotStatsMap: Record<string, { total: number; inspected: number; pending: number; passed: number; defects: number }> = {};
+  const depotStatsMap: Record<string, { total: number; inspected: number; pending: number; passed: number; defects: number; offRoad: number }> = {};
 
   filteredVehicles.forEach(v => {
     const br = v.branch || 'OTHER';
     if (!depotStatsMap[br]) {
-      depotStatsMap[br] = { total: 0, inspected: 0, pending: 0, passed: 0, defects: 0 };
+      depotStatsMap[br] = { total: 0, inspected: 0, pending: 0, passed: 0, defects: 0, offRoad: 0 };
     }
     depotStatsMap[br].total++;
 
@@ -3139,6 +3167,11 @@ export function getFleetStats(filters?: { branch?: string; date?: string; route?
         failedInspections++;
         depotStatsMap[br].defects++;
       }
+    } else if (offRoad(plateKey, selectedDate)) {
+      // At Puspakom or in the workshop that day (Truck Status): can not be inspected, so it is not pending
+      if (offRoad(plateKey, selectedDate) === 'PUSPAKOM') puspakomVehicles++;
+      else workshopVehicles++;
+      depotStatsMap[br].offRoad++;
     } else {
       // Case 2: No inspection completed on selectedDate
       // If the vehicle was previously grounded for unresolved defects, count as Grounded
@@ -3158,8 +3191,10 @@ export function getFleetStats(filters?: { branch?: string; date?: string; route?
     }
   });
 
-  const completionRate = totalFilteredVehicles > 0
-    ? Math.round((inspectedCount / totalFilteredVehicles) * 1000) / 10
+  // Trucks at Puspakom / in the workshop are not part of the calculation
+  const expectedVehicles = totalFilteredVehicles - puspakomVehicles - workshopVehicles;
+  const completionRate = expectedVehicles > 0
+    ? Math.round((inspectedCount / expectedVehicles) * 1000) / 10
     : 0;
 
   const depotBreakdown = Object.entries(depotStatsMap).map(([branch, data]) => ({
@@ -3169,7 +3204,7 @@ export function getFleetStats(filters?: { branch?: string; date?: string; route?
     pending: data.pending,
     passed: data.passed,
     defects: data.defects,
-    completionRate: data.total > 0 ? Math.round((data.inspected / data.total) * 1000) / 10 : 0,
+    completionRate: data.total - data.offRoad > 0 ? Math.round((data.inspected / (data.total - data.offRoad)) * 1000) / 10 : 0,
   })).sort((a, b) => b.total - a.total);
 
   const statsResult = {
@@ -3181,6 +3216,9 @@ export function getFleetStats(filters?: { branch?: string; date?: string; route?
     totalDrivers: memoryStore.drivers.length,
     todayInspections: inspectedCount,
     inspectedCount,
+    expectedVehicles,
+    puspakomVehicles,
+    workshopVehicles,
     totalFleet: totalFilteredVehicles,
     todayPassCount: passedInspections,
     todayDefectCount: failedInspections,
@@ -3411,7 +3449,8 @@ export function getExecutiveAnalytics(filters?: {
     vehicles,
     memoryStore.drivers,
     routes,
-    filters
+    filters,
+    getOffRoadLookup()
   );
 }
 

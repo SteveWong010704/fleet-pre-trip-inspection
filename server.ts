@@ -26,7 +26,6 @@ import {
   getDriverDailyInspection,
   getDriverDailyInspections,
   getDriverInspectionStatus,
-  isSupervisor,
   getVehicleDailyInspection,
   getInspections,
   addInspection,
@@ -123,6 +122,7 @@ import { registerDriverRoutes } from './server/routes/drivers';
 import { registerInspectionRoutes } from './server/routes/inspections';
 import { UPLOADS_DIR } from './server/paths';
 import { registerMaintenanceRoutes } from './server/routes/maintenance';
+import { registerTruckStatusRoutes } from './server/routes/truckStatus';
 import { registerPreviewRoutes } from './server/routes/preview';
 
 
@@ -556,7 +556,7 @@ export async function buildApp() {
     }
   });
 
-  // Check driver daily inspection status (Supervisor up to 3, others 1)
+  // Check driver daily inspection status (limit set per position)
   app.get('/api/drivers/daily-check/:driverId', (req, res) => {
     try {
       const status = getDriverInspectionStatus(req.params.driverId);
@@ -567,6 +567,8 @@ export async function buildApp() {
         inspectionCount: status.currentCount,
         maxAllowed: status.maxAllowed,
         isSupervisor: status.isSupervisor,
+        canRecheck: status.canRecheck,
+        designation: status.designation,
         inspection: status.latestInspection,
         inspections: status.inspections,
       });
@@ -641,6 +643,7 @@ export async function buildApp() {
 
   registerInspectionRoutes(app);
   registerMaintenanceRoutes(app);
+  registerTruckStatusRoutes(app);
   if (SERVERLESS) registerPreviewRoutes(app);
 
   // Wipe entire fleet database (Admin & Master Password protected)

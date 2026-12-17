@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Driver, Vehicle, InspectionRecord, isSupervisor } from '../../types';
+import { Driver, Vehicle, InspectionRecord } from '../../types';
 import { loginDriver, checkDriverDailyInspection, checkVehicleDailyInspection } from '../../lib/api';
 import { UserCheck, ShieldAlert, KeyRound, User, ArrowRight, RefreshCw, AlertCircle, Truck, ShieldCheck, CheckCircle2 } from 'lucide-react';
 
@@ -16,6 +16,7 @@ export const DriverAuth: React.FC<DriverAuthProps> = ({ onAuthenticated, activeD
   const [errorMsg, setErrorMsg] = useState<string>('');
   const [isAuthenticating, setIsAuthenticating] = useState<boolean>(false);
   const [alreadyInspectedRecord, setAlreadyInspectedRecord] = useState<InspectionRecord | null>(null);
+  const [dailyMax, setDailyMax] = useState<number>(1);
   const [vehicleInspectedRecord, setVehicleInspectedRecord] = useState<InspectionRecord | null>(null);
   const [checkingVehicle, setCheckingVehicle] = useState<boolean>(false);
   const [driverCount, setDriverCount] = useState<number | null>(null);
@@ -64,35 +65,25 @@ export const DriverAuth: React.FC<DriverAuthProps> = ({ onAuthenticated, activeD
     try {
       const res = await loginDriver(loginId.trim(), password.trim());
       if (res.success && res.driver) {
-        const isSpv = isSupervisor(res.driver.designation);
+        // The limit and the re-inspect right come from the server (Inspection Limits setup)
+        const dailyCheck = await checkDriverDailyInspection(res.driver.loginId);
 
         // If bound truck has already been inspected today:
-        // Regular drivers blocked; Supervisors permitted to inspect/audit up to 3 times/day
-        if (boundVehicle?.vehicleNo && !isSpv) {
+        // only a position that may re-inspect (SPV by default) can go on
+        if (boundVehicle?.vehicleNo && !dailyCheck.canRecheck) {
           const vCheck = await checkVehicleDailyInspection(boundVehicle.vehicleNo);
           if (vCheck.hasInspectedToday && vCheck.inspection) {
             setVehicleInspectedRecord(vCheck.inspection);
-            setErrorMsg(`Inspection Blocked: Truck ${boundVehicle.vehicleNo} has already completed daily inspection today (${vCheck.inspection.id}) by driver ${vCheck.inspection.driverName}. Regular drivers cannot inspect this truck again today.`);
+            setErrorMsg(`Inspection Blocked: Truck ${boundVehicle.vehicleNo} has already completed daily inspection today (${vCheck.inspection.id}) by driver ${vCheck.inspection.driverName}. Please scan another truck.`);
             setIsAuthenticating(false);
             return;
           }
         }
 
-        // Check driver daily inspection quota (Supervisor up to 3, others 1)
-        const dailyCheck = await checkDriverDailyInspection(res.driver.loginId);
-        const maxAllowed = isSpv ? 3 : 1;
-        const currentCount = dailyCheck.inspectionCount || 0;
-        const hasReachedLimit = dailyCheck.hasReachedLimit !== undefined
-          ? dailyCheck.hasReachedLimit
-          : (isSpv ? currentCount >= 3 : dailyCheck.hasInspectedToday);
-
-        if (hasReachedLimit && dailyCheck.inspection) {
+        if (dailyCheck.hasReachedLimit && dailyCheck.inspection) {
           setAlreadyInspectedRecord(dailyCheck.inspection);
-          if (isSpv) {
-            setErrorMsg(`Supervisor Daily Limit Reached: Supervisor ${res.driver.name} has completed all 3 daily inspections for today (${currentCount}/3).`);
-          } else {
-            setErrorMsg(`Daily Inspection Limit Reached: Driver ${res.driver.name} has already completed an inspection today (${dailyCheck.inspection.id}) for vehicle ${dailyCheck.inspection.vehicleNo}. Regular drivers are restricted to 1 inspection per day.`);
-          }
+          setDailyMax(dailyCheck.maxAllowed || 1);
+          setErrorMsg(`Daily Inspection Limit Reached: ${res.driver.name} has done ${dailyCheck.inspectionCount} of ${dailyCheck.maxAllowed} inspections allowed today.`);
           setIsAuthenticating(false);
           return;
         }
@@ -191,10 +182,10 @@ export const DriverAuth: React.FC<DriverAuthProps> = ({ onAuthenticated, activeD
             <AlertCircle className="w-5 h-5 text-amber-600 flex-shrink-0 mt-0.5" />
             <div className="space-y-1">
               <div className="font-bold text-amber-950 text-xs">
-                Daily Inspection Limit Reached: 1 Inspection Per Day
+                Daily Inspection Limit Reached: {dailyMax} Inspection{dailyMax === 1 ? '' : 's'} Per Day
               </div>
               <p className="text-[11px] text-amber-800 leading-relaxed">
-                You have already submitted a daily inspection today for truck <strong>{alreadyInspectedRecord.vehicleNo}</strong> (Cert: <code>{alreadyInspectedRecord.id}</code>). Each driver is restricted to one vehicle inspection per day.
+                You have done all the inspections allowed for your position today. The last one was for truck <strong>{alreadyInspectedRecord.vehicleNo}</strong> (Cert: <code>{alreadyInspectedRecord.id}</code>).
               </p>
             </div>
           </div>
@@ -298,7 +289,7 @@ export const DriverAuth: React.FC<DriverAuthProps> = ({ onAuthenticated, activeD
         </form>
 
         <div className="text-center text-[11px] text-slate-400 border-t border-slate-100 pt-3">
-          <span>Commercial Vehicle Pre-Trip Safety Standard • 1 Inspection Per Truck/Driver Per Day</span>
+          <span>Commercial Vehicle Pre-Trip Safety Standard • 1 Inspection Per Truck Per Day</span>
         </div>
       </div>
     </div>

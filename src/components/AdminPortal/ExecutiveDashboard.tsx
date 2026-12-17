@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import { allRoutesOut } from '../../lib/truckStatusModel';
 import {
   TrendingUp,
   Award,
@@ -199,11 +200,13 @@ export const ExecutiveDashboard: React.FC = () => {
 
     const totalRoutes = dayRows.reduce((acc, r) => acc + (r.totalRoutes || 0), 0);
     const completedRoutes = dayRows.reduce((acc, r) => acc + (r.completedRoutes || 0), 0);
+    const puspakomRoutes = dayRows.reduce((acc, r) => acc + (r.puspakomRoutes || 0), 0);
+    const workshopRoutes = dayRows.reduce((acc, r) => acc + (r.workshopRoutes || 0), 0);
     const totalInspections = dayRows.reduce((acc, r) => acc + (r.totalInspections || 0), 0);
     const passedCount = dayRows.reduce((acc, r) => acc + (r.passedCount || 0), 0);
     const defectCount = dayRows.reduce((acc, r) => acc + (r.defectCount || 0), 0);
     const groundedVehicles = dayRows.reduce((acc, r) => acc + (r.groundedVehicles || 0), 0);
-    const complianceRate = totalRoutes > 0 ? Number(((completedRoutes / totalRoutes) * 100).toFixed(1)) : 0;
+    const complianceRate = totalRoutes > 0 ? Number(((completedRoutes / totalRoutes) * 100).toFixed(1)) : 100;
     const defectRate = totalInspections > 0 ? Number(((defectCount / totalInspections) * 100).toFixed(1)) : 0;
     const avgScore = Number((dayRows.reduce((acc, r) => acc + (r.score || 0), 0) / dayRows.length).toFixed(1));
 
@@ -213,6 +216,8 @@ export const ExecutiveDashboard: React.FC = () => {
       depotsCount: dayRows.length,
       totalRoutes,
       completedRoutes,
+      puspakomRoutes,
+      workshopRoutes,
       complianceRate,
       totalInspections,
       passedCount,
@@ -484,12 +489,12 @@ export const ExecutiveDashboard: React.FC = () => {
               </div>
               <div className="mt-2 flex items-baseline gap-2">
                 <span className="text-3xl font-extrabold font-mono tracking-tight text-slate-900 tabular-nums">
-                  {data.summary.complianceRate}%
+                  {allRoutesOut(data.summary) ? '–' : `${data.summary.complianceRate}%`}
                 </span>
                 <span className={`text-xs font-bold font-mono px-1.5 py-0.5 rounded ${
                   data.summary.complianceRate >= 95 ? 'text-emerald-700 bg-emerald-50' : 'text-amber-700 bg-amber-50'
                 }`}>
-                  {data.summary.complianceRate >= 95 ? 'Meets Target' : 'Needs Action'}
+                  {allRoutesOut(data.summary) ? 'All trucks out' : data.summary.complianceRate >= 95 ? 'Meets Target' : 'Needs Action'}
                 </span>
               </div>
               <div className="mt-2 text-xs text-slate-500 flex items-center justify-between">
@@ -498,6 +503,11 @@ export const ExecutiveDashboard: React.FC = () => {
                   {data.summary.completedRoutes} / {data.summary.totalRoutes} routes
                 </span>
               </div>
+              {data.summary.puspakomRoutes + data.summary.workshopRoutes > 0 && (
+                <div className="mt-1 text-xs text-slate-500" data-testid="off-road-summary">
+                  Not counted: {data.summary.puspakomRoutes} in Puspakom, {data.summary.workshopRoutes} in workshop
+                </div>
+              )}
             </div>
 
             {/* Card 2: Composite Score */}
@@ -843,6 +853,8 @@ export const ExecutiveDashboard: React.FC = () => {
                       <th className="py-2.5 px-2.5">Depot Hub</th>
                       <th className="py-2.5 px-2 text-right">Fleet</th>
                       <th className="py-2.5 px-2.5 text-right">Routes Done</th>
+                      <th className="py-2.5 px-2.5 text-right">In Puspakom</th>
+                      <th className="py-2.5 px-2.5 text-right">In workshop</th>
                       <th className="py-2.5 px-2.5 text-right">Compliance Rate</th>
                       <th className="py-2.5 px-2.5 text-right">Grounded</th>
                       <th className="py-2.5 px-2.5 text-right">Defect Rate</th>
@@ -876,10 +888,12 @@ export const ExecutiveDashboard: React.FC = () => {
                             <span className="font-bold text-slate-900">{d.completedRoutes}</span>
                             <span className="text-slate-400 text-[10px]"> / {d.totalRoutes}</span>
                           </td>
+                          <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-700">{d.puspakomRoutes}</td>
+                          <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-700">{d.workshopRoutes}</td>
                           <td className="py-2.5 px-2.5 text-right font-mono tabular-nums font-bold">
                             <div className="flex items-center justify-end gap-1.5">
                               <span className={d.complianceRate >= 95 ? 'text-emerald-700' : d.complianceRate >= 88 ? 'text-blue-700' : 'text-amber-700'}>
-                                {d.complianceRate}%
+                                {allRoutesOut(d) ? '–' : `${d.complianceRate}%`}
                               </span>
                             </div>
                           </td>
@@ -898,7 +912,7 @@ export const ExecutiveDashboard: React.FC = () => {
                             </span>
                           </td>
                           <td className="py-2.5 px-2.5 text-right font-mono font-extrabold tabular-nums text-slate-900">
-                            {d.complianceScore}
+                            {allRoutesOut(d) ? '–' : d.complianceScore}
                           </td>
                           <td className="py-2.5 px-2.5 text-center">
                             <span className={`inline-block text-[10px] font-bold px-2 py-0.5 rounded font-mono ${
@@ -906,7 +920,7 @@ export const ExecutiveDashboard: React.FC = () => {
                               d.statusTier === 'Compliant' ? 'bg-blue-50 text-blue-800 border border-blue-200' :
                               'bg-amber-50 text-amber-800 border border-amber-200'
                             }`}>
-                              {d.statusTier}
+                              {allRoutesOut(d) ? 'All trucks out' : d.statusTier}
                             </span>
                           </td>
                         </tr>
@@ -1139,8 +1153,15 @@ export const ExecutiveDashboard: React.FC = () => {
                     <span className={`font-bold px-1.5 py-0.5 rounded text-[11px] ${
                       selectedDaySummary.complianceRate >= 95 ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
                     }`}>
-                      {selectedDaySummary.complianceRate}%
+                      {allRoutesOut(selectedDaySummary) ? '–' : `${selectedDaySummary.complianceRate}%`}
                     </span>
+                  </div>
+
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-slate-500">In Puspakom:</span>
+                    <span className="font-bold text-slate-900">{selectedDaySummary.puspakomRoutes}</span>
+                    <span className="text-slate-500 ml-2">In workshop:</span>
+                    <span className="font-bold text-slate-900">{selectedDaySummary.workshopRoutes}</span>
                   </div>
 
                   <div className="flex items-center gap-1.5">
@@ -1187,6 +1208,9 @@ export const ExecutiveDashboard: React.FC = () => {
                     <th className="py-2.5 px-2">Depot Hub</th>
                     <th className="py-2.5 px-2 text-right">Fleet</th>
                     <th className="py-2.5 px-2 text-right">Routes Done</th>
+                    <th className="py-2.5 px-2 text-right">In Puspakom</th>
+                    <th className="py-2.5 px-2 text-right">In workshop</th>
+                    <th className="py-2.5 px-2 text-right">Not Done</th>
                     <th className="py-2.5 px-2.5 text-right">Compliance Rate</th>
                     <th className="py-2.5 px-2 text-right">Inspections</th>
                     <th className="py-2.5 px-2 text-right">Grounded</th>
@@ -1215,6 +1239,9 @@ export const ExecutiveDashboard: React.FC = () => {
                           <span className="font-bold text-slate-900">{m.completedRoutes}</span>
                           <span className="text-slate-400 text-[10px]"> / {m.totalRoutes}</span>
                         </td>
+                        <td className="py-2.5 px-2 text-right font-mono tabular-nums text-slate-700">{m.puspakomRoutes}</td>
+                        <td className="py-2.5 px-2 text-right font-mono tabular-nums text-slate-700">{m.workshopRoutes}</td>
+                        <td className="py-2.5 px-2 text-right font-mono tabular-nums font-bold text-slate-900">{Math.max(0, m.totalRoutes - m.completedRoutes)}</td>
                         <td className="py-2.5 px-2.5 text-right font-mono font-bold tabular-nums">
                           <div className="flex items-center justify-end gap-1.5">
                             <div className="w-12 bg-slate-200 rounded-full h-1.5 overflow-hidden">
@@ -1228,7 +1255,7 @@ export const ExecutiveDashboard: React.FC = () => {
                               />
                             </div>
                             <span className={m.complianceRate >= 95 ? 'text-emerald-700' : m.complianceRate >= 88 ? 'text-blue-700' : 'text-amber-700'}>
-                              {m.complianceRate}%
+                              {allRoutesOut(m) ? '–' : `${m.complianceRate}%`}
                             </span>
                           </div>
                         </td>
@@ -1251,7 +1278,7 @@ export const ExecutiveDashboard: React.FC = () => {
                           </span>
                         </td>
                         <td className="py-2.5 px-2 text-right font-mono font-extrabold tabular-nums text-slate-900">
-                          {m.score}
+                          {allRoutesOut(m) ? '–' : m.score}
                         </td>
                         <td className="py-2.5 px-2.5 text-center">
                           <span className={`inline-block text-[10px] font-bold px-2 py-0.5 rounded font-mono ${
@@ -1259,7 +1286,7 @@ export const ExecutiveDashboard: React.FC = () => {
                             statusTier === 'Compliant' ? 'bg-blue-50 text-blue-800 border border-blue-200' :
                             'bg-amber-50 text-amber-800 border border-amber-200'
                           }`}>
-                            {statusTier}
+                            {allRoutesOut(m) ? 'All trucks out' : statusTier}
                           </span>
                         </td>
                       </tr>
@@ -1267,7 +1294,7 @@ export const ExecutiveDashboard: React.FC = () => {
                   })}
                   {paginatedDailyMetrics.length === 0 && (
                     <tr>
-                      <td colSpan={10} className="py-12 text-center text-slate-400">
+                      <td colSpan={13} className="py-12 text-center text-slate-400">
                         <div className="flex flex-col items-center justify-center gap-2">
                           <Calendar className="w-8 h-8 text-slate-300" />
                           <p className="font-semibold text-slate-600 text-sm">No daily depot records found</p>
