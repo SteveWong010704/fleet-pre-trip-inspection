@@ -740,7 +740,9 @@ export const UninspectedDriversAudit: React.FC<UninspectedDriversAuditProps> = (
               <option value="ALL">All Roles</option>
               <option value="SALESMAN">SALESMAN</option>
               <option value="SPV">SPV / Supervisor</option>
-              <option value="DRIVER">DRIVER</option>
+              <option value="FEEDER">FEEDER</option>
+              <option value="SPARE FEEDER">SPARE FEEDER</option>
+              <option value="FEEDER SPV">FEEDER SPV</option>
             </select>
           </div>
 

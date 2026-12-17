@@ -246,6 +246,8 @@ export interface DriverDailyCheckResponse {
   inspectionCount?: number;
   maxAllowed?: number;
   isSupervisor?: boolean;
+  /** May inspect a truck that was already inspected today */
+  canRecheck?: boolean;
   designation?: string;
   inspection?: InspectionRecord;
   inspections?: InspectionRecord[];
@@ -258,8 +260,9 @@ export async function checkDriverDailyInspection(driverId: string): Promise<Driv
     hasInspectedToday: data.hasInspectedToday ?? false,
     hasReachedLimit: data.hasReachedLimit ?? data.hasInspectedToday ?? false,
     inspectionCount: data.inspectionCount ?? 0,
-    maxAllowed: data.maxAllowed ?? (data.isSupervisor ? 3 : 1),
+    maxAllowed: data.maxAllowed ?? 1,
     isSupervisor: data.isSupervisor ?? false,
+    canRecheck: data.canRecheck ?? false,
     designation: data.designation,
     inspection: data.inspection,
     inspections: data.inspections,

@@ -3,7 +3,6 @@ import express from 'express';
 import path from 'path';
 import fs from 'fs';
 import crypto from 'crypto';
-import { createServer as createViteServer } from 'vite';
 import {
   initStore,
   saveStore,
@@ -27,7 +26,6 @@ import {
   getDriverDailyInspection,
   getDriverDailyInspections,
   getDriverInspectionStatus,
-  isSupervisor,
   getVehicleDailyInspection,
   getInspections,
   addInspection,
@@ -122,6 +120,10 @@ import { getClientVersion } from './server/http/version';
 import { registerVehicleRoutes } from './server/routes/vehicles';
 import { registerDriverRoutes } from './server/routes/drivers';
 import { registerInspectionRoutes } from './server/routes/inspections';
+import { UPLOADS_DIR } from './server/paths';
+import { registerMaintenanceRoutes } from './server/routes/maintenance';
+import { registerTruckStatusRoutes } from './server/routes/truckStatus';
+import { registerPreviewRoutes } from './server/routes/preview';
 
 
 function getCompressionMiddleware(): express.RequestHandler | null {
@@ -143,7 +145,11 @@ function getCompressionMiddleware(): express.RequestHandler | null {
   }
 }
 
-async function startServer() {
+/** A hosted preview (Vercel) runs the app as one function: no timers, no listening port, no Vite */
+const SERVERLESS = process.env.FPTI_SERVERLESS === '1';
+
+/** Builds the Express app with every API route. startServer() adds the web pages and the port. */
+export async function buildApp() {
   // Windows QuickEdit auto-mitigation to prevent console click freeze
   if (process.platform === 'win32') {
     try {
@@ -157,12 +163,13 @@ async function startServer() {
 
   // Initialize storage & automated rolling backup service
   initStore();
-  initBackupService();
-  // Daily missing-inspection emails (Malaysia time scheduler)
-  initEmailReports();
+  if (!SERVERLESS) {
+    initBackupService();
+    // Daily missing-inspection emails (Malaysia time scheduler)
+    initEmailReports();
+  }
 
   const app = express();
-  const PORT = Number(process.env.PORT) || 3000;
 
   // Security hardening: hide Express identity
   app.disable('x-powered-by');
@@ -261,7 +268,7 @@ async function startServer() {
   // User manual screenshots (public/manual), shown in the User Manual tab
   app.use('/manual', express.static(path.join(process.cwd(), 'public', 'manual'), { maxAge: '1d', etag: true, fallthrough: false }));
   // Static uploads directory with caching headers to eliminate redundant image re-downloads
-  const uploadsDir = path.join(process.cwd(), 'uploads');
+  const uploadsDir = UPLOADS_DIR;
   if (!fs.existsSync(uploadsDir)) {
     try {
       fs.mkdirSync(uploadsDir, { recursive: true });
@@ -549,7 +556,7 @@ async function startServer() {
     }
   });
 
-  // Check driver daily inspection status (Supervisor up to 3, others 1)
+  // Check driver daily inspection status (limit set per position)
   app.get('/api/drivers/daily-check/:driverId', (req, res) => {
     try {
       const status = getDriverInspectionStatus(req.params.driverId);
@@ -560,6 +567,8 @@ async function startServer() {
         inspectionCount: status.currentCount,
         maxAllowed: status.maxAllowed,
         isSupervisor: status.isSupervisor,
+        canRecheck: status.canRecheck,
+        designation: status.designation,
         inspection: status.latestInspection,
         inspections: status.inspections,
       });
@@ -633,6 +642,9 @@ async function startServer() {
   registerDriverRoutes(app);
 
   registerInspectionRoutes(app);
+  registerMaintenanceRoutes(app);
+  registerTruckStatusRoutes(app);
+  if (SERVERLESS) registerPreviewRoutes(app);
 
   // Wipe entire fleet database (Admin & Master Password protected)
   app.post('/api/storage/clear-all', requireAdmin, requireSecurityPassword, (req, res) => {
@@ -867,8 +879,16 @@ async function startServer() {
     });
   });
 
+  return app;
+}
+
+async function startServer() {
+  const app = await buildApp();
+  const PORT = Number(process.env.PORT) || 3000;
+
   // --- Vite & Client Frontend Serving ---
   if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
@@ -947,6 +967,8 @@ async function startServer() {
   });
 }
 
-startServer().catch(err => {
-  console.error('Fatal Server Boot Error:', err);
-});
+if (!SERVERLESS) {
+  startServer().catch(err => {
+    console.error('Fatal Server Boot Error:', err);
+  });
+}

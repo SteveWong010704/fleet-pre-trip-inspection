@@ -4,6 +4,7 @@ import crypto from 'crypto';
 import { InspectionRecord, AuditLog } from '../src/types';
 import { logger } from './logger';
 import { klDateTimeSeconds } from '../src/lib/klTime';
+import { DATA_DIR, UPLOADS_DIR, BACKUPS_FALLBACK_DIR, WRITABLE_ROOT } from './paths';
 
 // Safe dynamic loader for AdmZip so server never crashes if user hasn't run npm install adm-zip yet
 export function getAdmZip(): any {
@@ -80,7 +81,7 @@ export function getBackupRootDir(): string {
     }
   }
 
-  const fallbackDir = path.join(process.cwd(), 'backups');
+  const fallbackDir = BACKUPS_FALLBACK_DIR;
   if (!fs.existsSync(fallbackDir)) {
     fs.mkdirSync(fallbackDir, { recursive: true });
   }
@@ -249,7 +250,7 @@ export function performDailyBackup(reason: string = 'scheduled'): Promise<DailyB
 
 async function runDailyBackup(reason: string): Promise<DailyBackupResult> {
   const rootDir = getBackupRootDir();
-  const storeSource = path.join(process.cwd(), 'data', 'fleet_store.json');
+  const storeSource = path.join(DATA_DIR, 'fleet_store.json');
 
   if (!(await pathExists(storeSource))) {
     return {
@@ -446,7 +447,7 @@ async function runDailyBackup(reason: string): Promise<DailyBackupResult> {
               return null;
             }
           } else if (photoUrl.startsWith('/uploads/')) {
-            const localSrc = path.join(process.cwd(), photoUrl.replace(/^\//, ''));
+            const localSrc = path.join(WRITABLE_ROOT, photoUrl.replace(/^\//, ''));
             try {
               return await fsp.readFile(localSrc);
             } catch {
@@ -534,14 +535,24 @@ async function runDailyBackup(reason: string): Promise<DailyBackupResult> {
 
       // 4b. Checklist Manager: published checklist, draft, versions and uploaded sample photos
       try {
-        const checklistFile = path.join(process.cwd(), 'data', 'checklist_config.json');
+        const checklistFile = path.join(DATA_DIR, 'checklist_config.json');
         if (await pathExists(checklistFile)) {
           await fsp.copyFile(checklistFile, path.join(dayFolder, 'checklist_config.json'));
         }
         // Email report settings, holidays and send log
-        const emailFile = path.join(process.cwd(), 'data', 'email_reports.json');
+        const emailFile = path.join(DATA_DIR, 'email_reports.json');
         if (await pathExists(emailFile)) {
           await fsp.copyFile(emailFile, path.join(dayFolder, 'email_reports.json'));
+        }
+        // Regions / depots / routes, and Maintenance (jobs, stock, outlets, vendors)
+        for (const name of ['master_regions.json', 'master_depots.json', 'master_routes.json', 'maintenance.json', 'truck_status.json', 'inspection_limits.json']) {
+          const f = path.join(DATA_DIR, name);
+          if (await pathExists(f)) await fsp.copyFile(f, path.join(dayFolder, name));
+        }
+        // Maintenance attachments: quotations, reports, before / after photos
+        const maintUploads = path.join(UPLOADS_DIR, 'maintenance');
+        if (await pathExists(maintUploads)) {
+          await fsp.cp(maintUploads, path.join(dayFolder, 'maintenance_files'), { recursive: true });
         }
         const samplePhotoDir = path.join(process.cwd(), 'public', 'sample-photos', 'cms');
         if (await pathExists(samplePhotoDir)) {
@@ -853,7 +864,7 @@ export async function restoreFromBackupZip(zipBuffer: Buffer, originalFilename?:
   const zip = new AdmZipClass(zipBuffer);
   const zipEntries = zip.getEntries();
   const rootDir = getBackupRootDir();
-  const uploadsDir = path.join(process.cwd(), 'uploads');
+  const uploadsDir = UPLOADS_DIR;
   if (!fs.existsSync(uploadsDir)) {
     fs.mkdirSync(uploadsDir, { recursive: true });
   }

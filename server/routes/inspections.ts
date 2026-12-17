@@ -1,10 +1,12 @@
 import express from 'express';
+import { issuesFromInspection } from '../maintenance/service';
 import {
   hasVehicles, getVehicleByPlate, getDriverByLogin, getDriverDailyInspections,
-  isSupervisor, getVehicleDailyInspection, getInspections, addInspection, waitForInspectionPhotos,
+  dailyLimitMessage, getVehicleDailyInspection, getInspections, addInspection, waitForInspectionPhotos,
   bulkImportInspections, clearAllInspections, updateInspectionPhotoQa,
   getDriverQaPatternReport, getUninspectedDriversReport, seedSampleDriverQaAudits,
 } from '../storage';
+import { getDailyLimitFor } from '../dailyLimitStore';
 import { requireAuth, requireAdmin, requireSecurityPassword, type AuthTokenPayload } from '../http/security';
 
 export function registerInspectionRoutes(app: express.Express) {
@@ -32,15 +34,16 @@ export function registerInspectionRoutes(app: express.Express) {
         }
       }
 
-      // Anti-Replay & Duplicate Inspection Defense (Supervisor up to 3, others 1):
+      // Anti-Replay & Duplicate Inspection Defense: the limit of the driver's position (Inspection Limits)
       const driverObj = getDriverByLogin(authUser.sub) || getDriverByLogin(inspectionData.driverId);
-      const isSpv = isSupervisor(inspectionData.driverDesignation || driverObj?.designation);
-      const maxAllowed = isSpv ? 3 : 1;
+      // The account's own designation decides, never what the phone sent
+      const designation = driverObj?.designation || inspectionData.driverDesignation || '';
+      const { perDay: maxAllowed, recheck } = getDailyLimitFor(designation);
 
       // 1. Has vehicle already completed inspection today?
-      // (Regular drivers blocked; Supervisors permitted to audit/re-inspect up to their 3 limit)
+      // (only a position that may re-inspect, SPV by default, can do it again)
       const existingVehicle = getVehicleDailyInspection(inspectionData.vehicleNo);
-      if (existingVehicle && !isSpv) {
+      if (existingVehicle && !recheck) {
         return res.status(409).json({
           success: false,
           message: `Vehicle Already Inspected Today: Truck ${inspectionData.vehicleNo} has already completed daily inspection today (${existingVehicle.id}) by ${existingVehicle.driverName}. Each truck can only be inspected once per day.`,
@@ -48,24 +51,15 @@ export function registerInspectionRoutes(app: express.Express) {
         });
       }
 
-      // 2. Has driver already completed allowed inspections today? (Supervisor up to 3, others 1)
+      // 2. Has driver already completed the allowed inspections today?
       if (authUser.role === 'driver') {
         const todayDriverInspections = getDriverDailyInspections(authUser.sub);
         if (todayDriverInspections.length >= maxAllowed) {
-          if (isSpv) {
-            return res.status(409).json({
-              success: false,
-              message: `Supervisor Daily Limit Reached: Supervisor ${authUser.name} has already completed the maximum limit of 3 daily inspections today.`,
-              existingInspection: todayDriverInspections[0],
-            });
-          } else {
-            const first = todayDriverInspections[0];
-            return res.status(409).json({
-              success: false,
-              message: `Driver Daily Limit Reached: Driver ${authUser.name} has already completed an inspection today (${first?.id || 'DONE'}) for vehicle ${first?.vehicleNo || inspectionData.vehicleNo}. Each driver is restricted to 1 vehicle inspection per calendar day.`,
-              existingInspection: first,
-            });
-          }
+          return res.status(409).json({
+            success: false,
+            message: dailyLimitMessage(authUser.name, designation, todayDriverInspections.length, maxAllowed),
+            existingInspection: todayDriverInspections[0],
+          });
         }
       }
 
@@ -82,6 +76,8 @@ export function registerInspectionRoutes(app: express.Express) {
       }
 
       const created = addInspection(inspectionData);
+      // Failed items become defects in Maintenance (never blocks the inspection itself)
+      try { issuesFromInspection(created); } catch (e) { console.error('[Maintenance] could not record defects:', e); }
       // Reply only once the photos are on disk (they are written without blocking the server)
       await waitForInspectionPhotos(created);
       res.json({ success: true, inspection: created });

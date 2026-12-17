@@ -4,6 +4,7 @@ import { Driver, Vehicle, InspectionCheckItem, InspectionPhoto, InspectionRecord
 import { Navbar } from './components/Navbar';
 import { DriverAuth } from './components/DriverApp/DriverAuth';
 import { QrVehicleConfirm } from './components/DriverApp/QrVehicleConfirm';
+import { LorryMoveCard } from './components/DriverApp/LorryMoveCard';
 import { Checklist10Points } from './components/DriverApp/Checklist10Points';
 import { DeclarationAndSubmit } from './components/DriverApp/DeclarationAndSubmit';
 import { InspectionCertificate } from './components/DriverApp/InspectionCertificate';
@@ -22,11 +23,14 @@ import { ChecklistManager } from './components/AdminPortal/ChecklistManager';
 import { EmailReports } from './components/AdminPortal/EmailReports';
 import { DriverQaPatternReport } from './components/AdminPortal/DriverQaPatternReport';
 import { UserManual } from './components/AdminPortal/UserManual';
+import { MaintenanceHub } from './components/AdminPortal/Maintenance/MaintenanceHub';
+import { TruckStatus } from './components/AdminPortal/TruckStatus';
+import { PreviewBanner } from './components/PreviewBanner';
 import { fetchVehicleByPlate, checkDriverDailyInspection, checkVehicleDailyInspection, clearAuthToken, setActiveAuthRole } from './lib/api';
 import { syncPublicBaseUrlFromServer } from './lib/publicUrl';
 import { loadResolvedChecklist, builtInResolvedChecklist } from './lib/checklistClient';
 import { createInspectionItems, type ResolvedChecklist } from './lib/checklistModel';
-import { Smartphone, LayoutDashboard, Truck, ClipboardList, Send, FileCheck, ArrowLeft, ArrowRight, ShieldCheck, Users, AlertTriangle, HardDrive, TrendingUp, Route, UserCheck, AlertOctagon, ListChecks, Mail, BookOpen } from 'lucide-react';
+import { Smartphone, LayoutDashboard, Truck, ClipboardList, Send, FileCheck, ArrowLeft, ArrowRight, ShieldCheck, Users, AlertTriangle, HardDrive, TrendingUp, Route, UserCheck, AlertOctagon, ListChecks, Mail, BookOpen, Wrench, CircleParking } from 'lucide-react';
 
 export default function App() {
   // Check if opened from a Driver QR code scan (?plate=XXX or ?view=driver or ?certId=XXX)
@@ -44,11 +48,12 @@ export default function App() {
   // Keep API calls on the token that belongs to the view being shown (admin vs driver)
   setActiveAuthRole(currentView);
 
-  type AdminTab = 'analytics' | 'fleet' | 'drivers' | 'operations' | 'history' | 'qa_pattern' | 'bulk' | 'qr' | 'logs' | 'backup' | 'checklist' | 'email_reports' | 'users' | 'manual';
+  type AdminTab = 'analytics' | 'fleet' | 'truck_status' | 'drivers' | 'operations' | 'history' | 'qa_pattern' | 'bulk' | 'qr' | 'logs' | 'backup' | 'checklist' | 'email_reports' | 'maintenance' | 'users' | 'manual';
 
   const ALL_ADMIN_TABS: { id: AdminTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
     { id: 'analytics', label: 'Executive Analytics', icon: TrendingUp },
     { id: 'fleet', label: 'Vehicles Catalog', icon: Truck },
+    { id: 'truck_status', label: 'Truck Status', icon: CircleParking },
     { id: 'drivers', label: 'Drivers & Accounts', icon: Users },
     { id: 'operations', label: 'Manage Route, Depo, Region', icon: Route },
     { id: 'history', label: 'Inspection Audit & Export', icon: ClipboardList },
@@ -59,10 +64,13 @@ export default function App() {
     { id: 'backup', label: 'Daily Backup (C:\\ Drive)', icon: HardDrive },
     { id: 'checklist', label: 'Checklist Manager', icon: ListChecks },
     { id: 'email_reports', label: 'Email Reports', icon: Mail },
+    { id: 'maintenance', label: 'Maintenance', icon: Wrench },
     { id: 'users', label: 'User Management & RBAC', icon: UserCheck },
   ];
 
   const [adminTab, setAdminTab] = useState<AdminTab>('analytics');
+  // A defect's "Inspection audit" link: open that inspection in the Inspection Audit tab
+  const [auditFocus, setAuditFocus] = useState<{ id: string; plate: string } | null>(null);
 
   // Admin Auth State (session persisted so refresh on 192.168.1.80 maintains admin session)
   const [activeAdmin, setActiveAdmin] = useState<AdminUser | null>(() => {
@@ -82,7 +90,9 @@ export default function App() {
       return [...ALL_ADMIN_TABS.map(t => t.id), 'manual'];
     }
     const perms = activeAdmin.permissions || [];
-    const valid = ALL_ADMIN_TABS.map(t => t.id).filter(id => perms.includes(id));
+    // Any of the maintenance permissions opens the Maintenance tab (it shows only what the role may use)
+    const MAINT = ['maintenance', 'maintenance_tech', 'maintenance_setup', 'inventory'];
+    const valid = ALL_ADMIN_TABS.map(t => t.id).filter(id => perms.includes(id) || (id === 'maintenance' && MAINT.some(m => perms.includes(m))));
     // The User Manual is open to every staff account
     return [...(valid.length > 0 ? valid : ['analytics' as AdminTab]), 'manual'];
   }, [activeAdmin]);
@@ -102,6 +112,9 @@ export default function App() {
   const qrVehicleLoad = useRef<Promise<Vehicle | null> | null>(null);
   const [qrVehicleLoading, setQrVehicleLoading] = useState<boolean>(false);
   const [qrPlateInUrl, setQrPlateInUrl] = useState<boolean>(false);
+  // This position may inspect a truck that was already inspected today (Inspection Limits setup)
+  const [quota, setQuota] = useState<{ done: number; max: number } | null>(null);
+  const [canRecheck, setCanRecheck] = useState<boolean>(false);
   const [driverStep, setDriverStep] = useState<'auth' | 'scanner' | 'checklist' | 'declaration' | 'certificate'>('auth');
 
   // A new deploy is picked up automatically, but only when a driver is not mid-inspection
@@ -197,9 +210,13 @@ export default function App() {
 
   // Driver Auth Handler
   const handleDriverAuthenticated = async (driver: Driver) => {
-    // 1. Check if driver has already completed daily inspection
+    // 1. Check if driver has already done all the inspections allowed today
+    let recheck = false;
     try {
       const dCheck = await checkDriverDailyInspection(driver.loginId);
+      recheck = Boolean(dCheck.canRecheck);
+      setCanRecheck(recheck);
+      setQuota(dCheck.maxAllowed ? { done: dCheck.inspectionCount || 0, max: dCheck.maxAllowed } : null);
       if (dCheck.hasInspectedToday && dCheck.inspection) {
         setActiveDriver(driver);
         setCompletedRecord(dCheck.inspection);
@@ -217,7 +234,7 @@ export default function App() {
         new Promise<null>((resolve) => setTimeout(() => resolve(null), 8000)),
       ]);
     }
-    if (qrVehicle) {
+    if (qrVehicle && !recheck) {
       try {
         const vCheck = await checkVehicleDailyInspection(qrVehicle.vehicleNo);
         if (vCheck.hasInspectedToday && vCheck.inspection) {
@@ -259,7 +276,16 @@ export default function App() {
   };
 
   const handleVehicleSelected = async (vehicle: Vehicle) => {
+    // Second, third ... inspection of the day: is there still one left for this position?
     try {
+      const dCheck = await checkDriverDailyInspection(activeDriver!.loginId);
+      if (dCheck.hasReachedLimit && dCheck.inspection) {
+        setCompletedRecord(dCheck.inspection);
+        setDriverStep('certificate');
+        return;
+      }
+    } catch {}
+    if (!canRecheck) try {
       const vCheck = await checkVehicleDailyInspection(vehicle.vehicleNo);
       if (vCheck.hasInspectedToday && vCheck.inspection) {
         setSelectedVehicle(vehicle);
@@ -279,6 +305,7 @@ export default function App() {
 
   const handleInspectionFinished = (record: InspectionRecord) => {
     setCompletedRecord(record);
+    setQuota((q) => (q ? { ...q, done: q.done + 1 } : q));
     setDriverStep('certificate');
   };
 
@@ -322,6 +349,7 @@ export default function App() {
 
       {/* Main Container */}
       <main className="flex-1 max-w-7xl w-full mx-auto p-3 sm:p-6 lg:p-8 overflow-x-hidden">
+        {currentView !== 'driver' && activeAdmin && <PreviewBanner />}
         {currentView === 'driver' ? (
           /* ================= DRIVER INSPECTION APP ================= */
           <div className="space-y-4 sm:space-y-6">
@@ -406,8 +434,10 @@ export default function App() {
                   vehicle={selectedVehicle}
                   loading={qrVehicleLoading && !selectedVehicle}
                   onRetry={qrPlateInUrl && !selectedVehicle ? () => { loadQrVehicle(); } : undefined}
+                  quota={quota}
                   onNext={handleVehicleSelected}
                 />
+                {/SPARE\s*FEEDER/i.test(activeDriver.designation || '') && <LorryMoveCard plate={selectedVehicle?.vehicleNo} />}
               </div>
             )}
 
@@ -507,6 +537,18 @@ export default function App() {
                     <Truck className="w-4 h-4" />
                     <span>Vehicles Catalog</span>
                   </button>
+                  )}
+
+                  {permittedTabs.includes('truck_status') && (
+                    <button
+                      onClick={() => setAdminTab('truck_status')}
+                      className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center space-x-2 cursor-pointer ${
+                        adminTab === 'truck_status' ? 'bg-blue-600 text-white shadow-md shadow-blue-500/20' : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                      }`}
+                    >
+                      <CircleParking className="w-4 h-4" />
+                      <span>Truck Status</span>
+                    </button>
                   )}
 
                   {permittedTabs.includes('drivers') && (
@@ -626,6 +668,17 @@ export default function App() {
                       <span>Email Reports</span>
                     </button>
                   )}
+                  {permittedTabs.includes('maintenance') && (
+                    <button
+                      onClick={() => setAdminTab('maintenance')}
+                      className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center space-x-2 cursor-pointer ${
+                        adminTab === 'maintenance' ? 'bg-blue-600 text-white shadow-md shadow-blue-500/20' : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                      }`}
+                    >
+                      <Wrench className="w-4 h-4" />
+                      <span>Maintenance</span>
+                    </button>
+                  )}
                   {permittedTabs.includes('users') && (
                     <button
                       onClick={() => setAdminTab('users')}
@@ -651,12 +704,15 @@ export default function App() {
                 {/* Sub-Tab View Rendering */}
                 {adminTab === 'analytics' && <ExecutiveDashboard />}
                 {adminTab === 'fleet' && <FleetOverview />}
+                {adminTab === 'truck_status' && permittedTabs.includes('truck_status') && <TruckStatus />}
                 {adminTab === 'drivers' && <DriverManagement />}
                 {adminTab === 'operations' && <OperationsManager />}
                 {adminTab === 'history' && (
                   <InspectionHistory
                     onNavigateToQaReport={() => setAdminTab('qa_pattern')}
                     activeAdmin={activeAdmin}
+                    focusInspection={auditFocus}
+                    onFocusDone={() => setAuditFocus(null)}
                   />
                 )}
                 {adminTab === 'qa_pattern' && <DriverQaPatternReport />}
@@ -666,6 +722,7 @@ export default function App() {
                 {adminTab === 'backup' && <BackupRetentionManager />}
                 {adminTab === 'checklist' && permittedTabs.includes('checklist') && <ChecklistManager activeAdmin={activeAdmin} />}
                 {adminTab === 'email_reports' && permittedTabs.includes('email_reports') && <EmailReports />}
+                {adminTab === 'maintenance' && permittedTabs.includes('maintenance') && activeAdmin && <MaintenanceHub activeAdmin={activeAdmin} onOpenInspection={permittedTabs.includes('history') ? (ref) => { setAuditFocus(ref); setAdminTab('history'); } : undefined} />}
                 {adminTab === 'users' && permittedTabs.includes('users') && <UserManagement />}
                 {adminTab === 'manual' && <UserManual activeAdmin={activeAdmin} />}
               </>

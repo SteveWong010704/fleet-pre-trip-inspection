@@ -4,7 +4,7 @@
  */
 
 /** The only designations a driver account may have */
-export const DRIVER_DESIGNATIONS = ['SALESMAN', 'DRIVER', 'SPV', 'SENIOR SPV', 'EXECUTIVE SPV', 'DELIVERY', 'ATS'] as const;
+export const DRIVER_DESIGNATIONS = ['SALESMAN', 'FEEDER', 'SPARE FEEDER', 'FEEDER SPV', 'SPV', 'SENIOR SPV', 'EXECUTIVE SPV', 'DELIVERY', 'ATS'] as const;
 
 const DESIGNATION_ALIASES: Record<string, string> = {
   'SUPERVISOR': 'SPV',
@@ -15,6 +15,13 @@ const DESIGNATION_ALIASES: Record<string, string> = {
   'EXECUTIVE SUPERVISOR': 'EXECUTIVE SPV',
   'EXEC SPV': 'EXECUTIVE SPV',
   'DELIVERY CREW': 'DELIVERY',
+  // The position DRIVER is called FEEDER now; old accounts and old import files still say DRIVER
+  'DRIVER': 'FEEDER',
+  'FEEDER DRIVER': 'FEEDER',
+  'FEEDER SUPERVISOR': 'FEEDER SPV',
+  'SPV FEEDER': 'FEEDER SPV',
+  'SPAREFEEDER': 'SPARE FEEDER',
+  'SPARE DRIVER': 'SPARE FEEDER',
 };
 
 /** 'supervisor ' -> 'SPV';  'BL11' -> '' (not a designation) */
@@ -33,6 +40,7 @@ export function isBadDepotName(raw: unknown): boolean {
   const s = String(raw ?? '').trim().toUpperCase();
   if (!s) return true;
   if (looksLikeRouteCode(s)) return true;
+  if (s === 'FEEDER') return false; // a position, but also the name of a real depot
   if (normalizeDesignation(s)) return true;
   return false;
 }

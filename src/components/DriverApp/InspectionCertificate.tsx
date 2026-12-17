@@ -136,7 +136,7 @@ export const InspectionCertificate: React.FC<InspectionCertificateProps> = ({
             </div>
             <div className="flex items-center gap-2 text-slate-400">
               <QrCode className="w-4 h-4 flex-shrink-0 text-slate-400" />
-              <span>Please scan the new vehicle QR code tomorrow before trip dispatch.</span>
+              <span>Next vehicle: scan its QR code before the trip.</span>
             </div>
           </div>
 

@@ -8,6 +8,9 @@
  *    day of the period. A depot with no route there falls back to the routes of its trucks;
  *  - a route is done on a day when an inspection that day is for that route, or for the truck
  *    assigned to it. Who drove does not matter, so drivers who left never count as "not done";
+ *  - a truck at Puspakom or in the workshop (Truck Status) can not be inspected: a route that was not
+ *    inspected because its truck was out that day is not expected that day, so it is neither done
+ *    nor missed. Inspected anyway (that truck or a replacement) = done;
  *  - depots switched off for reports (testing / not started) are left out, and days before a
  *    depot's "count from" date are not expected.
  */
@@ -16,6 +19,8 @@ import { getDepots, getRoutes } from './operationsService';
 import type { InspectionRecord } from '../src/types';
 import type { BlockFilters, PeriodFilter, ScopeFilter } from '../src/lib/emailTemplateModel';
 import { buildReportScope, countsOn, isReportedDepot, type ReportScope } from '../src/lib/reportScope';
+import { getOffRoadLookup } from './truckStatusStore';
+import { routeOffRoad, type OffRoadStatus } from '../src/lib/truckStatusModel';
 import { addDays, dateRange, ddmmyyyy, dayOfWeek, WEEKDAY_NAMES } from './malaysiaTime';
 
 const UNASSIGNED = 'NO DEPOT';
@@ -163,8 +168,10 @@ export interface RouteStat {
   depots: string[];
   /** The truck assigned to the route, else the last truck inspected for it */
   vehicle: string;
-  /** Working days the route was expected in the period (fewer when the depot started later) */
+  /** Working days the route was expected in the period (fewer when the depot started later or its truck was out) */
   expectedDays: number;
+  /** Only when expectedDays is 0: the truck was at Puspakom / in the workshop on every working day */
+  offRoad?: OffRoadStatus;
   missedDays: number;
   missedDates: string[];
   /** Working days in a row with no inspection, counted back from the last missed day of the period (may reach before the period) */
@@ -180,6 +187,10 @@ export interface DepotStat {
   routes: number;
   /** Routes inspected on every working day */
   inspected: number;
+  /** Routes that could not be inspected: the truck was at Puspakom / in the workshop the whole period.
+   *  routes = inspected + puspakom + workshop + missing */
+  puspakom: number;
+  workshop: number;
   /** Routes missed on at least one working day */
   missing: number;
   /** Inspections done as % of inspections expected */
@@ -189,7 +200,7 @@ export interface DepotStat {
 
 export interface Population {
   routes: RouteStat[];
-  totals: { routes: number; inspected: number; missing: number; rate: number; expectedDays: number; doneDays: number };
+  totals: { routes: number; inspected: number; puspakom: number; workshop: number; missing: number; rate: number; expectedDays: number; doneDays: number };
   depots: DepotStat[];
 }
 
@@ -197,6 +208,10 @@ export interface GroundedRow { date: string; vehicleNo: string; depot: string; d
 export interface UninspectedVehicleRow { vehicleNo: string; depot: string; route: string; lastDriver: string; lastInspection: string }
 export interface TrendRow { date: string; label: string; rate: number; inspected: number; expected: number }
 
+const outCounts = (stats: RouteStat[]) => ({
+  puspakom: stats.filter((r) => r.offRoad === 'PUSPAKOM').length,
+  workshop: stats.filter((r) => r.offRoad === 'WORKSHOP').length,
+});
 const pct = (done: number, expected: number) => (expected > 0 ? Math.round((done / expected) * 100) : 100);
 const plateKey = (v: unknown) => String(v ?? '').replace(/\s+/g, '').toUpperCase();
 const codeKey = (v: unknown) => String(v ?? '').trim().toUpperCase();
@@ -208,7 +223,7 @@ export function inspectionRoute(route: unknown): string {
   return r.toUpperCase();
 }
 
-interface ExpectedRoute { code: string; depot: string; vehicle: string }
+interface ExpectedRoute { code: string; depot: string; vehicle: string; trucks: Set<string> }
 interface RouteVisit { driver: string; vehicle: string }
 
 // ---------------------------------------------------------------- the engine
@@ -220,6 +235,7 @@ export class ReportEngine {
   private readonly vehicleDays = new Map<string, Map<string, string>>(); // plate -> date -> driver name
   private readonly failsByDate = new Map<string, InspectionRecord[]>();
   private readonly vehicles: ReturnType<typeof getReportingSnapshot>['vehicles'];
+  private readonly offRoad = getOffRoadLookup();
   private readonly depotNames = new Map<string, string>();
   private readonly statCache = new Map<string, RouteStat[]>();
   private readonly vehicleByPlate = new Map<string, ReturnType<typeof getReportingSnapshot>['vehicles'][number]>();
@@ -239,11 +255,18 @@ export class ReportEngine {
     for (const v of this.vehicles) this.vehicleByPlate.set(plateKey(v.vehicleNo), v);
 
     // The routes that are expected every working day
-    const truckOfRoute = new Map<string, string>();
+    const trucksOfRoute = new Map<string, Set<string>>();
     for (const v of this.vehicles) {
       const r = codeKey(v.assignedRoute || v.area);
-      if (r && !truckOfRoute.has(r)) truckOfRoute.set(r, plateKey(v.vehicleNo));
+      if (!r) continue;
+      if (!trucksOfRoute.has(r)) trucksOfRoute.set(r, new Set());
+      trucksOfRoute.get(r)!.add(plateKey(v.vehicleNo));
     }
+    const expectedRoute = (code: string, depot: string, assigned: string): ExpectedRoute => {
+      const trucks = new Set(trucksOfRoute.get(code) || []);
+      if (assigned) trucks.add(assigned);
+      return { code, depot, vehicle: assigned || [...trucks][0] || '', trucks };
+    };
     const seen = new Set<string>();
     const depotsWithTable = new Set<string>();
     for (const r of routeTable) {
@@ -253,7 +276,7 @@ export class ReportEngine {
       depotsWithTable.add(depot);
       if (r.active === false || seen.has(code) || !isReportedDepot(this.scope, depot)) continue;
       seen.add(code);
-      this.routes.push({ code, depot, vehicle: plateKey(r.assignedVehiclePlate) || truckOfRoute.get(code) || '' });
+      this.routes.push(expectedRoute(code, depot, plateKey(r.assignedVehiclePlate)));
     }
     // A depot that has no route in Manage Route, Depo, Region yet: the routes of its trucks
     for (const v of this.vehicles) {
@@ -261,7 +284,7 @@ export class ReportEngine {
       const depot = codeKey(v.branch) || UNASSIGNED;
       if (!code || seen.has(code) || depotsWithTable.has(depot) || !isReportedDepot(this.scope, depot)) continue;
       seen.add(code);
-      this.routes.push({ code, depot, vehicle: plateKey(v.vehicleNo) });
+      this.routes.push(expectedRoute(code, depot, plateKey(v.vehicleNo)));
     }
     this.routes.sort((a, b) => a.depot.localeCompare(b.depot) || a.code.localeCompare(b.code));
 
@@ -305,6 +328,11 @@ export class ReportEngine {
     return this.depotNames.get(code) || code;
   }
 
+  /** The route was not inspected that day because all its trucks were at Puspakom / in the workshop */
+  private offRoadOn(r: ExpectedRoute, date: string): OffRoadStatus | undefined {
+    return this.routeDays.get(r.code)?.has(date) ? undefined : routeOffRoad(r.trucks, date, this.offRoad);
+  }
+
   /** Per route: working days expected / missed in the period (whole fleet, any depot) */
   routeStats(period: ReportPeriod): RouteStat[] {
     const key = `${period.from}|${period.to}|${period.dates.join(',')}`;
@@ -312,9 +340,10 @@ export class ReportEngine {
     if (cached) return cached;
     const stats: RouteStat[] = [];
     for (const r of this.routes) {
-      const expected = period.dates.filter((date) => countsOn(this.scope, r.depot, date));
-      if (expected.length === 0) continue; // the depot had not started yet
+      const counted = period.dates.filter((date) => countsOn(this.scope, r.depot, date));
+      if (counted.length === 0) continue; // the depot had not started yet
       const days = this.routeDays.get(r.code);
+      const expected = counted.filter((date) => !this.offRoadOn(r, date));
       const missedDates = expected.filter((date) => !days?.has(date));
       let last = '';
       for (const d of days?.keys() || []) if (d <= period.to && d > last) last = d;
@@ -325,6 +354,8 @@ export class ReportEngine {
         depots: [r.depot],
         vehicle: r.vehicle || visit?.vehicle || '',
         expectedDays: expected.length,
+        // nothing expected at all: where the truck was on the last of those days
+        ...(expected.length === 0 ? { offRoad: this.offRoadOn(r, counted[counted.length - 1]) } : {}),
         missedDays: missedDates.length,
         missedDates,
         missedInRow: missedDates.length ? this.missedInRow(r, missedDates[missedDates.length - 1], days, last ? '' : period.from) : 0,
@@ -347,6 +378,7 @@ export class ReportEngine {
       if (!this.isWorkingDay(d)) continue;
       if (!countsOn(this.scope, r.depot, d)) break; // before the depot started
       if (days?.has(d)) break;
+      if (this.offRoadOn(r, d)) continue; // truck out: neither missed nor done
       n++;
     }
     return n;
@@ -371,17 +403,19 @@ export class ReportEngine {
     const depots: DepotStat[] = [...codes].sort().map((code) => {
       const stats = inScope.filter((r) => r.depots.includes(code));
       const missing = stats.filter((r) => r.missedDays > 0).length;
+      const { puspakom, workshop } = outCounts(stats);
       const expected = stats.reduce((n, r) => n + r.expectedDays, 0);
       const done = stats.reduce((n, r) => n + (r.expectedDays - r.missedDays), 0);
-      return { depot: code, depotName: this.depotName(code), routes: stats.length, inspected: stats.length - missing, missing, rate: pct(done, expected), stats };
+      return { depot: code, depotName: this.depotName(code), routes: stats.length, inspected: stats.length - missing - puspakom - workshop, puspakom, workshop, missing, rate: pct(done, expected), stats };
     });
 
     const missing = inScope.filter((r) => r.missedDays > 0).length;
+    const { puspakom, workshop } = outCounts(inScope);
     const expectedDays = inScope.reduce((n, r) => n + r.expectedDays, 0);
     const doneDays = inScope.reduce((n, r) => n + (r.expectedDays - r.missedDays), 0);
     return {
       routes: inScope,
-      totals: { routes: inScope.length, inspected: inScope.length - missing, missing, rate: pct(doneDays, expectedDays), expectedDays, doneDays },
+      totals: { routes: inScope.length, inspected: inScope.length - missing - puspakom - workshop, puspakom, workshop, missing, rate: pct(doneDays, expectedDays), expectedDays, doneDays },
       depots,
     };
   }
@@ -440,6 +474,8 @@ export class ReportEngine {
         }
       }
       if (inPeriod) continue;
+      // at Puspakom / in the workshop on every working day of the period: nothing to chase
+      if (period.dates.every((date) => this.offRoad(v.vehicleNo, date))) continue;
       rows.push({ vehicleNo: v.vehicleNo, depot, route: String(v.assignedRoute || v.area || ''), lastDriver, lastInspection: last || 'Never' });
       if (rows.length >= ROW_CAP) break;
     }
@@ -457,7 +493,7 @@ export class ReportEngine {
     const keep = this.routeFilter(filters);
     const routes = this.routes.filter((r) => inDepotSet(set, [r.depot]) && keep(r.code, r.vehicle));
     return dates.map((date) => {
-      const expected = routes.filter((r) => countsOn(this.scope, r.depot, date));
+      const expected = routes.filter((r) => countsOn(this.scope, r.depot, date) && !this.offRoadOn(r, date));
       const done = expected.filter((r) => this.routeDays.get(r.code)?.has(date)).length;
       return { date, label: `${date.slice(8, 10)}/${date.slice(5, 7)} ${weekdayOf(date).slice(0, 3)}`, rate: pct(done, expected.length), inspected: done, expected: expected.length };
     });

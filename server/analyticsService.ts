@@ -1,3 +1,4 @@
+import { allRoutesOut, routeOffRoad, shiftDay, truckKey, OFF_ROAD_LABELS, type OffRoadLookup, type OffRoadStatus } from '../src/lib/truckStatusModel';
 import { Vehicle, Driver, InspectionRecord, InspectionCheckItem, WEEKDAY_6_POINT_ITEMS, SATURDAY_FULL_ITEMS, APAD_SAFETY_EQUIPMENT_SPEC, DailyDepotMetric, RouteDailyMetric, RouteItem } from '../src/types';
 
 export interface DailyTrendPoint {
@@ -9,6 +10,8 @@ export interface DailyTrendPoint {
   defects: number;
   totalRoutes?: number;
   completedRoutes?: number;
+  puspakomRoutes?: number;
+  workshopRoutes?: number;
   complianceRate: number; // Route compliance %: (completedRoutes / totalRoutes) * 100
   defectRate?: number;     // Defect %: (defects / inspected) * 100
   score?: number;          // Combined score from route compliance & grounded vehicles/defects
@@ -21,6 +24,8 @@ export interface DepotRankingItem {
   assignedVehicles: number;
   totalRoutes: number;
   completedRoutes: number;
+  puspakomRoutes: number; // left out: truck at Puspakom
+  workshopRoutes: number; // left out: truck in the workshop
   totalInspections: number;
   passedCount: number;
   defectCount: number;
@@ -52,6 +57,8 @@ export interface ExecutiveAnalyticsResult {
     defectCount: number;
     totalRoutes: number;
     completedRoutes: number;
+    puspakomRoutes: number;
+    workshopRoutes: number;
     complianceRate: number; // based on: (completedRoutes / totalRoutes) * 100
     defectRate: number;     // based on: (defectCount / totalInspections) * 100
     complianceScore: number;// combined score
@@ -438,7 +445,7 @@ export function generateHistoricalInspections(
         formattedDate: `${dateStr} ${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}:${String(second).padStart(2, '0')}`,
         driverId: driver.employeeId || `DRV-${driver.loginId}`,
         driverName: driver.name,
-        driverDesignation: driver.designation || 'DRIVER',
+        driverDesignation: driver.designation || 'FEEDER',
         driverDepot: depot,
         vehicleNo: vehicle.vehicleNo,
         vehicleBrand: vehicle.brand || 'ISUZU',
@@ -500,7 +507,9 @@ export function calculateExecutiveAnalytics(
     truckCategory?: string; // 'ALL' | 'Small Truck' | 'Feeder'
     dateFrom?: string;
     dateTo?: string;
-  }
+  },
+  /** Trucks at Puspakom / in the workshop per day (Truck Status): their routes are left out */
+  offRoad: OffRoadLookup = () => undefined
 ): ExecutiveAnalyticsResult {
   const timeframe = filters?.timeframe || '30d';
   const branchFilter = filters?.branch && filters.branch !== 'ALL' ? filters.branch.toUpperCase() : null;
@@ -595,7 +604,56 @@ export function calculateExecutiveAnalytics(
       depotRoutesMap[dep].forEach(r => allScopedRoutes.add(r));
     }
   });
-  const totalRoutesCount = allScopedRoutes.size || scopedVehicles.length || 1;
+  const allRoutesCount = allScopedRoutes.size || scopedVehicles.length || 1;
+
+  // Every truck assigned to a route, to know which routes could not run on a day
+  const trucksOfRoute = new Map<string, Set<string>>();
+  const assignTruck = (routeCode: unknown, plate: unknown) => {
+    const code = String(routeCode || '').trim().toUpperCase();
+    const key = truckKey(plate);
+    if (!code || !key) return;
+    if (!trucksOfRoute.has(code)) trucksOfRoute.set(code, new Set());
+    trucksOfRoute.get(code)!.add(key);
+  };
+  routes.forEach(r => { if (r.active !== false) assignTruck(r.code, r.assignedVehiclePlate); });
+  vehicles.forEach(v => assignTruck(v.assignedRoute || v.area, v.vehicleNo));
+  const offRoadCache = new Map<string, OffRoadStatus | undefined>();
+  const routeStatusOn = (code: string, day: string): OffRoadStatus | undefined => {
+    const key = `${day}|${code}`;
+    if (!offRoadCache.has(key)) offRoadCache.set(key, routeOffRoad(trucksOfRoute.get(code) || [], day, offRoad));
+    return offRoadCache.get(key);
+  };
+  /** Of these routes, the ones not inspected because their truck was out */
+  const countOffRoad = (codes: Iterable<string>, inspected: Set<string>, statusOf: (code: string) => OffRoadStatus | undefined) => {
+    let puspakom = 0, workshop = 0;
+    for (const code of codes) {
+      if (inspected.has(code)) continue;
+      const status = statusOf(code);
+      if (status === 'PUSPAKOM') puspakom++;
+      else if (status === 'WORKSHOP') workshop++;
+    }
+    return { puspakom, workshop, total: puspakom + workshop };
+  };
+  // Over a longer period a route is left out only when its truck was out on every day of it
+  // (Sundays aside). Days in the future do not count.
+  const periodDays: string[] = [];
+  const lastDay = endDateKey < todayKey ? endDateKey : todayKey;
+  for (let d = startDateKey; d <= lastDay && periodDays.length < 400; d = shiftDay(d, 1)) periodDays.push(d);
+  const weekdays = periodDays.filter(d => new Date(`${d}T00:00:00Z`).getUTCDay() !== 0);
+  const daysThatCount = weekdays.length > 0 ? weekdays : periodDays;
+  const routeStatusInPeriod = (code: string): OffRoadStatus | undefined => {
+    if (daysThatCount.length === 0) return undefined;
+    // Latest day first: that is the status shown, and most routes stop at the first look
+    let shown: OffRoadStatus | undefined;
+    for (let i = daysThatCount.length - 1; i >= 0; i--) {
+      const status = routeStatusOn(code, daysThatCount[i]);
+      if (!status) return undefined;
+      shown ||= status;
+    }
+    return shown;
+  };
+  /** (done / routes that could be done), or 100 when no route could be done */
+  const rateOf = (done: number, expected: number) => (expected > 0 ? Number(Math.min(100, (done / expected) * 100).toFixed(1)) : 100);
 
   // Filter inspections in date range and vehicle scope
   const scopedInspections = normalizedInspections.filter(insp => {
@@ -620,10 +678,11 @@ export function calculateExecutiveAnalytics(
   });
   const completedRoutesCount = inspectedRoutesSet.size;
 
-  // Route-based compliance rate: (completedRoutes / totalRoutes) * 100
-  const complianceRate = totalRoutesCount > 0 
-    ? Number(Math.min(100, (completedRoutesCount / totalRoutesCount) * 100).toFixed(1)) 
-    : 100;
+  // Route-based compliance rate: (completedRoutes / totalRoutes) * 100, without the routes whose
+  // truck was at Puspakom or in the workshop
+  const periodOffRoad = countOffRoad(allScopedRoutes, inspectedRoutesSet, routeStatusInPeriod);
+  const totalRoutesCount = allRoutesCount - periodOffRoad.total;
+  const complianceRate = rateOf(completedRoutesCount, totalRoutesCount);
 
   // Defect rate: (defectCount / totalInspections) * 100
   const defectRate = totalInspections > 0 
@@ -700,9 +759,9 @@ export function calculateExecutiveAnalytics(
       const dayNum = d.getUTCDate();
       const monthName = monthNames[d.getUTCMonth()];
       const dayCompletedRoutes = data.routes.size;
-      const dayComplianceRate = totalRoutesCount > 0
-        ? Number(Math.min(100, (dayCompletedRoutes / totalRoutesCount) * 100).toFixed(1))
-        : (data.inspected > 0 ? 100 : 0);
+      const dayOffRoad = countOffRoad(allScopedRoutes, data.routes, code => routeStatusOn(code, dateKey));
+      const dayTotalRoutes = allRoutesCount - dayOffRoad.total;
+      const dayComplianceRate = rateOf(dayCompletedRoutes, dayTotalRoutes);
       const dayDefectRate = data.inspected > 0
         ? Number(((data.defects / data.inspected) * 100).toFixed(1))
         : 0;
@@ -716,8 +775,10 @@ export function calculateExecutiveAnalytics(
         inspected: data.inspected,
         passed: data.passed,
         defects: data.defects,
-        totalRoutes: totalRoutesCount,
+        totalRoutes: dayTotalRoutes,
         completedRoutes: dayCompletedRoutes,
+        puspakomRoutes: dayOffRoad.puspakom,
+        workshopRoutes: dayOffRoad.workshop,
         complianceRate: dayComplianceRate,
         defectRate: dayDefectRate,
         score: dayScore,
@@ -763,13 +824,12 @@ export function calculateExecutiveAnalytics(
     .map(dep => {
       const stats = depotInspMap[dep];
       const assigned = depotVehicleCounts[dep] || 0;
-      const depotTotalRoutes = depotRoutesMap[dep]?.size || assigned || 1;
       const completedRoutes = stats.inspectedRoutes.size;
+      const depotOffRoad = countOffRoad(depotRoutesMap[dep] || [], stats.inspectedRoutes, routeStatusInPeriod);
+      const depotTotalRoutes = (depotRoutesMap[dep]?.size || assigned || 1) - depotOffRoad.total;
       
       // Compliance rate based strictly on routes: (completedRoutes / totalRoutes) * 100
-      const depComplianceRate = depotTotalRoutes > 0 
-        ? Number(Math.min(100, (completedRoutes / depotTotalRoutes) * 100).toFixed(1)) 
-        : (stats.total > 0 ? 100 : 0);
+      const depComplianceRate = rateOf(completedRoutes, depotTotalRoutes);
 
       // Defect rate: (defects / totalInspections) * 100
       const depDefectRate = stats.total > 0 
@@ -793,6 +853,8 @@ export function calculateExecutiveAnalytics(
         assignedVehicles: assigned,
         totalRoutes: depotTotalRoutes,
         completedRoutes,
+        puspakomRoutes: depotOffRoad.puspakom,
+        workshopRoutes: depotOffRoad.workshop,
         totalInspections: stats.total,
         passedCount: stats.passed,
         defectCount: stats.defects,
@@ -805,7 +867,8 @@ export function calculateExecutiveAnalytics(
         statusTier,
       };
     })
-    .sort((a, b) => b.complianceScore - a.complianceScore)
+    // a depot with every truck out has nothing to rank: last
+    .sort((a, b) => Number(allRoutesOut(a)) - Number(allRoutesOut(b)) || b.complianceScore - a.complianceScore)
     .map((item, idx) => ({ ...item, rank: idx + 1 }));
 
   // 3b. Daily Metrics per Depot (Daily Compliance Breakdown by Depot)
@@ -847,13 +910,12 @@ export function calculateExecutiveAnalytics(
       });
 
       const assigned = dr.assignedVehicles || 0;
-      const totalRoutes = dr.totalRoutes || 1;
       const completedRoutes = dayInspectedRoutes.size;
+      const dayOffRoad = countOffRoad(depotRoutesMap[dep] || [], dayInspectedRoutes, code => routeStatusOn(code, dateKey));
+      const totalRoutes = (depotRoutesMap[dep]?.size || assigned || 1) - dayOffRoad.total;
 
       // Compliance rate based on routes done:
-      const dayComplianceRate = totalRoutes > 0 
-        ? Number(Math.min(100, (completedRoutes / totalRoutes) * 100).toFixed(1))
-        : (total > 0 ? 100 : 0);
+      const dayComplianceRate = rateOf(completedRoutes, totalRoutes);
 
       // Defect rate:
       const dayDefectRate = total > 0 ? Number(((defects / total) * 100).toFixed(1)) : 0;
@@ -873,6 +935,8 @@ export function calculateExecutiveAnalytics(
         assignedVehicles: assigned,
         totalRoutes,
         completedRoutes,
+        puspakomRoutes: dayOffRoad.puspakom,
+        workshopRoutes: dayOffRoad.workshop,
         totalInspections: total,
         passedCount: passed,
         defectCount: defects,
@@ -928,12 +992,13 @@ export function calculateExecutiveAnalytics(
         const plates = Array.from(new Set(list.map(i => i.vehicleNo))).sort();
         const drivers = Array.from(new Set(list.map(i => i.driverName).filter(Boolean))).sort();
         const defects = list.filter(i => i.overallResult !== 'Pass').length;
+        const out = list.length > 0 ? undefined : routeStatusOn(route, dateKey);
         routeDailyMetrics.push({
           date: dateKey,
           depot: dep,
           route,
           assignedVehicles: Array.from(routeVehicles.get(key) || []).sort(),
-          status: list.length > 0 ? 'Inspected' : 'Not inspected',
+          status: list.length > 0 ? 'Inspected' : out ? OFF_ROAD_LABELS[out] as RouteDailyMetric['status'] : 'Not inspected',
           totalInspections: list.length,
           passedCount: list.length - defects,
           defectCount: defects,
@@ -1054,6 +1119,8 @@ export function calculateExecutiveAnalytics(
       defectCount,
       totalRoutes: totalRoutesCount,
       completedRoutes: completedRoutesCount,
+      puspakomRoutes: periodOffRoad.puspakom,
+      workshopRoutes: periodOffRoad.workshop,
       complianceRate,
       defectRate,
       complianceScore,

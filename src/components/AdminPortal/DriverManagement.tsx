@@ -24,13 +24,17 @@ import {
   FileSpreadsheet,
   Download,
   Wrench,
+  ClipboardCheck,
 } from 'lucide-react';
 import { exportDriversToExcel } from '../../lib/accountExport';
 import { DriverDataRepair } from './DriverDataRepair';
+import { InspectionLimits } from './InspectionLimits';
 
 const DESIGNATIONS: { value: string; label: string }[] = [
   { value: 'SALESMAN', label: 'SALESMAN' },
-  { value: 'DRIVER', label: 'DRIVER' },
+  { value: 'FEEDER', label: 'FEEDER' },
+  { value: 'SPARE FEEDER', label: 'SPARE FEEDER' },
+  { value: 'FEEDER SPV', label: 'FEEDER SPV' },
   { value: 'SPV', label: 'SPV / SUPERVISOR' },
   { value: 'SENIOR SPV', label: 'SENIOR SPV (multi-depot)' },
   { value: 'EXECUTIVE SPV', label: 'EXECUTIVE SPV (multi-depot)' },
@@ -104,6 +108,7 @@ export const DriverManagement: React.FC = () => {
     loadDrivers();
   }, [selectedDepot, selectedStatus]);
 
+  const [showLimits, setShowLimits] = useState<boolean>(false);
   const [showRepair, setShowRepair] = useState<boolean>(false);
 
   // Exports the whole roster (every depot, active and inactive), not just what the filters show
@@ -291,6 +296,14 @@ export const DriverManagement: React.FC = () => {
           </div>
 
           <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+            <button
+              onClick={() => setShowLimits(true)}
+              className="bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 font-bold text-xs px-4 py-2.5 rounded-xl flex items-center space-x-2 shadow-sm transition cursor-pointer"
+              title="Set how many inspections each position may do per day"
+            >
+              <ClipboardCheck className="w-4 h-4 text-blue-600" />
+              <span>Inspection Limits</span>
+            </button>
             <button
               onClick={() => setShowRepair(true)}
               className="bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 font-bold text-xs px-4 py-2.5 rounded-xl flex items-center space-x-2 shadow-sm transition cursor-pointer"
@@ -823,6 +836,13 @@ export const DriverManagement: React.FC = () => {
       )}
 
       {/* Delete Driver Confirmation Modal */}
+      {showLimits && (
+        <InspectionLimits
+          onClose={() => setShowLimits(false)}
+          onSaved={(message) => { setShowLimits(false); setMsg({ type: 'success', text: message }); }}
+        />
+      )}
+
       {showRepair && (
         <DriverDataRepair
           onClose={() => setShowRepair(false)}

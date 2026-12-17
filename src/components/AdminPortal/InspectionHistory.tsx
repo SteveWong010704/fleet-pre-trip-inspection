@@ -129,9 +129,12 @@ const malaysiaTimeKey = (recordOrValue?: any) => {
 export interface InspectionHistoryProps {
   onNavigateToQaReport?: () => void;
   activeAdmin?: any;
+  /** Open this inspection's detail straight away (from a Maintenance defect) */
+  focusInspection?: { id: string; plate: string } | null;
+  onFocusDone?: () => void;
 }
 
-export const InspectionHistory: React.FC<InspectionHistoryProps> = ({ onNavigateToQaReport, activeAdmin }) => {
+export const InspectionHistory: React.FC<InspectionHistoryProps> = ({ onNavigateToQaReport, activeAdmin, focusInspection, onFocusDone }) => {
   const [inspections, setInspections] = useState<InspectionRecord[]>([]);
   // Checkpoint names and audit columns come from the published checklist (built-in until loaded)
   const [checklistConfig, setChecklistConfig] = useState<ChecklistConfig>(BUILT_IN_CHECKLIST);
@@ -413,6 +416,25 @@ export const InspectionHistory: React.FC<InspectionHistoryProps> = ({ onNavigate
     });
     return () => { cancelled = true; };
   }, []);
+
+  // From Maintenance > Defects: find that inspection by its lorry and open its detail (photos, checkpoints)
+  const [focusError, setFocusError] = useState('');
+  useEffect(() => {
+    if (!focusInspection) return;
+    let cancelled = false;
+    setFocusError('');
+    fetchInspections({ vehicleNo: focusInspection.plate })
+      .then((list) => {
+        if (cancelled) return;
+        const rec = list.find((r) => r.id === focusInspection.id);
+        if (rec) { setAuditSubTab('completed_inspections'); setSearch(focusInspection.plate); setActiveRecord(rec); }
+        else setFocusError(`Inspection ${focusInspection.id} of ${focusInspection.plate} was not found. It may have been cleared.`);
+      })
+      .catch((e) => { if (!cancelled) setFocusError(e?.message || 'Could not open the inspection.'); })
+      .finally(() => { if (!cancelled) onFocusDone?.(); });
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusInspection?.id]);
 
   const loadInspections = async () => {
     setLoading(true);
@@ -1411,6 +1433,7 @@ export const InspectionHistory: React.FC<InspectionHistoryProps> = ({ onNavigate
           <div>
             <h2 className="text-lg font-bold tracking-tight text-slate-900">Inspection Audit Records & Export</h2>
             <p className="text-xs text-slate-500">Filter, search, and export vehicle inspection reports in PDF, Excel (.xlsx), or CSV.</p>
+            {focusError && <p className="text-xs font-bold text-rose-700 mt-1">{focusError}</p>}
           </div>
 
           {/* Export Action Buttons */}

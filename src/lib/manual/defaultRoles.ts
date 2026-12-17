@@ -6,7 +6,7 @@ import type { ManualRole } from './types';
  */
 export const DEFAULT_MANUAL_ROLES: ManualRole[] = [
   { name: 'Global Admin', permissions: [] },
-  { name: 'Logistic Admin', permissions: ['fleet', 'operations', 'bulk', 'qr', 'history', 'qa_pattern'] },
+  { name: 'Logistic Admin', permissions: ['fleet', 'truck_status', 'operations', 'bulk', 'qr', 'history', 'qa_pattern'] },
   { name: 'Sales Operation', permissions: ['analytics', 'operations', 'history', 'qa_pattern'] },
   { name: 'Logistics Manager', permissions: ['analytics', 'fleet', 'operations', 'history', 'qa_pattern', 'bulk', 'qr'] },
   { name: 'Feeder Admin', permissions: ['fleet', 'operations', 'history', 'qa_pattern', 'qr'] },

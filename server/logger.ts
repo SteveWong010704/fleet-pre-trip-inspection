@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import { LOGS_DIR } from './paths';
 
 export type LogLevel = 'INFO' | 'WARN' | 'ERROR' | 'HTTP' | 'DEBUG';
 
@@ -11,7 +12,7 @@ interface LogEntry {
   meta?: any;
 }
 
-const LOGS_DIR = path.join(process.cwd(), 'logs');
+
 const APP_LOG_FILE = path.join(LOGS_DIR, 'foms.log');
 const ERROR_LOG_FILE = path.join(LOGS_DIR, 'error.log');
 const MAX_LOG_SIZE_BYTES = 10 * 1024 * 1024; // 10MB per log file

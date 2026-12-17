@@ -10,6 +10,8 @@ interface QrVehicleConfirmProps {
   loading: boolean;
   /** Present only when the page was opened from a vehicle QR link: reloads that vehicle */
   onRetry?: () => void;
+  /** Inspections done today and allowed for this position */
+  quota?: { done: number; max: number } | null;
   onNext: (vehicle: Vehicle) => void | Promise<void>;
 }
 
@@ -18,7 +20,7 @@ interface QrVehicleConfirmProps {
  * camera (the QR link opens this page with the plate). There is no in-app scanner, search or
  * vehicle list: the driver checks the details and taps Next.
  */
-export const QrVehicleConfirm: React.FC<QrVehicleConfirmProps> = ({ activeDriver, vehicle, loading, onRetry, onNext }) => {
+export const QrVehicleConfirm: React.FC<QrVehicleConfirmProps> = ({ activeDriver, vehicle, loading, onRetry, quota, onNext }) => {
   const [submitting, setSubmitting] = useState(false);
 
   const handleNext = async () => {
@@ -59,7 +61,7 @@ export const QrVehicleConfirm: React.FC<QrVehicleConfirmProps> = ({ activeDriver
                 : 'bg-slate-100 text-slate-600 border-slate-200'
             }`}
           >
-            {isSupervisor(activeDriver.designation) ? 'Supervisor (up to 3 inspections/day)' : 'Driver (1 inspection/day)'}
+            {activeDriver.designation || 'Driver'}{quota ? ` • inspection ${quota.done + 1} of ${quota.max} today` : ''}
           </span>
         </div>
       </div>

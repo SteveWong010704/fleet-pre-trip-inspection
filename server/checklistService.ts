@@ -15,8 +15,9 @@ import {
   cloneChecklistConfig,
 } from '../src/lib/checklistModel';
 import { BUILT_IN_CHECKLIST } from '../src/lib/checklistDefaults';
+import { DATA_DIR } from './paths';
 
-const DATA_DIR = path.join(process.cwd(), 'data');
+
 export const CHECKLIST_FILE = path.join(DATA_DIR, 'checklist_config.json');
 const CHECKLIST_BACKUP_FILE = `${CHECKLIST_FILE}.bak`;
 export const SAMPLE_PHOTO_DIR = path.join(process.cwd(), 'public', 'sample-photos', 'cms');
