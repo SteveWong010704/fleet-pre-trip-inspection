@@ -124,6 +124,7 @@ import { UPLOADS_DIR } from './server/paths';
 import { registerMaintenanceRoutes } from './server/routes/maintenance';
 import { registerTruckStatusRoutes } from './server/routes/truckStatus';
 import { registerPreviewRoutes } from './server/routes/preview';
+import { startTrackerServerFromEnv } from './server/tracker/trackerServer';
 
 
 function getCompressionMiddleware(): express.RequestHandler | null {
@@ -952,6 +953,9 @@ async function startServer() {
     logger.error('PROCESS', 'HTTP server error:', err);
   });
 
+  // GPS trackers (Teltonika) connect straight to us on their own TCP port; off unless TRACKER_PORT is set
+  const trackerServer = await startTrackerServerFromEnv();
+
   const gracefulShutdown = (signal: string) => {
     console.log(`[Server] ${signal} received. Synchronously flushing data store to disk and shutting down gracefully...`);
     try {
@@ -959,6 +963,7 @@ async function startServer() {
     } catch (saveErr) {
       console.error('[Server Shutdown Flush Error]', saveErr);
     }
+    trackerServer?.close();
     server.close(() => {
       console.log('[Server] HTTP server closed cleanly.');
       process.exit(0);
