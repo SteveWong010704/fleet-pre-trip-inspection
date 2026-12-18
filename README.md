@@ -113,4 +113,7 @@ npm run build
 npm start
 ```
 
+The company server must run `npm start` (after `npm run build`), never `npm run dev`: the dev server
+compiles on every request and shows the source code to anyone who asks for it.
+
 Open [http://localhost:3000](http://localhost:3000) in your browser.

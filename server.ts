@@ -882,12 +882,17 @@ export async function buildApp() {
   return app;
 }
 
+/** Set to true by the production build (npm run build), so npm start never runs the Vite dev server */
+declare const FOMS_BUILT: boolean | undefined;
+
 async function startServer() {
   const app = await buildApp();
   const PORT = Number(process.env.PORT) || 3000;
 
   // --- Vite & Client Frontend Serving ---
-  if (process.env.NODE_ENV !== 'production') {
+  // The built server (npm start) always serves the built site. The Vite dev server is only for
+  // `npm run dev`: it is slow, compiles on every request and shows the source code to anyone.
+  if (process.env.NODE_ENV !== 'production' && typeof FOMS_BUILT === 'undefined') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: {
@@ -911,6 +916,8 @@ async function startServer() {
     });
   } else {
     const distPath = path.join(process.cwd(), 'dist');
+    // dist also holds the built server (server.cjs and its source map): never hand those out
+    app.use((req, res, next) => (/^\/server\.cjs/i.test(req.path) ? res.status(404).end() : next()));
     app.use(
       express.static(distPath, {
         setHeaders: (res, filePath) => {
