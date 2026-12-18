@@ -8,7 +8,7 @@ const daysOut = (from: string, to: string) => Math.round((Date.parse(to) - Date.
 const inputCls = 'w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500';
 const selectCls = inputCls.replace('w-full ', '');
 const btn = 'px-3 py-1.5 rounded-lg text-xs font-bold border transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap';
-const TONE: Record<OffRoadStatus, string> = { PUSPAKOM: 'bg-violet-100 text-violet-800', WORKSHOP: 'bg-amber-100 text-amber-900' };
+const TONE: Record<OffRoadStatus, string> = { PUSPAKOM: 'bg-violet-100 text-violet-800', WORKSHOP: 'bg-amber-100 text-amber-900', PARKED: 'bg-sky-100 text-sky-900' };
 
 const StatusChip: React.FC<{ status?: OffRoadStatus }> = ({ status }) => (
   <span className={`inline-block px-2 py-0.5 rounded-full text-[11px] font-bold whitespace-nowrap ${status ? TONE[status] : 'bg-emerald-50 text-emerald-800'}`}>
@@ -25,7 +25,7 @@ type Dialog =
   | { kind: 'return'; plates: string[]; minDate: string }
   | { kind: 'edit'; entry: TruckStatusEntry };
 
-/** Logistics admin: which trucks are at Puspakom or in the workshop, so they are not counted as "not done" */
+/** Logistics admin: which trucks are at Puspakom, in the workshop or parked in HQ, so they are not counted as "not done" */
 export const TruckStatus: React.FC = () => {
   const [data, setData] = useState<TruckStatusList | null>(null);
   const [error, setError] = useState('');
@@ -85,14 +85,14 @@ export const TruckStatus: React.FC = () => {
           <div>
             <h2 className="text-lg font-bold text-slate-900 flex items-center gap-2"><Truck className="w-5 h-5 text-blue-600" /> Truck Status</h2>
             <p className="text-xs text-slate-500 mt-1 max-w-2xl">
-              Mark the trucks that are at Puspakom or in the workshop. On those days they are left out of the completion rate and are not
+              Mark the trucks that are at Puspakom, in the workshop or parked in HQ. On those days they are left out of the completion rate and are not
               reported as &quot;not done&quot;. If the route is inspected anyway, it still counts as done.
             </p>
           </div>
           <button onClick={load} className={`${btn} border-slate-200 text-slate-700 hover:bg-slate-50 flex items-center gap-1.5 self-start`}><RefreshCw className="w-3.5 h-3.5" /> Refresh</button>
         </div>
-        <div className="grid grid-cols-3 gap-3 mt-5">
-          {([['ROAD', 'On the road', count(undefined)], ['PUSPAKOM', 'In Puspakom', count('PUSPAKOM')], ['WORKSHOP', 'In workshop', count('WORKSHOP')]] as const).map(([key, label, n]) => (
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-5">
+          {([['ROAD', 'On the road', count(undefined)], ...OFF_ROAD_STATUSES.map((s) => [s, OFF_ROAD_LABELS[s], count(s)] as const)] as const).map(([key, label, n]) => (
             <button key={key} onClick={() => { setView('trucks'); setStatus(status === key ? 'ALL' : key); }}
               className={`text-left rounded-xl border p-3.5 cursor-pointer transition ${status === key ? 'border-blue-500 bg-blue-50' : 'border-slate-200 bg-slate-50 hover:border-slate-300'}`}>
               <div className="text-[11px] font-bold text-slate-500">{label}</div>

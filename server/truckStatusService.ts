@@ -1,4 +1,4 @@
-/** Truck Status tab: who is at Puspakom / in the workshop, from which day to which day. */
+/** Truck Status tab: who is at Puspakom / in the workshop / parked in HQ, from which day to which day. */
 import crypto from 'crypto';
 import { addAuditLog, getVehicles, getVehicleDailyInspection, invalidateFleetStatsCache, isInMaintenance } from './storage';
 import { getRbacUsers } from './rbacService';
@@ -72,7 +72,7 @@ function checkDates(from: unknown, to: unknown): { from: string; to: string } {
   return { from: f, to: t };
 }
 function checkStatus(status: unknown): OffRoadStatus {
-  if (!OFF_ROAD_STATUSES.includes(status as OffRoadStatus)) fail('Choose In Puspakom or In workshop.');
+  if (!OFF_ROAD_STATUSES.includes(status as OffRoadStatus)) fail(`Choose a status: ${OFF_ROAD_STATUSES.map((s) => OFF_ROAD_LABELS[s]).join(', ')}.`);
   return status as OffRoadStatus;
 }
 const cleanNote = (v: unknown) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, 200);

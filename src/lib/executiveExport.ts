@@ -5,7 +5,7 @@ import { ExecutiveAnalyticsData } from '../types';
 import { klDate, klDateTimeSeconds } from './klTime';
 import { allRoutesOut } from './truckStatusModel';
 
-/** '–' when every truck was at Puspakom or in the workshop */
+/** '–' when every truck was out (Truck Status) */
 const rateText = (n: Parameters<typeof allRoutesOut>[0] & { complianceRate: number }) => (allRoutesOut(n) ? '–' : `${n.complianceRate}%`);
 
 /**
@@ -29,6 +29,7 @@ export function exportExecutiveSummaryToExcel(data: ExecutiveAnalyticsData): voi
     ['Completed Delivery Routes', `${data.summary.completedRoutes} / ${data.summary.totalRoutes} routes`, '100% Scheduled', `${data.summary.complianceRate}% Completed`],
     ['Routes Not Counted: In Puspakom', data.summary.puspakomRoutes, '-', 'Left out of the rate'],
     ['Routes Not Counted: In Workshop', data.summary.workshopRoutes, '-', 'Left out of the rate'],
+    ['Routes Not Counted: Parking in HQ', data.summary.parkedRoutes, '-', 'Left out of the rate'],
     ['Composite Quality Score', `${data.summary.complianceScore} / 100`, '>= 90.0', data.summary.complianceScore >= 90 ? 'Excellent' : 'Attention Needed'],
     ['Fleet Defect Rate', `${data.summary.defectRate}%`, '<= 5.0%', data.summary.defectRate <= 5 ? 'Low Defect Rate' : 'High Defect Rate'],
     ['Vehicles Currently Grounded', data.summary.groundedVehiclesNow, '0 Grounded', data.summary.groundedVehiclesNow === 0 ? 'Clear' : 'Workshop Hold'],
@@ -47,7 +48,7 @@ export function exportExecutiveSummaryToExcel(data: ExecutiveAnalyticsData): voi
   // 2. Depot Performance Rankings Sheet
   const depotRows = [
     ['DEPOT PERFORMANCE & STATUTORY PRE-TRIP COMPLIANCE RANKINGS'],
-    ['Rank', 'Depot Code', 'Depot Name', 'Fleet', 'Routes Done', 'In Puspakom', 'In Workshop', 'Not Done', 'Routes Counted', 'Route Compliance %', 'Grounded Fleet', 'Defect Rate %', 'Total Inspected', 'Passed', 'Defects', 'Composite Score', 'Status Tier'],
+    ['Rank', 'Depot Code', 'Depot Name', 'Fleet', 'Routes Done', 'In Puspakom', 'In Workshop', 'Parking in HQ', 'Not Done', 'Routes Counted', 'Route Compliance %', 'Grounded Fleet', 'Defect Rate %', 'Total Inspected', 'Passed', 'Defects', 'Composite Score', 'Status Tier'],
     ...data.depotRankings.map(d => [
       d.rank,
       d.depot,
@@ -56,6 +57,7 @@ export function exportExecutiveSummaryToExcel(data: ExecutiveAnalyticsData): voi
       d.completedRoutes,
       d.puspakomRoutes,
       d.workshopRoutes,
+      d.parkedRoutes,
       Math.max(0, d.totalRoutes - d.completedRoutes),
       d.totalRoutes,
       rateText(d),
@@ -70,7 +72,7 @@ export function exportExecutiveSummaryToExcel(data: ExecutiveAnalyticsData): voi
   ];
   const wsDepots = XLSX.utils.aoa_to_sheet(depotRows);
   wsDepots['!cols'] = [
-    { wch: 8 }, { wch: 12 }, { wch: 26 }, { wch: 10 }, { wch: 14 }, { wch: 14 }, { wch: 14 }, { wch: 12 },
+    { wch: 8 }, { wch: 12 }, { wch: 26 }, { wch: 10 }, { wch: 14 }, { wch: 14 }, { wch: 14 }, { wch: 14 }, { wch: 12 },
     { wch: 14 }, { wch: 20 }, { wch: 16 }, { wch: 14 }, { wch: 16 }, { wch: 10 }, { wch: 10 }, { wch: 16 }, { wch: 16 }
   ];
   XLSX.utils.book_append_sheet(wb, wsDepots, 'Depot Rankings');
@@ -79,7 +81,7 @@ export function exportExecutiveSummaryToExcel(data: ExecutiveAnalyticsData): voi
   if (data.dailyDepotMetrics && data.dailyDepotMetrics.length > 0) {
     const dailyDepotRows = [
       ['DAILY PERFORMANCE & COMPLIANCE BREAKDOWN BY DEPOT'],
-      ['Date', 'Depot Hub', 'Fleet Size', 'Routes Done', 'In Puspakom', 'In Workshop', 'Not Done', 'Routes Counted', 'Route Compliance %', 'Total Inspected', 'Passed', 'Defects', 'Grounded Fleet', 'Defect Rate %', 'Daily Score', 'Status'],
+      ['Date', 'Depot Hub', 'Fleet Size', 'Routes Done', 'In Puspakom', 'In Workshop', 'Parking in HQ', 'Not Done', 'Routes Counted', 'Route Compliance %', 'Total Inspected', 'Passed', 'Defects', 'Grounded Fleet', 'Defect Rate %', 'Daily Score', 'Status'],
       ...data.dailyDepotMetrics.map(m => [
         m.date,
         m.depot,
@@ -87,6 +89,7 @@ export function exportExecutiveSummaryToExcel(data: ExecutiveAnalyticsData): voi
         m.completedRoutes,
         m.puspakomRoutes,
         m.workshopRoutes,
+        m.parkedRoutes,
         Math.max(0, m.totalRoutes - m.completedRoutes),
         m.totalRoutes,
         rateText(m),
@@ -101,7 +104,7 @@ export function exportExecutiveSummaryToExcel(data: ExecutiveAnalyticsData): voi
     ];
     const wsDailyDepots = XLSX.utils.aoa_to_sheet(dailyDepotRows);
     wsDailyDepots['!cols'] = [
-      { wch: 14 }, { wch: 12 }, { wch: 12 }, { wch: 14 }, { wch: 14 }, { wch: 14 }, { wch: 12 }, { wch: 14 }, { wch: 20 },
+      { wch: 14 }, { wch: 12 }, { wch: 12 }, { wch: 14 }, { wch: 14 }, { wch: 14 }, { wch: 14 }, { wch: 12 }, { wch: 14 }, { wch: 20 },
       { wch: 16 }, { wch: 10 }, { wch: 10 }, { wch: 16 }, { wch: 14 }, { wch: 14 }, { wch: 18 }
     ];
     XLSX.utils.book_append_sheet(wb, wsDailyDepots, 'Daily Depot Breakdown');
@@ -134,7 +137,7 @@ export function exportExecutiveSummaryToExcel(data: ExecutiveAnalyticsData): voi
   // 3. Daily Compliance Trends Sheet
   const trendRows = [
     ['DAILY PRE-TRIP INSPECTION COMPLIANCE & DEFECT TRENDS'],
-    ['Calendar Date', 'Day of Week', 'Total Inspected', 'Passed (Clean)', 'Defective (Grounded)', 'Routes Done', 'In Puspakom', 'In Workshop', 'Not Done', 'Compliance Rate %'],
+    ['Calendar Date', 'Day of Week', 'Total Inspected', 'Passed (Clean)', 'Defective (Grounded)', 'Routes Done', 'In Puspakom', 'In Workshop', 'Parking in HQ', 'Not Done', 'Compliance Rate %'],
     ...data.dailyTrends.map(t => [
       t.date,
       t.dayLabel,
@@ -144,12 +147,13 @@ export function exportExecutiveSummaryToExcel(data: ExecutiveAnalyticsData): voi
       t.completedRoutes ?? '',
       t.puspakomRoutes ?? 0,
       t.workshopRoutes ?? 0,
+      t.parkedRoutes ?? 0,
       Math.max(0, (t.totalRoutes ?? 0) - (t.completedRoutes ?? 0)),
       `${t.complianceRate}%`,
     ]),
   ];
   const wsTrends = XLSX.utils.aoa_to_sheet(trendRows);
-  wsTrends['!cols'] = [{ wch: 16 }, { wch: 20 }, { wch: 18 }, { wch: 18 }, { wch: 22 }, { wch: 14 }, { wch: 14 }, { wch: 14 }, { wch: 12 }, { wch: 18 }];
+  wsTrends['!cols'] = [{ wch: 16 }, { wch: 20 }, { wch: 18 }, { wch: 18 }, { wch: 22 }, { wch: 14 }, { wch: 14 }, { wch: 14 }, { wch: 14 }, { wch: 12 }, { wch: 18 }];
   XLSX.utils.book_append_sheet(wb, wsTrends, 'Daily Trends');
 
   // 4. Defect Hotspots Sheet
@@ -298,7 +302,7 @@ export function exportExecutiveSummaryToPdf(data: ExecutiveAnalyticsData): void 
   autoTable(doc, {
     startY: yPos,
     margin: { left: 14, right: 14 },
-    head: [['Rank', 'Depot', 'Depot Name', 'Fleet', 'Routes', 'Puspakom', 'Workshop', 'Compliance %', 'Grounded', 'Defect %', 'Score', 'Rating']],
+    head: [['Rank', 'Depot', 'Depot Name', 'Fleet', 'Routes', 'Puspakom', 'Workshop', 'HQ', 'Compliance %', 'Grounded', 'Defect %', 'Score', 'Rating']],
     body: data.depotRankings.map(d => [
       `#${d.rank}`,
       d.depot,
@@ -307,6 +311,7 @@ export function exportExecutiveSummaryToPdf(data: ExecutiveAnalyticsData): void 
       `${d.completedRoutes}/${d.totalRoutes}`,
       `${d.puspakomRoutes}`,
       `${d.workshopRoutes}`,
+      `${d.parkedRoutes}`,
       rateText(d),
       `${d.groundedVehicles}`,
       `${d.defectRate}%`,
@@ -316,7 +321,7 @@ export function exportExecutiveSummaryToPdf(data: ExecutiveAnalyticsData): void 
     theme: 'grid',
     styles: {
       fontSize: 7.5,
-      cellPadding: 2,
+      cellPadding: { top: 2, bottom: 2, left: 1, right: 1 },
       font: 'helvetica',
       textColor: [30, 41, 59],
       lineColor: [226, 232, 240],
@@ -326,24 +331,25 @@ export function exportExecutiveSummaryToPdf(data: ExecutiveAnalyticsData): void 
       fillColor: primaryColor,
       textColor: [255, 255, 255],
       fontStyle: 'bold',
-      fontSize: 8,
+      fontSize: 7,
     },
     alternateRowStyles: {
       fillColor: [248, 250, 252],
     },
     columnStyles: {
-      0: { cellWidth: 12, halign: 'center' },
+      0: { cellWidth: 10, halign: 'center' },
       1: { cellWidth: 14, halign: 'center', fontStyle: 'bold' },
-      2: { cellWidth: 30 },
-      3: { cellWidth: 12, halign: 'right' },
-      4: { cellWidth: 15, halign: 'right' },
-      5: { cellWidth: 17, halign: 'right' },
-      6: { cellWidth: 17, halign: 'right' },
-      7: { cellWidth: 17, halign: 'right' },
-      8: { cellWidth: 15, halign: 'right' },
-      9: { cellWidth: 14, halign: 'right' },
-      10: { cellWidth: 12, halign: 'right', fontStyle: 'bold' },
-      11: { cellWidth: 17, halign: 'center' },
+      2: { cellWidth: 22 },
+      3: { cellWidth: 10, halign: 'right' },
+      4: { cellWidth: 14, halign: 'right' },
+      5: { cellWidth: 15, halign: 'right' },
+      6: { cellWidth: 15, halign: 'right' },
+      7: { cellWidth: 9, halign: 'right' },
+      8: { cellWidth: 17, halign: 'right' },
+      9: { cellWidth: 15, halign: 'right' },
+      10: { cellWidth: 12, halign: 'right' },
+      11: { cellWidth: 11, halign: 'right', fontStyle: 'bold' },
+      12: { cellWidth: 18, halign: 'center' },
     },
   });
 

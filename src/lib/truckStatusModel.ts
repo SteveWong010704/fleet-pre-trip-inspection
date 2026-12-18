@@ -1,5 +1,6 @@
 /**
- * Trucks that can not do a pre-trip inspection because they are at Puspakom or in the workshop.
+ * Trucks that can not do a pre-trip inspection because they are at Puspakom, in the workshop or
+ * parked in HQ.
  *
  * Kept per DATE (first day out, last day out), not as one "current status": yesterday's report
  * must use yesterday's status, also after the truck is back.
@@ -9,9 +10,9 @@
  *  - a route that was not inspected is left out of the calculation when every truck assigned to
  *    it is out that day. With another truck still on the route it stays "not done".
  */
-export const OFF_ROAD_STATUSES = ['PUSPAKOM', 'WORKSHOP'] as const;
+export const OFF_ROAD_STATUSES = ['PUSPAKOM', 'WORKSHOP', 'PARKED'] as const;
 export type OffRoadStatus = (typeof OFF_ROAD_STATUSES)[number];
-export const OFF_ROAD_LABELS: Record<OffRoadStatus, string> = { PUSPAKOM: 'In Puspakom', WORKSHOP: 'In workshop' };
+export const OFF_ROAD_LABELS: Record<OffRoadStatus, string> = { PUSPAKOM: 'In Puspakom', WORKSHOP: 'In workshop', PARKED: 'Parking in HQ' };
 
 export interface TruckStatusEntry {
   id: string;
@@ -87,6 +88,6 @@ export function routeOffRoad(plates: Iterable<string>, day: string, lookup: OffR
   return first;
 }
 
-/** Every route was at Puspakom / in the workshop: nothing could be inspected, so there is no rate to judge */
-export const allRoutesOut = (n: { totalRoutes: number; puspakomRoutes: number; workshopRoutes: number }): boolean =>
-  n.totalRoutes === 0 && n.puspakomRoutes + n.workshopRoutes > 0;
+/** The truck of every route was out: nothing could be inspected, so there is no rate to judge */
+export const allRoutesOut = (n: { totalRoutes: number; puspakomRoutes: number; workshopRoutes: number; parkedRoutes: number }): boolean =>
+  n.totalRoutes === 0 && n.puspakomRoutes + n.workshopRoutes + n.parkedRoutes > 0;

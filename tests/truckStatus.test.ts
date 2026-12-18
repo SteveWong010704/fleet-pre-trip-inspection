@@ -88,7 +88,7 @@ test('a driver can not claim a higher position from the phone', async () => {
 
 // ───────────── truck status ─────────────
 
-const entry = (plate: string, status: 'PUSPAKOM' | 'WORKSHOP', from: string, to = ''): TruckStatusEntry =>
+const entry = (plate: string, status: TruckStatusEntry['status'], from: string, to = ''): TruckStatusEntry =>
   ({ id: plate + from, plate, status, from, to, note: '', createdBy: 't', createdAt: '' });
 
 test('a route is off the road only when every truck of it is', () => {
@@ -166,33 +166,34 @@ test('the depot FEEDER stays a depot: its drivers (position FEEDER) and trucks w
 
 // ───────────── the calculation ─────────────
 
-test('completion rate and daily report leave out Puspakom and workshop; an inspection always counts', async () => {
-  // 5 routes: one done, one Puspakom, one workshop, one workshop but inspected anyway, one not done
-  for (const i of [1, 2, 3, 4, 5]) await truck(`ZTR${i}`, 'ZT5', `ZT50${i}`);
+test('completion rate and daily report leave out Puspakom, workshop and HQ; an inspection always counts', async () => {
+  // 6 routes: one done, one Puspakom, one workshop, one workshop but inspected anyway, one not done, one parked in HQ
+  for (const i of [1, 2, 3, 4, 5, 6]) await truck(`ZTR${i}`, 'ZT5', `ZT50${i}`);
   const spv = await driver('ZT50', 'SPV', 'ZT5');
   assert.equal((await submit(spv, 'ZTR1')).status, 200);
   assert.equal((await submit(spv, 'ZTR4')).status, 200);
   await ok('POST', '/api/truck-status/out', { plates: ['ZTR2'], status: 'PUSPAKOM' });
+  await ok('POST', '/api/truck-status/out', { plates: ['ZTR6'], status: 'PARKED' });
   await ok('POST', '/api/truck-status/out', { plates: ['ZTR3', 'ZTR4'], status: 'WORKSHOP' });
 
   const a = (await ok('GET', `/api/analytics?branch=ZT5&dateFrom=${today}&dateTo=${today}`)).data;
-  assert.deepEqual([a.summary.completedRoutes, a.summary.totalRoutes, a.summary.puspakomRoutes, a.summary.workshopRoutes, a.summary.complianceRate], [2, 3, 1, 1, 66.7]);
+  assert.deepEqual([a.summary.completedRoutes, a.summary.totalRoutes, a.summary.puspakomRoutes, a.summary.workshopRoutes, a.summary.parkedRoutes, a.summary.complianceRate], [2, 3, 1, 1, 1, 66.7]);
   const day = a.dailyDepotMetrics.find((m: any) => m.depot === 'ZT5' && m.date === today);
-  assert.deepEqual([day.completedRoutes, day.totalRoutes, day.puspakomRoutes, day.workshopRoutes], [2, 3, 1, 1]);
+  assert.deepEqual([day.completedRoutes, day.totalRoutes, day.puspakomRoutes, day.workshopRoutes, day.parkedRoutes], [2, 3, 1, 1, 1]);
   const rank = a.depotRankings.find((m: any) => m.depot === 'ZT5');
   assert.deepEqual([rank.completedRoutes, rank.totalRoutes, rank.complianceRate], [2, 3, 66.7]);
 
   // Vehicles Catalog card
   const stats = (await ok('GET', '/api/stats?branch=ZT5')).stats;
-  assert.deepEqual([stats.inspectedCount, stats.expectedVehicles, stats.puspakomVehicles, stats.workshopVehicles, stats.completionRate], [2, 3, 1, 1, 66.7]);
+  assert.deepEqual([stats.inspectedCount, stats.expectedVehicles, stats.puspakomVehicles, stats.workshopVehicles, stats.parkedVehicles, stats.completionRate], [2, 3, 1, 1, 1, 66.7]);
 
-  // the email: routes = inspected + Puspakom + workshop + not done
+  // the email: routes = inspected + Puspakom + workshop + HQ + not done
   const tpl = (await ok('GET', '/api/email-reports')).templates.find((t: any) => t.id === 'tpl_manager_summary');
   const mail = await ok('POST', '/api/email-reports/preview', { template: tpl, scope: { mode: 'depots', depots: ['ZT5'] }, period: { type: 'today' } });
   const html = String(mail.html);
-  const order = ['Inspected', 'In Puspakom', 'In workshop', 'Not done'].map((l) => html.indexOf(l));
+  const order = ['Inspected', 'In Puspakom', 'In workshop', 'Parking in HQ', 'Not done'].map((l) => html.indexOf(l));
   assert.ok(order.every((n, i) => n >= 0 && (i === 0 || n > order[i - 1])), `column order ${order}`);
-  assert.ok(html.includes('66.7%') || html.includes('67%'), 'rate without the two trucks');
+  assert.ok(html.includes('66.7%') || html.includes('67%'), 'rate without the three trucks');
 });
 
 test('over several days a route is left out only when its truck was out all the time', () => {
@@ -209,10 +210,15 @@ test('over several days a route is left out only when its truck was out all the 
   assert.deepEqual([all.totalRoutes, all.complianceRate], [0, 100]);
 });
 
-test('saved email templates get the two columns once, after Inspected, and they can be removed again', () => {
+test('saved email templates get the three columns once, after Inspected, and they can be removed again', () => {
   const old: any = { id: 'x', name: 'Old', subject: 's', blocks: [{ id: 'b', type: 'depotTable', props: { columns: ['routes', 'inspected', 'missing', 'rate'] } }] };
   const first: any = normalizeTemplate(old);
-  assert.deepEqual(first.blocks[0].props.columns, ['routes', 'inspected', 'puspakom', 'workshop', 'missing', 'rate']);
+  assert.deepEqual(first.blocks[0].props.columns, ['routes', 'inspected', 'puspakom', 'workshop', 'parked', 'missing', 'rate']);
   first.blocks[0].props.columns = ['routes', 'inspected', 'missing', 'rate'];
   assert.deepEqual((normalizeTemplate(first) as any).blocks[0].props.columns, ['routes', 'inspected', 'missing', 'rate']);
+
+  // Saved after Puspakom / workshop but before Parking in HQ: only the new column is added, unless they were taken out
+  const mid = (columns: string[]): any => normalizeTemplate({ ...old, blocks: [{ id: 'b', type: 'depotTable', props: { columns, offRoad: true } }] } as any);
+  assert.deepEqual(mid(['routes', 'workshop', 'missing']).blocks[0].props.columns, ['routes', 'workshop', 'parked', 'missing']);
+  assert.deepEqual(mid(['routes', 'inspected', 'missing']).blocks[0].props.columns, ['routes', 'inspected', 'missing']);
 });
