@@ -25,12 +25,13 @@ import { DriverQaPatternReport } from './components/AdminPortal/DriverQaPatternR
 import { UserManual } from './components/AdminPortal/UserManual';
 import { MaintenanceHub } from './components/AdminPortal/Maintenance/MaintenanceHub';
 import { TruckStatus } from './components/AdminPortal/TruckStatus';
+import { TrackingHub } from './components/AdminPortal/Tracking/TrackingHub';
 import { PreviewBanner } from './components/PreviewBanner';
 import { fetchVehicleByPlate, checkDriverDailyInspection, checkVehicleDailyInspection, clearAuthToken, setActiveAuthRole } from './lib/api';
 import { syncPublicBaseUrlFromServer } from './lib/publicUrl';
 import { loadResolvedChecklist, builtInResolvedChecklist } from './lib/checklistClient';
 import { createInspectionItems, type ResolvedChecklist } from './lib/checklistModel';
-import { Smartphone, LayoutDashboard, Truck, ClipboardList, Send, FileCheck, ArrowLeft, ArrowRight, ShieldCheck, Users, AlertTriangle, HardDrive, TrendingUp, Route, UserCheck, AlertOctagon, ListChecks, Mail, BookOpen, Wrench, CircleParking } from 'lucide-react';
+import { Smartphone, LayoutDashboard, Truck, ClipboardList, Send, FileCheck, ArrowLeft, ArrowRight, ShieldCheck, Users, AlertTriangle, HardDrive, TrendingUp, Route, UserCheck, AlertOctagon, ListChecks, Mail, BookOpen, Wrench, CircleParking, MapPinned } from 'lucide-react';
 
 export default function App() {
   // Check if opened from a Driver QR code scan (?plate=XXX or ?view=driver or ?certId=XXX)
@@ -48,12 +49,13 @@ export default function App() {
   // Keep API calls on the token that belongs to the view being shown (admin vs driver)
   setActiveAuthRole(currentView);
 
-  type AdminTab = 'analytics' | 'fleet' | 'truck_status' | 'drivers' | 'operations' | 'history' | 'qa_pattern' | 'bulk' | 'qr' | 'logs' | 'backup' | 'checklist' | 'email_reports' | 'maintenance' | 'users' | 'manual';
+  type AdminTab = 'analytics' | 'fleet' | 'truck_status' | 'tracking' | 'drivers' | 'operations' | 'history' | 'qa_pattern' | 'bulk' | 'qr' | 'logs' | 'backup' | 'checklist' | 'email_reports' | 'maintenance' | 'users' | 'manual';
 
   const ALL_ADMIN_TABS: { id: AdminTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
     { id: 'analytics', label: 'Executive Analytics', icon: TrendingUp },
     { id: 'fleet', label: 'Vehicles Catalog', icon: Truck },
     { id: 'truck_status', label: 'Truck Status', icon: CircleParking },
+    { id: 'tracking', label: 'GPS Tracking', icon: MapPinned },
     { id: 'drivers', label: 'Drivers & Accounts', icon: Users },
     { id: 'operations', label: 'Manage Route, Depo, Region', icon: Route },
     { id: 'history', label: 'Inspection Audit & Export', icon: ClipboardList },
@@ -551,6 +553,18 @@ export default function App() {
                     </button>
                   )}
 
+                  {permittedTabs.includes('tracking') && (
+                    <button
+                      onClick={() => setAdminTab('tracking')}
+                      className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center space-x-2 cursor-pointer ${
+                        adminTab === 'tracking' ? 'bg-blue-600 text-white shadow-md shadow-blue-500/20' : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                      }`}
+                    >
+                      <MapPinned className="w-4 h-4" />
+                      <span>GPS Tracking</span>
+                    </button>
+                  )}
+
                   {permittedTabs.includes('drivers') && (
 <button
                     onClick={() => setAdminTab('drivers')}
@@ -705,6 +719,7 @@ export default function App() {
                 {adminTab === 'analytics' && <ExecutiveDashboard />}
                 {adminTab === 'fleet' && <FleetOverview />}
                 {adminTab === 'truck_status' && permittedTabs.includes('truck_status') && <TruckStatus />}
+                {adminTab === 'tracking' && permittedTabs.includes('tracking') && activeAdmin && <TrackingHub activeAdmin={activeAdmin} />}
                 {adminTab === 'drivers' && <DriverManagement />}
                 {adminTab === 'operations' && <OperationsManager />}
                 {adminTab === 'history' && (

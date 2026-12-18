@@ -84,6 +84,8 @@ export const ADMIN_FEATURES: RbacFeature[] = [
   { id: 'analytics', label: 'Executive Analytics', category: 'Analytics', description: 'Statutory compliance KPI overview, failure hotspots, and executive audit summaries' },
   { id: 'fleet', label: 'Vehicles Catalog', category: 'Fleet & Assets', description: 'Fleet roadworthiness status, chassis, registration, and depot assignment' },
   { id: 'drivers', label: 'Drivers & Accounts', category: 'Operations', description: 'Driver directory, PIN resets, SPV multi-trip designations, and accounts' },
+  { id: 'tracking', label: 'GPS Tracking (View)', category: 'Fleet & Assets', description: 'Live map, trips and playback, mileage, idling, speeding, harsh driving, alarms and tracking reports of the trucks in the user\'s depot(s)' },
+  { id: 'tracking_setup', label: 'GPS Tracking (Setup)', category: 'Fleet & Assets', description: 'Places / geofences (depots, HQ, Puspakom, workshops, outlets), speed limit and fuel rates (needs View)' },
   { id: 'truck_status', label: 'Truck Status (Puspakom / Workshop / HQ)', category: 'Operations', description: 'Mark trucks that are at Puspakom, in the workshop or parked in HQ, so they are left out of the completion rate and the reports' },
   { id: 'operations', label: 'Manage Route, Depo, Region', category: 'Operations', description: 'Depot hubs, geographic regions, delivery route allocations, and master sync' },
   { id: 'history', label: 'Inspection Audit & Export', category: 'Audits & Security', description: 'Pre-trip log archive, digital certificates, fault records, and statutory PDF/Excel exports' },

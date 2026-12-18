@@ -12,6 +12,11 @@ import net from 'net';
 import { logger } from '../logger';
 import { ackFor, parseImei, parsePacket, MAX_PACKET_BYTES } from './codec';
 import { defaultTrackerStore, type TrackerStore } from './trackerStore';
+import { parseAllowedImeis } from './trackerConfig';
+import { noteStoredRecords } from './trackerData';
+import type { AvlRecord } from './codec';
+
+export { parseAllowedImeis };
 
 export interface TrackerServerOptions {
   port: number;
@@ -25,24 +30,12 @@ export interface TrackerServerOptions {
   idleTimeoutMs?: number;
   maxConnections?: number;
   /** Called after each stored packet (tests, live view later) */
-  onRecords?: (imei: string, vehicleNo: string, count: number) => void;
+  onRecords?: (imei: string, vehicleNo: string, records: AvlRecord[]) => void;
 }
 
 export interface TrackerServer {
   port: number;
   close(): Promise<void>;
-}
-
-/** "imei:vehicle,imei" → Map. Invalid entries are skipped with a warning. */
-export function parseAllowedImeis(value: string | undefined): Map<string, string> {
-  const out = new Map<string, string>();
-  for (const part of (value || '').split(/[,;\s]+/)) {
-    if (!part) continue;
-    const [imei, vehicle = ''] = part.split(':');
-    if (/^\d{14,17}$/.test(imei)) out.set(imei, vehicle.trim().toUpperCase());
-    else logger.warn('TRACKER', `Ignoring TRACKER_IMEIS entry that is not an IMEI: ${part.slice(0, 20)}`);
-  }
-  return out;
 }
 
 /** Refusals are logged at most once a minute per address, so a scanner cannot flood the log */
@@ -122,7 +115,7 @@ export function startTrackerServer(opts: TrackerServerOptions): Promise<TrackerS
           }
           if (socket.destroyed) return;
           socket.write(ackFor(r.packet.records.length));
-          opts.onRecords?.(imei, vehicleNo, r.packet.records.length);
+          opts.onRecords?.(imei, vehicleNo, r.packet.records);
         }
       } finally {
         busy = false;
@@ -172,7 +165,7 @@ export async function startTrackerServerFromEnv(): Promise<TrackerServer | null>
   }
   try {
     const store = defaultTrackerStore();
-    const srv = await startTrackerServer({ port, host: process.env.TRACKER_HOST, allowed, store });
+    const srv = await startTrackerServer({ port, host: process.env.TRACKER_HOST, allowed, store, onRecords: noteStoredRecords });
     logger.info('TRACKER', `Listening for trackers on TCP port ${srv.port} (${allowed.size} allowed, storing in ${store.kind})`);
     return srv;
   } catch (err) {
