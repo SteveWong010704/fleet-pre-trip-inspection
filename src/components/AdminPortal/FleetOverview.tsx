@@ -471,8 +471,8 @@ export const FleetOverview: React.FC = () => {
           </div>
           <div className="text-[10px] text-blue-300 font-mono">
             {stats?.inspectedCount ?? stats?.todayInspections ?? 0} / {stats?.expectedVehicles ?? stats?.totalFleet ?? stats?.totalFilteredVehicles ?? stats?.totalVehicles ?? vehicles.length} inspected today
-            {(stats?.puspakomVehicles || 0) + (stats?.workshopVehicles || 0) > 0 && (
-              <div>Not counted: {stats?.puspakomVehicles} in Puspakom, {stats?.workshopVehicles} in workshop</div>
+            {(stats?.puspakomVehicles || 0) + (stats?.workshopVehicles || 0) + (stats?.parkedVehicles || 0) > 0 && (
+              <div>Not counted: {stats?.puspakomVehicles} in Puspakom, {stats?.workshopVehicles} in workshop, {stats?.parkedVehicles} parking in HQ</div>
             )}
           </div>
         </div>

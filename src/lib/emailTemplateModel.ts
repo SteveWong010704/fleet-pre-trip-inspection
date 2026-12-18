@@ -169,6 +169,7 @@ export const DEPOT_TABLE_COLUMNS: ColumnDef[] = [
   { key: 'inspected', label: 'Inspected' },
   { key: 'puspakom', label: 'In Puspakom' },
   { key: 'workshop', label: 'In workshop' },
+  { key: 'parked', label: 'Parking in HQ' },
   { key: 'missing', label: 'Not done' },
   { key: 'rate', label: 'Completed' },
 ];
@@ -177,6 +178,7 @@ export const KPI_METRICS: ColumnDef[] = [
   { key: 'inspected', label: 'Inspected' },
   { key: 'puspakom', label: 'In Puspakom' },
   { key: 'workshop', label: 'In workshop' },
+  { key: 'parked', label: 'Parking in HQ' },
   { key: 'missing', label: 'Not done' },
   { key: 'rate', label: 'Completed' },
   { key: 'groundedVehicles', label: 'Failed inspections' },
@@ -195,7 +197,7 @@ export interface BlockInfo {
 
 export const BLOCK_CATALOG: Record<BlockType, BlockInfo> = {
   header: { label: 'Title', description: 'Big title and a smaller line under it', group: 'Text & layout', usesData: false },
-  kpi: { label: 'Key numbers', description: 'Routes, inspected, in Puspakom, in workshop, not done, completed % (one sentence or number cards)', group: 'Inspection data', usesData: true },
+  kpi: { label: 'Key numbers', description: 'Routes, inspected, in Puspakom, in workshop, parking in HQ, not done, completed % (one sentence or number cards)', group: 'Inspection data', usesData: true },
   depotTable: { label: 'Depot summary', description: 'One row per depot with the numbers', group: 'Inspection data', usesData: true, hasSheet: true },
   missingDrivers: { label: 'Routes not inspected', description: 'The route codes with no inspection (columns of your choice)', group: 'Inspection data', usesData: true, hasSheet: true },
   depotRanking: { label: 'Depot ranking', description: 'Depots ordered by how many inspected', group: 'Inspection data', usesData: true, hasSheet: true },
@@ -313,8 +315,8 @@ export function newBlock(type: BlockType): EmailBlock {
   const props: Record<string, any> = {};
   switch (type) {
     case 'header': props.title = 'Inspection report — {date}'; props.subtitle = ''; break;
-    case 'kpi': props.display = 'cards'; props.metrics = ['routes', 'inspected', 'puspakom', 'workshop', 'missing', 'rate']; props.offRoad = true; props.compare = false; props.progress = true; break;
-    case 'depotTable': props.columns = ['routes', 'inspected', 'puspakom', 'workshop', 'missing', 'rate']; props.offRoad = true; props.showTotal = true; props.colorRate = true; props.onlyProblems = false; props.okLine = false; break;
+    case 'kpi': props.display = 'cards'; props.metrics = ['routes', 'inspected', 'puspakom', 'workshop', 'parked', 'missing', 'rate']; props.offRoad = true; props.parked = true; props.compare = false; props.progress = true; break;
+    case 'depotTable': props.columns = ['routes', 'inspected', 'puspakom', 'workshop', 'parked', 'missing', 'rate']; props.offRoad = true; props.parked = true; props.showTotal = true; props.colorRate = true; props.onlyProblems = false; props.okLine = false; break;
     case 'missingDrivers':
       props.columns = ['route'];
       props.groupByDepot = true; props.maxRows = 100; props.layout = 'inline'; props.okLine = true; break;
@@ -384,7 +386,7 @@ export function builtInTemplates(): EmailTemplate[] {
       suggested: { period: 'yesterday', frequency: 'daily', weekday: 1, time: '07:30', subject: '[Inspection summary] {date}: {rate} completed, {missing} routes not done' },
       blocks: [
         mk('header', 'h1', { title: 'Pre-trip inspection summary — {date}', subtitle: '{depots}' }),
-        mk('kpi', 'k1', { display: 'cards', metrics: ['inspected', 'puspakom', 'workshop', 'missing', 'rate', 'groundedVehicles'], compare: true }),
+        mk('kpi', 'k1', { display: 'cards', metrics: ['inspected', 'puspakom', 'workshop', 'parked', 'missing', 'rate', 'groundedVehicles'], compare: true }),
         mk('depotChart', 'c1', { view: 'rate', top: 5, onlyProblems: true, okLine: true }, { filters: { sort: 'worst' } }),
         mk('footer', 'f1', { text: FOOTER }),
       ],
@@ -458,12 +460,20 @@ const cols = (v: unknown, defs: ColumnDef[], dflt: string[]) => {
 /**
  * Templates saved before "In Puspakom" / "In workshop" existed get the two columns once, between
  * Inspected and Not done. `offRoad` marks that it was done, so a user can remove them again.
+ * "Parking in HQ" came later and has its own mark: it goes after In workshop, or nowhere when the
+ * user had already taken that column out.
  */
-const withOffRoad = (list: string[], done: unknown): string[] => {
-  if (done || !list.includes('inspected') || !list.includes('missing')) return list;
-  const rest = list.filter((c) => c !== 'puspakom' && c !== 'workshop');
-  rest.splice(rest.indexOf('inspected') + 1, 0, 'puspakom', 'workshop');
-  return rest;
+const withOffRoad = (list: string[], offRoadDone: unknown, parkedDone: unknown): string[] => {
+  let out = list;
+  if (!offRoadDone && out.includes('inspected') && out.includes('missing')) {
+    out = out.filter((c) => c !== 'puspakom' && c !== 'workshop');
+    out.splice(out.indexOf('inspected') + 1, 0, 'puspakom', 'workshop');
+  }
+  if (!parkedDone && out.includes('workshop') && !out.includes('parked')) {
+    out = [...out];
+    out.splice(out.indexOf('workshop') + 1, 0, 'parked');
+  }
+  return out;
 };
 
 export function normalizeScope(input: any): ScopeFilter {
@@ -562,13 +572,13 @@ function normalizeBlock(input: any): EmailBlock | null {
     case 'header': props.title = rawStr(p.title, 200); props.subtitle = rawStr(p.subtitle, 300); break;
     case 'kpi':
       props.display = pick(p.display, ['sentence', 'cards'] as const, 'cards');
-      props.metrics = props.display === 'cards' ? withOffRoad(cols(p.metrics, KPI_METRICS, base.metrics), p.offRoad) : [];
-      props.offRoad = true;
+      props.metrics = props.display === 'cards' ? withOffRoad(cols(p.metrics, KPI_METRICS, base.metrics), p.offRoad, p.parked) : [];
+      props.offRoad = true; props.parked = true;
       props.compare = Boolean(p.compare);
       props.progress = p.progress !== false;
       break;
     case 'depotTable':
-      props.columns = withOffRoad(cols(p.columns, DEPOT_TABLE_COLUMNS, base.columns), p.offRoad); props.offRoad = true;
+      props.columns = withOffRoad(cols(p.columns, DEPOT_TABLE_COLUMNS, base.columns), p.offRoad, p.parked); props.offRoad = true; props.parked = true;
       props.showTotal = p.showTotal !== false; props.colorRate = p.colorRate !== false;
       props.onlyProblems = Boolean(p.onlyProblems); props.okLine = Boolean(p.okLine);
       break;

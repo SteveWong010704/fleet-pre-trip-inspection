@@ -202,6 +202,7 @@ export const ExecutiveDashboard: React.FC = () => {
     const completedRoutes = dayRows.reduce((acc, r) => acc + (r.completedRoutes || 0), 0);
     const puspakomRoutes = dayRows.reduce((acc, r) => acc + (r.puspakomRoutes || 0), 0);
     const workshopRoutes = dayRows.reduce((acc, r) => acc + (r.workshopRoutes || 0), 0);
+    const parkedRoutes = dayRows.reduce((acc, r) => acc + (r.parkedRoutes || 0), 0);
     const totalInspections = dayRows.reduce((acc, r) => acc + (r.totalInspections || 0), 0);
     const passedCount = dayRows.reduce((acc, r) => acc + (r.passedCount || 0), 0);
     const defectCount = dayRows.reduce((acc, r) => acc + (r.defectCount || 0), 0);
@@ -218,6 +219,7 @@ export const ExecutiveDashboard: React.FC = () => {
       completedRoutes,
       puspakomRoutes,
       workshopRoutes,
+      parkedRoutes,
       complianceRate,
       totalInspections,
       passedCount,
@@ -503,9 +505,9 @@ export const ExecutiveDashboard: React.FC = () => {
                   {data.summary.completedRoutes} / {data.summary.totalRoutes} routes
                 </span>
               </div>
-              {data.summary.puspakomRoutes + data.summary.workshopRoutes > 0 && (
+              {data.summary.puspakomRoutes + data.summary.workshopRoutes + data.summary.parkedRoutes > 0 && (
                 <div className="mt-1 text-xs text-slate-500" data-testid="off-road-summary">
-                  Not counted: {data.summary.puspakomRoutes} in Puspakom, {data.summary.workshopRoutes} in workshop
+                  Not counted: {data.summary.puspakomRoutes} in Puspakom, {data.summary.workshopRoutes} in workshop, {data.summary.parkedRoutes} parking in HQ
                 </div>
               )}
             </div>
@@ -855,6 +857,7 @@ export const ExecutiveDashboard: React.FC = () => {
                       <th className="py-2.5 px-2.5 text-right">Routes Done</th>
                       <th className="py-2.5 px-2.5 text-right">In Puspakom</th>
                       <th className="py-2.5 px-2.5 text-right">In workshop</th>
+                      <th className="py-2.5 px-2.5 text-right">Parking in HQ</th>
                       <th className="py-2.5 px-2.5 text-right">Compliance Rate</th>
                       <th className="py-2.5 px-2.5 text-right">Grounded</th>
                       <th className="py-2.5 px-2.5 text-right">Defect Rate</th>
@@ -890,6 +893,7 @@ export const ExecutiveDashboard: React.FC = () => {
                           </td>
                           <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-700">{d.puspakomRoutes}</td>
                           <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-700">{d.workshopRoutes}</td>
+                          <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-700">{d.parkedRoutes}</td>
                           <td className="py-2.5 px-2.5 text-right font-mono tabular-nums font-bold">
                             <div className="flex items-center justify-end gap-1.5">
                               <span className={d.complianceRate >= 95 ? 'text-emerald-700' : d.complianceRate >= 88 ? 'text-blue-700' : 'text-amber-700'}>
@@ -1161,7 +1165,9 @@ export const ExecutiveDashboard: React.FC = () => {
                     <span className="text-slate-500">In Puspakom:</span>
                     <span className="font-bold text-slate-900">{selectedDaySummary.puspakomRoutes}</span>
                     <span className="text-slate-500 ml-2">In workshop:</span>
+                    <span className="text-slate-500 ml-2">Parking in HQ:</span>
                     <span className="font-bold text-slate-900">{selectedDaySummary.workshopRoutes}</span>
+                    <span className="font-bold text-slate-900">{selectedDaySummary.parkedRoutes}</span>
                   </div>
 
                   <div className="flex items-center gap-1.5">
@@ -1210,6 +1216,7 @@ export const ExecutiveDashboard: React.FC = () => {
                     <th className="py-2.5 px-2 text-right">Routes Done</th>
                     <th className="py-2.5 px-2 text-right">In Puspakom</th>
                     <th className="py-2.5 px-2 text-right">In workshop</th>
+                    <th className="py-2.5 px-2 text-right">Parking in HQ</th>
                     <th className="py-2.5 px-2 text-right">Not Done</th>
                     <th className="py-2.5 px-2.5 text-right">Compliance Rate</th>
                     <th className="py-2.5 px-2 text-right">Inspections</th>
@@ -1241,6 +1248,7 @@ export const ExecutiveDashboard: React.FC = () => {
                         </td>
                         <td className="py-2.5 px-2 text-right font-mono tabular-nums text-slate-700">{m.puspakomRoutes}</td>
                         <td className="py-2.5 px-2 text-right font-mono tabular-nums text-slate-700">{m.workshopRoutes}</td>
+                        <td className="py-2.5 px-2 text-right font-mono tabular-nums text-slate-700">{m.parkedRoutes}</td>
                         <td className="py-2.5 px-2 text-right font-mono tabular-nums font-bold text-slate-900">{Math.max(0, m.totalRoutes - m.completedRoutes)}</td>
                         <td className="py-2.5 px-2.5 text-right font-mono font-bold tabular-nums">
                           <div className="flex items-center justify-end gap-1.5">
@@ -1294,7 +1302,7 @@ export const ExecutiveDashboard: React.FC = () => {
                   })}
                   {paginatedDailyMetrics.length === 0 && (
                     <tr>
-                      <td colSpan={13} className="py-12 text-center text-slate-400">
+                      <td colSpan={14} className="py-12 text-center text-slate-400">
                         <div className="flex flex-col items-center justify-center gap-2">
                           <Calendar className="w-8 h-8 text-slate-300" />
                           <p className="font-semibold text-slate-600 text-sm">No daily depot records found</p>

@@ -1,5 +1,5 @@
 /**
- * The recorded Puspakom / workshop days (data/truck_status.json). Only the file and the lookup,
+ * The recorded Puspakom / workshop / HQ days (data/truck_status.json). Only the file and the lookup,
  * so storage and the reports can use it; the rules for changing it are in truckStatusService.
  */
 import path from 'path';
@@ -31,7 +31,7 @@ export function saveTruckStatusEntries(next: TruckStatusEntry[]): void {
   lookup = null;
 }
 
-/** Where was a truck on a day: 'PUSPAKOM', 'WORKSHOP' or undefined (available) */
+/** Where was a truck on a day: its status, or undefined (available) */
 export function getOffRoadLookup(): OffRoadLookup {
   return (lookup ||= offRoadLookup(getTruckStatusEntries()));
 }

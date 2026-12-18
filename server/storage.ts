@@ -3135,6 +3135,7 @@ export function getFleetStats(filters?: { branch?: string; date?: string; route?
   let inspectedCount = 0;
   let puspakomVehicles = 0;
   let workshopVehicles = 0;
+  let parkedVehicles = 0;
   const offRoad = getOffRoadLookup();
   let passedInspections = 0;
   let failedInspections = 0;
@@ -3168,9 +3169,11 @@ export function getFleetStats(filters?: { branch?: string; date?: string; route?
         depotStatsMap[br].defects++;
       }
     } else if (offRoad(plateKey, selectedDate)) {
-      // At Puspakom or in the workshop that day (Truck Status): can not be inspected, so it is not pending
-      if (offRoad(plateKey, selectedDate) === 'PUSPAKOM') puspakomVehicles++;
-      else workshopVehicles++;
+      // At Puspakom, in the workshop or parked in HQ that day (Truck Status): can not be inspected, so it is not pending
+      const status = offRoad(plateKey, selectedDate);
+      if (status === 'PUSPAKOM') puspakomVehicles++;
+      else if (status === 'WORKSHOP') workshopVehicles++;
+      else parkedVehicles++;
       depotStatsMap[br].offRoad++;
     } else {
       // Case 2: No inspection completed on selectedDate
@@ -3191,8 +3194,8 @@ export function getFleetStats(filters?: { branch?: string; date?: string; route?
     }
   });
 
-  // Trucks at Puspakom / in the workshop are not part of the calculation
-  const expectedVehicles = totalFilteredVehicles - puspakomVehicles - workshopVehicles;
+  // Trucks at Puspakom / in the workshop / parked in HQ are not part of the calculation
+  const expectedVehicles = totalFilteredVehicles - puspakomVehicles - workshopVehicles - parkedVehicles;
   const completionRate = expectedVehicles > 0
     ? Math.round((inspectedCount / expectedVehicles) * 1000) / 10
     : 0;
@@ -3219,6 +3222,7 @@ export function getFleetStats(filters?: { branch?: string; date?: string; route?
     expectedVehicles,
     puspakomVehicles,
     workshopVehicles,
+    parkedVehicles,
     totalFleet: totalFilteredVehicles,
     todayPassCount: passedInspections,
     todayDefectCount: failedInspections,

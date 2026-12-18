@@ -20,7 +20,7 @@ const h = (fn: (req: express.Request) => unknown) => (req: express.Request, res:
   }
 };
 
-/** Truck Status (Puspakom / workshop) and the inspections-per-day setup */
+/** Truck Status (Puspakom / workshop / HQ) and the inspections-per-day setup */
 export function registerTruckStatusRoutes(app: express.Express) {
   T.seedPreviewTruckStatus();
   const can = requirePermission('truck_status');

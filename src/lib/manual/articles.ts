@@ -85,7 +85,7 @@ export const MANUAL_ARTICLES: readonly ManualArticle[] = [
     result: ['You have the list of drivers with no inspection for the chosen days.', 'Anda mendapat senarai pemandu tanpa pemeriksaan bagi hari yang dipilih.'],
     notes: [{ kind: 'tip', text: ['The daily email "Daily missing inspection" sends the route codes not inspected every morning. See "How to set up a daily email report".', 'E-mel harian "Daily missing inspection" menghantar kod laluan yang tidak diperiksa setiap pagi. Lihat "Cara menyediakan laporan e-mel harian".'] }],
     problems: [
-      { problem: ['A route counts as missed but the truck was not used', 'Laluan dikira terlepas tetapi lori tidak digunakan'], fix: ['Truck at Puspakom or in the workshop: mark it in **Truck Status**. Route not used any more: switch it off (see "How to create a route"). Nobody worked: add the day as a public holiday.', 'Lori di Puspakom atau bengkel: tandakan dalam **Truck Status**. Laluan tidak digunakan lagi: matikan (lihat "Cara mencipta laluan"). Tiada sesiapa bekerja: tambah hari itu sebagai cuti umum.'] },
+      { problem: ['A route counts as missed but the truck was not used', 'Laluan dikira terlepas tetapi lori tidak digunakan'], fix: ['Truck at Puspakom, in the workshop or parked in HQ: mark it in **Truck Status**. Route not used any more: switch it off (see "How to create a route"). Nobody worked: add the day as a public holiday.', 'Lori di Puspakom, di bengkel atau diletakkan di HQ: tandakan dalam **Truck Status**. Laluan tidak digunakan lagi: matikan (lihat "Cara mencipta laluan"). Tiada sesiapa bekerja: tambah hari itu sebagai cuti umum.'] },
     ],
     related: ['truck-status', 'email-daily-report', 'public-holiday', 'create-route'],
     labels: ['Truck Status', 'Drivers Missing Inspection Audit', 'Uninspected Drivers Only', 'Extract Excel (.xlsx)', 'Extract PDF', 'Depot Hub', 'Today', 'Yesterday'],
@@ -93,23 +93,23 @@ export const MANUAL_ARTICLES: readonly ManualArticle[] = [
   {
     id: 'truck-status',
     group: 'daily',
-    title: ['How to mark a truck in Puspakom or in the workshop', 'Cara menanda lori di Puspakom atau di bengkel'],
+    title: ['How to mark a truck in Puspakom, in the workshop or parking in HQ', 'Cara menanda lori di Puspakom, di bengkel atau di HQ'],
     summary: ['Trucks that are away can not be inspected. Mark them, so they are not counted as missed.', 'Lori yang tiada tidak boleh diperiksa. Tandakan supaya ia tidak dikira terlepas.'],
     access: ['truck_status'],
     steps: [
       { text: OPEN('Truck Status') },
       { text: ['Search the plate. For several trucks, tick them all.', 'Cari plat. Untuk beberapa lori, tanda semuanya.'] },
-      { text: ['Press **In Puspakom** or **In workshop**.', 'Tekan **In Puspakom** atau **In workshop**.'] },
+      { text: ['Press **In Puspakom**, **In workshop** or **Parking in HQ**.', 'Tekan **In Puspakom**, **In workshop** atau **Parking in HQ**.'] },
       { text: ['Check **First day out**. Fill in **Last day out (optional)** only when you already know it. Press Save.', 'Semak **First day out**. Isi **Last day out (optional)** hanya jika sudah diketahui. Tekan Save.'] },
       { text: ['When the truck returns, press **Back on the road** and choose the **First day back**.', 'Apabila lori kembali, tekan **Back on the road** dan pilih **First day back**.'] },
     ],
-    result: ['On those days the route is left out of the completion % in Executive Analytics, the Vehicles Catalog and the emails. The daily report shows it under In Puspakom or In workshop, not under Not done.', 'Pada hari itu laluan tidak dikira dalam kadar penyiapan di Executive Analytics, Vehicles Catalog dan e-mel. Laporan harian menunjukkannya di bawah In Puspakom atau In workshop, bukan Not done.'],
+    result: ['On those days the route is left out of the completion % in Executive Analytics, the Vehicles Catalog and the emails. The daily report shows it under In Puspakom, In workshop or Parking in HQ, not under Not done.', 'Pada hari itu laluan tidak dikira dalam kadar penyiapan di Executive Analytics, Vehicles Catalog dan e-mel. Laporan harian menunjukkannya di bawah In Puspakom, In workshop atau Parking in HQ, bukan Not done.'],
     notes: [
       { kind: 'note', text: ['If the route is inspected anyway, it counts as done. If a route has two trucks, it is left out only when both are away.', 'Jika laluan tetap diperiksa, ia dikira siap. Jika satu laluan mempunyai dua lori, ia diketepikan hanya apabila kedua-duanya tiada.'] },
       { kind: 'tip', text: ['Forgot to mark it? Choose the real first day: past days are corrected too. Wrong record? Open **History** to edit or delete it.', 'Terlupa menanda? Pilih hari pertama yang sebenar: hari lalu turut dibetulkan. Rekod salah? Buka **History** untuk mengedit atau memadam.'] },
     ],
     related: ['check-missing', 'email-daily-report'],
-    labels: ['Truck Status', 'In Puspakom', 'In workshop', 'First day out', 'Last day out (optional)', 'Back on the road', 'First day back', 'History'],
+    labels: ['Truck Status', 'In Puspakom', 'In workshop', 'Parking in HQ', 'First day out', 'Last day out (optional)', 'Back on the road', 'First day back', 'History'],
   },
   {
     id: 'release-grounded',
@@ -947,7 +947,7 @@ export const MANUAL_REFERENCE: readonly ManualTable[] = [
     head: [['Word', 'Istilah'], ['Meaning', 'Maksud']],
     rows: [
       ['Ready / Pending / Grounded', ['Passed and cleared / waiting for today\'s inspection / failed, must not be dispatched.', 'Lulus dan dibenarkan / menunggu pemeriksaan hari ini / gagal, tidak boleh keluar.']],
-      ['Completion %', ['Inspections done ÷ inspections expected (active routes × working days, without the days a truck was in Puspakom or in the workshop).', 'Pemeriksaan dibuat ÷ pemeriksaan dijangka (laluan aktif × hari bekerja, tanpa hari lori di Puspakom atau bengkel).']],
+      ['Completion %', ['Inspections done ÷ inspections expected (active routes × working days, without the days a truck was in Puspakom, in the workshop or parking in HQ).', 'Pemeriksaan dibuat ÷ pemeriksaan dijangka (laluan aktif × hari bekerja, tanpa hari lori di Puspakom, bengkel atau HQ).']],
       ['Missed', ['An active route with no inspection on a working day.', 'Laluan aktif tanpa pemeriksaan pada hari bekerja.']],
       ['Feeder', ['Big truck (APAD long-haul), with its own checklist.', 'Lori besar (APAD jarak jauh), dengan senarai semak sendiri.']],
       ['Weekly day', ['The day weekly cards and extra photos are added.', 'Hari kad mingguan dan gambar tambahan ditambah.']],

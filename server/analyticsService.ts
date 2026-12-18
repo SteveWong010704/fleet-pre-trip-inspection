@@ -12,6 +12,7 @@ export interface DailyTrendPoint {
   completedRoutes?: number;
   puspakomRoutes?: number;
   workshopRoutes?: number;
+  parkedRoutes?: number;
   complianceRate: number; // Route compliance %: (completedRoutes / totalRoutes) * 100
   defectRate?: number;     // Defect %: (defects / inspected) * 100
   score?: number;          // Combined score from route compliance & grounded vehicles/defects
@@ -26,6 +27,7 @@ export interface DepotRankingItem {
   completedRoutes: number;
   puspakomRoutes: number; // left out: truck at Puspakom
   workshopRoutes: number; // left out: truck in the workshop
+  parkedRoutes: number; // left out: truck parked in HQ
   totalInspections: number;
   passedCount: number;
   defectCount: number;
@@ -59,6 +61,7 @@ export interface ExecutiveAnalyticsResult {
     completedRoutes: number;
     puspakomRoutes: number;
     workshopRoutes: number;
+    parkedRoutes: number;
     complianceRate: number; // based on: (completedRoutes / totalRoutes) * 100
     defectRate: number;     // based on: (defectCount / totalInspections) * 100
     complianceScore: number;// combined score
@@ -508,7 +511,7 @@ export function calculateExecutiveAnalytics(
     dateFrom?: string;
     dateTo?: string;
   },
-  /** Trucks at Puspakom / in the workshop per day (Truck Status): their routes are left out */
+  /** Trucks at Puspakom / in the workshop / parked in HQ per day (Truck Status): their routes are left out */
   offRoad: OffRoadLookup = () => undefined
 ): ExecutiveAnalyticsResult {
   const timeframe = filters?.timeframe || '30d';
@@ -625,14 +628,15 @@ export function calculateExecutiveAnalytics(
   };
   /** Of these routes, the ones not inspected because their truck was out */
   const countOffRoad = (codes: Iterable<string>, inspected: Set<string>, statusOf: (code: string) => OffRoadStatus | undefined) => {
-    let puspakom = 0, workshop = 0;
+    let puspakom = 0, workshop = 0, parked = 0;
     for (const code of codes) {
       if (inspected.has(code)) continue;
       const status = statusOf(code);
       if (status === 'PUSPAKOM') puspakom++;
       else if (status === 'WORKSHOP') workshop++;
+      else if (status === 'PARKED') parked++;
     }
-    return { puspakom, workshop, total: puspakom + workshop };
+    return { puspakom, workshop, parked, total: puspakom + workshop + parked };
   };
   // Over a longer period a route is left out only when its truck was out on every day of it
   // (Sundays aside). Days in the future do not count.
@@ -679,7 +683,7 @@ export function calculateExecutiveAnalytics(
   const completedRoutesCount = inspectedRoutesSet.size;
 
   // Route-based compliance rate: (completedRoutes / totalRoutes) * 100, without the routes whose
-  // truck was at Puspakom or in the workshop
+  // truck was at Puspakom, in the workshop or parked in HQ
   const periodOffRoad = countOffRoad(allScopedRoutes, inspectedRoutesSet, routeStatusInPeriod);
   const totalRoutesCount = allRoutesCount - periodOffRoad.total;
   const complianceRate = rateOf(completedRoutesCount, totalRoutesCount);
@@ -779,6 +783,7 @@ export function calculateExecutiveAnalytics(
         completedRoutes: dayCompletedRoutes,
         puspakomRoutes: dayOffRoad.puspakom,
         workshopRoutes: dayOffRoad.workshop,
+        parkedRoutes: dayOffRoad.parked,
         complianceRate: dayComplianceRate,
         defectRate: dayDefectRate,
         score: dayScore,
@@ -855,6 +860,7 @@ export function calculateExecutiveAnalytics(
         completedRoutes,
         puspakomRoutes: depotOffRoad.puspakom,
         workshopRoutes: depotOffRoad.workshop,
+        parkedRoutes: depotOffRoad.parked,
         totalInspections: stats.total,
         passedCount: stats.passed,
         defectCount: stats.defects,
@@ -937,6 +943,7 @@ export function calculateExecutiveAnalytics(
         completedRoutes,
         puspakomRoutes: dayOffRoad.puspakom,
         workshopRoutes: dayOffRoad.workshop,
+        parkedRoutes: dayOffRoad.parked,
         totalInspections: total,
         passedCount: passed,
         defectCount: defects,
@@ -1121,6 +1128,7 @@ export function calculateExecutiveAnalytics(
       completedRoutes: completedRoutesCount,
       puspakomRoutes: periodOffRoad.puspakom,
       workshopRoutes: periodOffRoad.workshop,
+      parkedRoutes: periodOffRoad.parked,
       complianceRate,
       defectRate,
       complianceScore,
