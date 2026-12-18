@@ -124,6 +124,7 @@ import { UPLOADS_DIR } from './server/paths';
 import { registerMaintenanceRoutes } from './server/routes/maintenance';
 import { registerTruckStatusRoutes } from './server/routes/truckStatus';
 import { registerPreviewRoutes } from './server/routes/preview';
+import { registerTrackingRoutes } from './server/routes/tracking';
 import { startTrackerServerFromEnv } from './server/tracker/trackerServer';
 
 
@@ -645,6 +646,7 @@ export async function buildApp() {
   registerInspectionRoutes(app);
   registerMaintenanceRoutes(app);
   registerTruckStatusRoutes(app);
+  registerTrackingRoutes(app);
   if (SERVERLESS) registerPreviewRoutes(app);
 
   // Wipe entire fleet database (Admin & Master Password protected)
