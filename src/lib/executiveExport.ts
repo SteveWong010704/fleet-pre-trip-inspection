@@ -3,7 +3,7 @@ import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { ExecutiveAnalyticsData } from '../types';
 import { klDate, klDateTimeSeconds } from './klTime';
-import { allRoutesOut } from './truckStatusModel';
+import { allRoutesOut, allRoutesOutLabel } from './truckStatusModel';
 
 /** '–' when every truck was out (Truck Status) */
 const rateText = (n: Parameters<typeof allRoutesOut>[0] & { complianceRate: number }) => (allRoutesOut(n) ? '–' : `${n.complianceRate}%`);
@@ -25,7 +25,7 @@ export function exportExecutiveSummaryToExcel(data: ExecutiveAnalyticsData): voi
     [],
     ['EXECUTIVE KEY PERFORMANCE INDICATORS'],
     ['Metric', 'Value', 'Benchmark Target', 'Status'],
-    ['Route Compliance Rate', rateText(data.summary), '95.0%', allRoutesOut(data.summary) ? 'All trucks out' : data.summary.complianceRate >= 95 ? 'Target Met' : 'Needs Action'],
+    ['Route Compliance Rate', rateText(data.summary), '95.0%', allRoutesOut(data.summary) ? allRoutesOutLabel(data.summary) : data.summary.complianceRate >= 95 ? 'Target Met' : 'Needs Action'],
     ['Completed Delivery Routes', `${data.summary.completedRoutes} / ${data.summary.totalRoutes} routes`, '100% Scheduled', `${data.summary.complianceRate}% Completed`],
     ['Routes Not Counted: In Puspakom', data.summary.puspakomRoutes, '-', 'Left out of the rate'],
     ['Routes Not Counted: In Workshop', data.summary.workshopRoutes, '-', 'Left out of the rate'],
@@ -67,7 +67,7 @@ export function exportExecutiveSummaryToExcel(data: ExecutiveAnalyticsData): voi
       d.passedCount,
       d.defectCount,
       allRoutesOut(d) ? '–' : d.complianceScore,
-      allRoutesOut(d) ? 'All trucks out' : d.statusTier,
+      allRoutesOut(d) ? allRoutesOutLabel(d) : d.statusTier,
     ]),
   ];
   const wsDepots = XLSX.utils.aoa_to_sheet(depotRows);
@@ -99,7 +99,7 @@ export function exportExecutiveSummaryToExcel(data: ExecutiveAnalyticsData): voi
         m.groundedVehicles,
         `${m.defectRate}%`,
         allRoutesOut(m) ? '–' : m.score,
-        allRoutesOut(m) ? 'All trucks out' : m.statusTier,
+        allRoutesOut(m) ? allRoutesOutLabel(m) : m.statusTier,
       ]),
     ];
     const wsDailyDepots = XLSX.utils.aoa_to_sheet(dailyDepotRows);
@@ -316,7 +316,7 @@ export function exportExecutiveSummaryToPdf(data: ExecutiveAnalyticsData): void 
       `${d.groundedVehicles}`,
       `${d.defectRate}%`,
       allRoutesOut(d) ? '–' : d.complianceScore.toString(),
-      allRoutesOut(d) ? 'All trucks out' : d.statusTier,
+      allRoutesOut(d) ? allRoutesOutLabel(d) : d.statusTier,
     ]),
     theme: 'grid',
     styles: {

@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { RegionItem, DepotItem, RouteItem, Vehicle } from '../src/types';
-import { cleanReportsFrom } from '../src/lib/reportScope';
+import { cleanOffDays, cleanReportsFrom } from '../src/lib/reportScope';
 import { DATA_DIR } from './paths';
 
 
@@ -270,6 +270,7 @@ export function createDepot(item: Partial<DepotItem>): DepotItem {
     active: item.active !== false,
     countInReports: item.countInReports !== false,
     reportsFrom: cleanReportsFrom(item.reportsFrom),
+    offDays: cleanOffDays(item.offDays) || [],
   };
   memoryDepots.push(newDep);
   saveDepots();
@@ -296,6 +297,7 @@ export function updateDepot(id: string, updates: Partial<DepotItem>): DepotItem 
     regionId: updates.regionId ? updates.regionId.trim().toUpperCase() : current.regionId,
     countInReports: updates.countInReports === undefined ? current.countInReports !== false : updates.countInReports !== false,
     reportsFrom: updates.reportsFrom === undefined ? cleanReportsFrom(current.reportsFrom) : cleanReportsFrom(updates.reportsFrom),
+    offDays: updates.offDays === undefined ? cleanOffDays(current.offDays) || [] : cleanOffDays(updates.offDays) || [],
   };
   saveDepots();
 
@@ -352,6 +354,7 @@ export function createRoute(item: Partial<RouteItem>): RouteItem {
     assignedDriverId: item.assignedDriverId || undefined,
     active: item.active !== false,
     description: item.description || '',
+    ...(cleanOffDays(item.offDays) ? { offDays: cleanOffDays(item.offDays) } : {}),
   };
   memoryRoutes.push(newRoute);
   saveRoutes();
@@ -372,6 +375,12 @@ export function updateRoute(id: string, updates: Partial<RouteItem>): RouteItem 
     depotId: updates.depotId ? updates.depotId.trim().toUpperCase() : memoryRoutes[idx].depotId,
     assignedVehiclePlate: updates.assignedVehiclePlate !== undefined ? (updates.assignedVehiclePlate ? updates.assignedVehiclePlate.trim().toUpperCase() : undefined) : memoryRoutes[idx].assignedVehiclePlate,
   };
+  // offDays: a list = the route's own off days; null = follow its depot again; not sent = unchanged
+  if ('offDays' in (updates || {})) {
+    const own = cleanOffDays((updates as any).offDays);
+    if (own) memoryRoutes[idx].offDays = own;
+    else delete memoryRoutes[idx].offDays;
+  }
   saveRoutes();
   return memoryRoutes[idx];
 }

@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { allRoutesOut } from '../../lib/truckStatusModel';
+import { allRoutesOut, allRoutesOutLabel } from '../../lib/truckStatusModel';
 import {
   TrendingUp,
   Award,
@@ -496,7 +496,7 @@ export const ExecutiveDashboard: React.FC = () => {
                 <span className={`text-xs font-bold font-mono px-1.5 py-0.5 rounded ${
                   data.summary.complianceRate >= 95 ? 'text-emerald-700 bg-emerald-50' : 'text-amber-700 bg-amber-50'
                 }`}>
-                  {allRoutesOut(data.summary) ? 'All trucks out' : data.summary.complianceRate >= 95 ? 'Meets Target' : 'Needs Action'}
+                  {allRoutesOut(data.summary) ? allRoutesOutLabel(data.summary) : data.summary.complianceRate >= 95 ? 'Meets Target' : 'Needs Action'}
                 </span>
               </div>
               <div className="mt-2 text-xs text-slate-500 flex items-center justify-between">
@@ -924,7 +924,7 @@ export const ExecutiveDashboard: React.FC = () => {
                               d.statusTier === 'Compliant' ? 'bg-blue-50 text-blue-800 border border-blue-200' :
                               'bg-amber-50 text-amber-800 border border-amber-200'
                             }`}>
-                              {allRoutesOut(d) ? 'All trucks out' : d.statusTier}
+                              {allRoutesOut(d) ? allRoutesOutLabel(d) : d.statusTier}
                             </span>
                           </td>
                         </tr>
@@ -1294,7 +1294,7 @@ export const ExecutiveDashboard: React.FC = () => {
                             statusTier === 'Compliant' ? 'bg-blue-50 text-blue-800 border border-blue-200' :
                             'bg-amber-50 text-amber-800 border border-amber-200'
                           }`}>
-                            {allRoutesOut(m) ? 'All trucks out' : statusTier}
+                            {allRoutesOut(m) ? allRoutesOutLabel(m) : statusTier}
                           </span>
                         </td>
                       </tr>

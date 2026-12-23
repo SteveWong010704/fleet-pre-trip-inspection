@@ -18,7 +18,7 @@ import { getReportingSnapshot, getCalendarDateString } from './storage';
 import { getDepots, getRoutes } from './operationsService';
 import type { InspectionRecord } from '../src/types';
 import type { BlockFilters, PeriodFilter, ScopeFilter } from '../src/lib/emailTemplateModel';
-import { buildReportScope, countsOn, isReportedDepot, type ReportScope } from '../src/lib/reportScope';
+import { buildReportScope, countsOn, isOffDay, isReportedDepot, type ReportScope } from '../src/lib/reportScope';
 import { getOffRoadLookup } from './truckStatusStore';
 import { routeOffRoad, type OffRoadStatus } from '../src/lib/truckStatusModel';
 import { addDays, dateRange, ddmmyyyy, dayOfWeek, WEEKDAY_NAMES } from './malaysiaTime';
@@ -249,7 +249,7 @@ export class ReportEngine {
     let routeTable: any[] = [];
     try { depots = getDepots(); } catch {}
     try { routeTable = getRoutes(); } catch {}
-    this.scope = buildReportScope(depots);
+    this.scope = buildReportScope(depots, routeTable);
     depots.forEach((d: any) => {
       const code = codeKey(d.code || d.id);
       if (code) this.depotNames.set(code, String(d.name || code));
@@ -330,6 +330,11 @@ export class ReportEngine {
     return this.depotNames.get(code) || code;
   }
 
+  /** The route's (or its depot's) weekly off day, and nobody inspected it anyway */
+  private offDayOn(r: ExpectedRoute, date: string): boolean {
+    return !this.routeDays.get(r.code)?.has(date) && isOffDay(this.scope, r.code, r.depot, date);
+  }
+
   /** The route was not inspected that day because all its trucks were at Puspakom / in the workshop / parked in HQ */
   private offRoadOn(r: ExpectedRoute, date: string): OffRoadStatus | undefined {
     return this.routeDays.get(r.code)?.has(date) ? undefined : routeOffRoad(r.trucks, date, this.offRoad);
@@ -342,8 +347,8 @@ export class ReportEngine {
     if (cached) return cached;
     const stats: RouteStat[] = [];
     for (const r of this.routes) {
-      const counted = period.dates.filter((date) => countsOn(this.scope, r.depot, date));
-      if (counted.length === 0) continue; // the depot had not started yet
+      const counted = period.dates.filter((date) => countsOn(this.scope, r.depot, date) && !this.offDayOn(r, date));
+      if (counted.length === 0) continue; // the depot had not started yet, or every day was its off day
       const days = this.routeDays.get(r.code);
       const expected = counted.filter((date) => !this.offRoadOn(r, date));
       const missedDates = expected.filter((date) => !days?.has(date));
@@ -380,6 +385,7 @@ export class ReportEngine {
       if (!this.isWorkingDay(d)) continue;
       if (!countsOn(this.scope, r.depot, d)) break; // before the depot started
       if (days?.has(d)) break;
+      if (isOffDay(this.scope, r.code, r.depot, d)) continue; // its off day: neither missed nor done
       if (this.offRoadOn(r, d)) continue; // truck out: neither missed nor done
       n++;
     }
@@ -478,6 +484,8 @@ export class ReportEngine {
       if (inPeriod) continue;
       // at Puspakom / in the workshop / parked in HQ on every working day of the period: nothing to chase
       if (period.dates.every((date) => this.offRoad(v.vehicleNo, date))) continue;
+      // every day of the period was its route's / depot's off day
+      if (period.dates.every((date) => isOffDay(this.scope, v.assignedRoute || v.area, depot, date))) continue;
       rows.push({ vehicleNo: v.vehicleNo, depot, route: String(v.assignedRoute || v.area || ''), lastDriver, lastInspection: last || 'Never' });
       if (rows.length >= ROW_CAP) break;
     }
@@ -495,7 +503,7 @@ export class ReportEngine {
     const keep = this.routeFilter(filters);
     const routes = this.routes.filter((r) => inDepotSet(set, [r.depot]) && keep(r.code, r.vehicle));
     return dates.map((date) => {
-      const expected = routes.filter((r) => countsOn(this.scope, r.depot, date) && !this.offRoadOn(r, date));
+      const expected = routes.filter((r) => countsOn(this.scope, r.depot, date) && !this.offDayOn(r, date) && !this.offRoadOn(r, date));
       const done = expected.filter((r) => this.routeDays.get(r.code)?.has(date)).length;
       return { date, label: `${date.slice(8, 10)}/${date.slice(5, 7)} ${weekdayOf(date).slice(0, 3)}`, rate: pct(done, expected.length), inspected: done, expected: expected.length };
     });

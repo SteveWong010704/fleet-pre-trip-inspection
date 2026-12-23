@@ -183,6 +183,8 @@ export interface DepotItem {
   countInReports?: boolean;
   /** First day (YYYY-MM-DD) the reports count for this depot; '' = always */
   reportsFrom?: string;
+  /** Weekly off days (0 = Sunday … 6 = Saturday): the depot's routes are not expected on these days */
+  offDays?: number[];
   routesCount?: number;
   vehiclesCount?: number;
   assignedVehiclePlates?: string[];
@@ -197,6 +199,8 @@ export interface RouteItem {
   assignedDriverId?: string;
   active: boolean;
   description?: string;
+  /** Own weekly off days (0 = Sunday … 6 = Saturday; [] = every day). Not set = same as its depot */
+  offDays?: number[];
 }
 
 export type CheckStatus = 'Pass' | 'Fail' | 'NA';
@@ -627,6 +631,7 @@ export interface DailyTrendPoint {
   puspakomRoutes?: number;
   workshopRoutes?: number;
   parkedRoutes?: number;
+  offDayRoutes?: number; // left out: the route's / depot's off day
   complianceRate: number; // Route compliance %: (completedRoutes / totalRoutes) * 100
   defectRate?: number;     // Defect %: (defects / inspected) * 100
   score?: number;          // Combined score from route compliance & grounded vehicles/defects
@@ -644,6 +649,7 @@ export interface DepotRankingItem {
   puspakomRoutes: number;
   workshopRoutes: number;
   parkedRoutes: number;
+  offDayRoutes?: number; // left out: the route's / depot's off day
   totalInspections: number;
   passedCount: number;
   defectCount: number;
@@ -681,6 +687,7 @@ export interface DailyDepotMetric {
   puspakomRoutes: number;
   workshopRoutes: number;
   parkedRoutes: number;
+  offDayRoutes?: number; // left out: the route's / depot's off day
   totalInspections: number;
   passedCount: number;
   defectCount: number;
@@ -697,7 +704,7 @@ export interface RouteDailyMetric {
   /** Route code, e.g. BL01 */
   route: string;
   assignedVehicles: string[];
-  status: 'Inspected' | 'Not inspected' | 'In Puspakom' | 'In workshop' | 'Parking in HQ';
+  status: 'Inspected' | 'Not inspected' | 'In Puspakom' | 'In workshop' | 'Parking in HQ' | 'Off day';
   totalInspections: number;
   passedCount: number;
   defectCount: number;
@@ -715,6 +722,7 @@ export interface ExecutiveAnalyticsData {
     puspakomRoutes: number;
     workshopRoutes: number;
     parkedRoutes: number;
+    offDayRoutes?: number; // left out: the route's / depot's off day
     complianceRate: number; // based on: (completedRoutes / totalRoutes) * 100
     defectRate: number;     // based on: (defectCount / totalInspections) * 100
     complianceScore: number;// combined score from route compliance and grounded vehicles

@@ -625,6 +625,27 @@ export async function deleteRegionApi(id: string): Promise<boolean> {
   return d.deleted;
 }
 
+export async function fetchOperationWindow(): Promise<import('./operationWindow').OperationWindow | null> {
+  try {
+    const res = await authFetch('/api/operations/operation-window');
+    const d = await res.json();
+    return d.success ? d.data : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveOperationWindowApi(window: import('./operationWindow').OperationWindow): Promise<import('./operationWindow').OperationWindow> {
+  const res = await authFetch('/api/operations/operation-window', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(window),
+  });
+  const d = await res.json();
+  if (!d.success) throw new Error(d.error || 'Failed to save operation times');
+  return d.data;
+}
+
 export async function fetchDepots(): Promise<DepotItem[]> {
   const res = await authFetch('/api/operations/depots');
   const d = await res.json();
