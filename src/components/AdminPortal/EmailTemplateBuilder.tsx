@@ -32,6 +32,8 @@ import {
   KPI_METRICS,
   LIMITS,
   MISSING_COLUMNS,
+  OPERATION_PHASES,
+  TIMING_COLUMNS,
   UNINSPECTED_COLUMNS,
   WIDTHS,
   defaultPeriod,
@@ -57,6 +59,7 @@ const COLUMN_DEFS: Partial<Record<BlockType, ColumnDef[]>> = {
   repeatMisses: MISSING_COLUMNS,
   groundedVehicles: GROUNDED_COLUMNS,
   uninspectedVehicles: UNINSPECTED_COLUMNS,
+  inspectionTiming: TIMING_COLUMNS,
 };
 
 /** One line saying what a block is set to, shown on its card */
@@ -74,6 +77,7 @@ function summary(b: EmailBlock): string {
     case 'depotChart': return p.onlyProblems ? `Depots to follow up (up to ${p.top})` : p.view === 'stacked' ? 'Done vs not done, by depot' : 'Completed % by depot';
     case 'groundedVehicles': return `${cols(GROUNDED_COLUMNS)} • up to ${p.maxRows} rows`;
     case 'uninspectedVehicles': return `${cols(UNINSPECTED_COLUMNS)} • up to ${p.maxRows} rows`;
+    case 'inspectionTiming': return `${(p.phases || []).length === OPERATION_PHASES.length ? 'All inspections' : (p.phases || []).join(', ')} • up to ${p.maxRows} rows`;
     case 'text': return String(p.text || '').slice(0, 90);
     case 'button': return `${p.label || ''} → ${p.url || '(no link)'}`;
     case 'footer': return String(p.text || '').slice(0, 90);
@@ -453,6 +457,34 @@ export const EmailTemplateBuilder: React.FC<{
                   <>
                     <Field label="Columns">{tickColumns(selected, 'columns')}</Field>
                     {num(selected, 'maxRows', 'Most rows shown', 1, LIMITS.rows)}
+                  </>
+                )}
+                {selected.type === 'inspectionTiming' && (
+                  <>
+                    <Field label="List the inspections done" hint="Times are set in Manage Route, Depo, Region → Operation times">
+                      <div className="flex flex-wrap gap-1.5">
+                        {OPERATION_PHASES.map((ph) => {
+                          const list: string[] = selected.props.phases || [];
+                          const on = list.includes(ph);
+                          return (
+                            <Chip
+                              key={ph}
+                              on={on}
+                              onClick={() => {
+                                const next = OPERATION_PHASES.filter((x) => (x === ph ? !on : list.includes(x)));
+                                if (next.length === 0) return; // at least one
+                                setProps(selected, { phases: next }, 'phases');
+                              }}
+                            >
+                              {ph}
+                            </Chip>
+                          );
+                        })}
+                      </div>
+                    </Field>
+                    <Field label="Columns">{tickColumns(selected, 'columns')}</Field>
+                    {num(selected, 'maxRows', 'Most rows shown', 1, LIMITS.rows)}
+                    <label className="flex items-center gap-2 text-xs text-slate-700"><input type="checkbox" checked={selected.props.counts !== false} onChange={(e) => setProps(selected, { counts: e.target.checked }, 'counts')} /> Show how many were Before / During / After operation</label>
                   </>
                 )}
                 {selected.type === 'text' && (
