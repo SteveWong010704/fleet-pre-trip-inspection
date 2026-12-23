@@ -14,6 +14,7 @@ import {
   Filter,
 } from 'lucide-react';
 import { RegionItem, DepotItem, RouteItem, Vehicle } from '../../types';
+import { WEEKDAY_SHORT, offDaysLabel } from '../../lib/reportScope';
 import {
   fetchRegions,
   createRegionApi,
@@ -29,7 +30,10 @@ import {
   deleteRouteApi,
   syncRoutesFromVehiclesApi,
   fetchVehicles,
+  fetchOperationWindow,
+  saveOperationWindowApi,
 } from '../../lib/api';
+import { DEFAULT_OPERATION_WINDOW, type OperationWindow } from '../../lib/operationWindow';
 
 export const OperationsManager: React.FC = () => {
   const [subTab, setSubTab] = useState<'depots' | 'routes' | 'regions'>('depots');
@@ -99,7 +103,7 @@ export const OperationsManager: React.FC = () => {
     if (type === 'region') {
       setFormData({ id: '', description: '' });
     } else if (type === 'depot') {
-      setFormData({ code: '', regionId: regions[0]?.id || 'CENTRAL', active: true, countInReports: true, reportsFrom: '' });
+      setFormData({ code: '', regionId: regions[0]?.id || 'CENTRAL', active: true, countInReports: true, reportsFrom: '', offDays: [] });
     } else if (type === 'route') {
       setFormData({ code: '', depotId: depots[0]?.code || 'KL', active: true, assignedVehiclePlate: '' });
     }
@@ -137,6 +141,7 @@ export const OperationsManager: React.FC = () => {
             active: formData.active !== false,
             countInReports: formData.countInReports !== false,
             reportsFrom: formData.reportsFrom || '',
+            offDays: formData.offDays || [],
           });
           showNotification(`Depot ${code} updated successfully`);
         } else {
@@ -146,6 +151,7 @@ export const OperationsManager: React.FC = () => {
             active: formData.active !== false,
             countInReports: formData.countInReports !== false,
             reportsFrom: formData.reportsFrom || '',
+            offDays: formData.offDays || [],
           });
           showNotification(`Depot ${code} created successfully`);
         }
@@ -158,7 +164,9 @@ export const OperationsManager: React.FC = () => {
             depotId: formData.depotId,
             assignedVehiclePlate: formData.assignedVehiclePlate,
             active: formData.active !== false,
-          });
+            // null = same off days as its depot
+            offDays: Array.isArray(formData.offDays) ? formData.offDays : null,
+          } as any);
           showNotification(`Route ${code} updated successfully`);
         } else {
           await createRouteApi({
@@ -166,6 +174,7 @@ export const OperationsManager: React.FC = () => {
             depotId: formData.depotId,
             assignedVehiclePlate: formData.assignedVehiclePlate,
             active: formData.active !== false,
+            ...(Array.isArray(formData.offDays) ? { offDays: formData.offDays } : {}),
           });
           showNotification(`Route ${code} created successfully`);
         }
@@ -282,6 +291,8 @@ export const OperationsManager: React.FC = () => {
           </button>
         </div>
       </div>
+
+      <OperationTimesCard onSaved={showNotification} />
 
       {actionSuccess && (
         <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-800 font-medium flex items-center gap-2">
@@ -489,6 +500,11 @@ export const OperationsManager: React.FC = () => {
                                 Reports from {depot.reportsFrom.split('-').reverse().join('/')}
                               </div>
                             ) : null}
+                            {depot.offDays && depot.offDays.length > 0 && (
+                              <div className="mt-1 text-[9px] font-bold px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 whitespace-nowrap" title="Weekly off days">
+                                OFF {offDaysLabel(depot.offDays).toUpperCase()}
+                              </div>
+                            )}
                           </td>
                           <td className="py-2.5 px-3 text-right">
                             <div className="flex items-center justify-end gap-1.5">
@@ -583,6 +599,16 @@ export const OperationsManager: React.FC = () => {
                             }`}>
                               {route.active ? 'ACTIVE' : 'INACTIVE'}
                             </span>
+                            {Array.isArray(route.offDays) ? (
+                              <div className="mt-1 text-[9px] font-bold px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 whitespace-nowrap" title="The route's own weekly off days">
+                                {route.offDays.length ? `OFF ${offDaysLabel(route.offDays).toUpperCase()}` : 'EVERY DAY'}
+                              </div>
+                            ) : (() => {
+                              const dep = depots.find(d => d.code === (route.depotId || '').toUpperCase());
+                              return dep?.offDays?.length ? (
+                                <div className="mt-1 text-[9px] font-semibold text-slate-500 whitespace-nowrap" title="Follows its depot">Off {offDaysLabel(dep.offDays)} (depot)</div>
+                              ) : null;
+                            })()}
                           </td>
                           <td className="py-2.5 px-3 text-right">
                             <div className="flex items-center justify-end gap-1.5">
@@ -791,6 +817,13 @@ export const OperationsManager: React.FC = () => {
                       </div>
                     )}
                   </div>
+                  <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-2">
+                    <div>
+                      <span className="block text-xs font-semibold text-slate-700">Weekly off days</span>
+                      <span className="block text-[11px] text-slate-500">Days this branch does not operate. Its routes are not expected on these days: not "not done", not in the rate.</span>
+                    </div>
+                    <OffDayPicker label="Depot off days" value={formData.offDays || []} onChange={(offDays) => setFormData({ ...formData, offDays })} />
+                  </div>
                 </>
               )}
 
@@ -863,6 +896,20 @@ export const OperationsManager: React.FC = () => {
                       />
                     </div>
                   </div>
+                  <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-2">
+                    <span className="block text-xs font-semibold text-slate-700">Weekly off days</span>
+                    <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                      <input type="radio" name="routeOffMode" checked={!Array.isArray(formData.offDays)} onChange={() => setFormData({ ...formData, offDays: undefined })} />
+                      Same as depot {formData.depotId}: <b>{offDaysLabel(depots.find(d => d.code === (formData.depotId || '').toUpperCase())?.offDays) || 'works every day'}</b>
+                    </label>
+                    <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                      <input type="radio" name="routeOffMode" checked={Array.isArray(formData.offDays)} onChange={() => setFormData({ ...formData, offDays: Array.isArray(formData.offDays) ? formData.offDays : [...(depots.find(d => d.code === (formData.depotId || '').toUpperCase())?.offDays || [])] })} />
+                      Own off days (e.g. a feeder route)
+                    </label>
+                    {Array.isArray(formData.offDays) && (
+                      <OffDayPicker label="Route off days" value={formData.offDays} onChange={(offDays) => setFormData({ ...formData, offDays })} />
+                    )}
+                  </div>
                   <div className="flex items-center gap-2 pt-1">
                     <input
                       type="checkbox"
@@ -897,6 +944,75 @@ export const OperationsManager: React.FC = () => {
           </div>
         </div>
       )}
+    </div>
+  );
+};
+
+/** Weekday chips (Mon … Sun) for weekly off days */
+const OffDayPicker: React.FC<{ value: number[]; onChange: (days: number[]) => void; label: string }> = ({ value, onChange, label }) => (
+  <div className="flex flex-wrap gap-1" role="group" aria-label={label}>
+    {[1, 2, 3, 4, 5, 6, 0].map((d) => {
+      const on = value.includes(d);
+      return (
+        <button
+          key={d}
+          type="button"
+          aria-pressed={on}
+          onClick={() => onChange(on ? value.filter((x) => x !== d) : [...value, d].sort((a, b) => a - b))}
+          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border cursor-pointer transition ${on ? 'bg-rose-600 text-white border-rose-600' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'}`}
+        >
+          {WEEKDAY_SHORT[d]}
+        </button>
+      );
+    })}
+  </div>
+);
+
+/** The two times that split inspections into Before / During / After operation (Inspection Audit) */
+const OperationTimesCard: React.FC<{ onSaved: (msg: string) => void }> = ({ onSaved }) => {
+  const [saved, setSaved] = useState<OperationWindow | null>(null);
+  const [draft, setDraft] = useState<OperationWindow>(DEFAULT_OPERATION_WINDOW);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    fetchOperationWindow().then((w) => { if (w) { setSaved(w); setDraft(w); } });
+  }, []);
+  const changed = !!saved && (saved.beforeEnd !== draft.beforeEnd || saved.afterStart !== draft.afterStart);
+  const save = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      const w = await saveOperationWindowApi(draft);
+      setSaved(w);
+      setDraft(w);
+      onSaved('Operation times saved');
+    } catch (e: any) {
+      setError(e.message || 'Save failed');
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-sm flex flex-col md:flex-row md:items-end gap-3">
+      <div className="flex-1">
+        <h2 className="text-sm font-bold text-slate-900">Operation times</h2>
+        <p className="text-[11px] text-slate-500">Inspection Audit shows each inspection as Before, During or After operation (Malaysia time).</p>
+      </div>
+      <label className="text-[11px] font-semibold text-slate-700">
+        Before operation: until
+        <input type="time" value={draft.beforeEnd} onChange={(e) => setDraft({ ...draft, beforeEnd: e.target.value })}
+          className="block mt-1 px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs" />
+      </label>
+      <label className="text-[11px] font-semibold text-slate-700">
+        After operation: from
+        <input type="time" value={draft.afterStart} onChange={(e) => setDraft({ ...draft, afterStart: e.target.value })}
+          className="block mt-1 px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs" />
+      </label>
+      <button type="button" onClick={save} disabled={!changed || busy}
+        className="px-3.5 py-2 bg-blue-600 hover:bg-blue-500 disabled:bg-slate-200 disabled:text-slate-500 text-white text-xs font-semibold rounded-xl cursor-pointer disabled:cursor-default">
+        {busy ? 'Saving…' : 'Save'}
+      </button>
+      {error && <p className="text-[11px] text-rose-700 md:basis-full">{error}</p>}
     </div>
   );
 };

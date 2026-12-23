@@ -89,5 +89,9 @@ export function routeOffRoad(plates: Iterable<string>, day: string, lookup: OffR
 }
 
 /** The truck of every route was out: nothing could be inspected, so there is no rate to judge */
-export const allRoutesOut = (n: { totalRoutes: number; puspakomRoutes: number; workshopRoutes: number; parkedRoutes: number }): boolean =>
-  n.totalRoutes === 0 && n.puspakomRoutes + n.workshopRoutes + n.parkedRoutes > 0;
+export const allRoutesOut = (n: { totalRoutes: number; puspakomRoutes: number; workshopRoutes: number; parkedRoutes: number; offDayRoutes?: number }): boolean =>
+  n.totalRoutes === 0 && n.puspakomRoutes + n.workshopRoutes + n.parkedRoutes + (n.offDayRoutes || 0) > 0;
+
+/** Why no route counted: 'All trucks out' (Truck Status), or 'Off day' when it was only the depot's / routes' off day */
+export const allRoutesOutLabel = (n: { puspakomRoutes: number; workshopRoutes: number; parkedRoutes: number }): string =>
+  n.puspakomRoutes + n.workshopRoutes + n.parkedRoutes > 0 ? 'All trucks out' : 'Off day';

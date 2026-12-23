@@ -337,7 +337,7 @@ export function newBlock(type: BlockType): EmailBlock {
 
 // ---------------------------------------------------------------- built-in templates
 
-const FOOTER = 'Sent automatically by the Fleet Pre-Trip Inspection System. Only working days are reported: Sundays and public holidays are not.';
+const FOOTER = 'Sent automatically by the Fleet Pre-Trip Inspection System. Only working days are reported; public holidays and each branch\'s / feeder\'s off days are not counted.';
 const mk = (type: BlockType, id: string, patch: Record<string, any> = {}, extra: Partial<EmailBlock> = {}): EmailBlock => {
   const b = newBlock(type);
   return { ...b, id, props: { ...b.props, ...patch }, ...extra };

@@ -3,10 +3,33 @@ import {
   getRegions, createRegion, updateRegion, deleteRegion,
   getDepots, createDepot, updateDepot, deleteDepot,
   getRoutes, createRoute, updateRoute, deleteRoute, syncRoutes,
+  addAuditLog,
 } from '../storage';
-import { requireAuth, requireAdmin } from '../http/security';
+import { requireAuth, requireAdmin, requirePermission } from '../http/security';
+import { getOperationWindow, saveOperationWindow } from '../operationWindowStore';
 
 export function registerOperationsRoutes(app: express.Express) {
+  // Before / During / After operation times (Inspection Audit column)
+  app.get('/api/operations/operation-window', requireAuth, (_req, res) => {
+    res.json({ success: true, data: getOperationWindow() });
+  });
+  app.put('/api/operations/operation-window', requirePermission('operations'), (req, res) => {
+    try {
+      const before = getOperationWindow();
+      const next = saveOperationWindow(req.body);
+      if (before.beforeEnd !== next.beforeEnd || before.afterStart !== next.afterStart) {
+        const user = (req as any).user || {};
+        addAuditLog({
+          eventType: 'OPERATIONS', operator: String(user.sub || user.name || 'admin'), ip: '', severity: 'info',
+          details: `Operation times changed: before operation until ${next.beforeEnd} (was ${before.beforeEnd}), after operation from ${next.afterStart} (was ${before.afterStart}).`,
+        });
+      }
+      res.json({ success: true, data: next });
+    } catch (err: any) {
+      res.status(400).json({ success: false, error: err.message });
+    }
+  });
+
   // ----------------- OPERATIONS HIERARCHY API (REGIONS, DEPOTS, ROUTES) -----------------
   app.get('/api/operations/regions', requireAuth, (req, res) => {
     try {

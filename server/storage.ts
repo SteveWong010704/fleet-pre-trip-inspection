@@ -31,7 +31,7 @@ import { klDayMonthYear, klDate } from '../src/lib/klTime';
 import { normalizeDesignation, resolveDepotName, DRIVER_DESIGNATIONS, type DepotLike } from '../src/lib/driverRules';
 import { requestContext } from './requestContext';
 import { generateHistoricalInspections, calculateExecutiveAnalytics, ExecutiveAnalyticsResult, getInspectionDateKey } from './analyticsService';
-import { buildReportScope, countsOn, isReportedDepot } from '../src/lib/reportScope';
+import { buildReportScope, countsOn, isOffDay, isReportedDepot } from '../src/lib/reportScope';
 import {
   initOperationsStore,
   getRegions as opGetRegions,
@@ -3136,7 +3136,10 @@ export function getFleetStats(filters?: { branch?: string; date?: string; route?
   let puspakomVehicles = 0;
   let workshopVehicles = 0;
   let parkedVehicles = 0;
+  let offDayVehicles = 0;
   const offRoad = getOffRoadLookup();
+  // Weekly off days of the truck's route / depot (Manage Route, Depo, Region)
+  const offDayScope = buildReportScope(opGetDepots([]), opGetRoutes([]));
   let passedInspections = 0;
   let failedInspections = 0;
 
@@ -3175,6 +3178,10 @@ export function getFleetStats(filters?: { branch?: string; date?: string; route?
       else if (status === 'WORKSHOP') workshopVehicles++;
       else parkedVehicles++;
       depotStatsMap[br].offRoad++;
+    } else if (isOffDay(offDayScope, v.assignedRoute || v.area, v.branch, selectedDate)) {
+      // Its route's / depot's off day: nothing expected, so it is neither pending nor counted
+      offDayVehicles++;
+      depotStatsMap[br].offRoad++;
     } else {
       // Case 2: No inspection completed on selectedDate
       // If the vehicle was previously grounded for unresolved defects, count as Grounded
@@ -3195,7 +3202,7 @@ export function getFleetStats(filters?: { branch?: string; date?: string; route?
   });
 
   // Trucks at Puspakom / in the workshop / parked in HQ are not part of the calculation
-  const expectedVehicles = totalFilteredVehicles - puspakomVehicles - workshopVehicles - parkedVehicles;
+  const expectedVehicles = totalFilteredVehicles - puspakomVehicles - workshopVehicles - parkedVehicles - offDayVehicles;
   const completionRate = expectedVehicles > 0
     ? Math.round((inspectedCount / expectedVehicles) * 1000) / 10
     : 0;
@@ -3223,6 +3230,7 @@ export function getFleetStats(filters?: { branch?: string; date?: string; route?
     puspakomVehicles,
     workshopVehicles,
     parkedVehicles,
+    offDayVehicles,
     totalFleet: totalFilteredVehicles,
     todayPassCount: passedInspections,
     todayDefectCount: failedInspections,
@@ -3439,7 +3447,7 @@ export function getExecutiveAnalytics(filters?: {
 }): ExecutiveAnalyticsResult {
   // Depots switched off for reports (testing / not started) are left out entirely, and days
   // before a depot's "count from" date are not counted.
-  const scope = buildReportScope(opGetDepots([]));
+  const scope = buildReportScope(opGetDepots([]), opGetRoutes([]));
   const vehicles = memoryStore.vehicles.filter(v => isReportedDepot(scope, v.branch));
   const branchByPlate = new Map<string, string>();
   memoryStore.vehicles.forEach(v => branchByPlate.set(normalizePlate(v.vehicleNo), String(v.branch || '')));
@@ -3454,7 +3462,8 @@ export function getExecutiveAnalytics(filters?: {
     memoryStore.drivers,
     routes,
     filters,
-    getOffRoadLookup()
+    getOffRoadLookup(),
+    (route, depot, day) => isOffDay(scope, route, depot, day)
   );
 }
 

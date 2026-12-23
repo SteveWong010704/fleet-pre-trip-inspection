@@ -62,7 +62,7 @@ export const MANUAL_ARTICLES: readonly ManualArticle[] = [
     ],
     notes: [
       { kind: 'note', text: ['A staff user assigned to one depot only sees that depot\'s trucks, drivers and records.', 'Kakitangan yang diberikan satu depoh hanya melihat lori, pemandu dan rekod depoh itu.'] },
-      { kind: 'note', text: ['All times are Malaysia time (UTC+8). Sundays and public holidays are not working days in reports.', 'Semua masa ialah waktu Malaysia (UTC+8). Ahad dan cuti umum bukan hari bekerja dalam laporan.'] },
+      { kind: 'note', text: ['All times are Malaysia time (UTC+8). Reports leave out public holidays, the days not ticked in Email Reports settings, and each depot\'s / route\'s off days (Manage Route, Depo, Region).', 'Semua masa ialah waktu Malaysia (UTC+8). Laporan tidak mengira cuti umum, hari yang tidak ditanda dalam tetapan Email Reports, dan hari cuti setiap depoh / laluan (Manage Route, Depo, Region).'] },
     ],
     related: ['sign-in'],
     labels: ['Driver Preview', 'Return to Admin', 'User Manual'],

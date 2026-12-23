@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { InspectionRecord, InspectionPhoto, DepotItem, RouteItem } from '../../types';
-import { fetchInspections, fetchDepots, fetchRoutes, clearAllInspections, updateInspectionPhotoQaApi } from '../../lib/api';
+import { fetchInspections, fetchDepots, fetchRoutes, clearAllInspections, updateInspectionPhotoQaApi, fetchOperationWindow } from '../../lib/api';
+import { DEFAULT_OPERATION_WINDOW, operationPhase, type OperationWindow } from '../../lib/operationWindow';
 import {
   ShieldCheck,
   CheckCircle2,
@@ -138,6 +139,14 @@ export const InspectionHistory: React.FC<InspectionHistoryProps> = ({ onNavigate
   const [inspections, setInspections] = useState<InspectionRecord[]>([]);
   // Checkpoint names and audit columns come from the published checklist (built-in until loaded)
   const [checklistConfig, setChecklistConfig] = useState<ChecklistConfig>(BUILT_IN_CHECKLIST);
+  // Before / During / After operation times (Manage Route, Depo, Region)
+  const [opWindow, setOpWindow] = useState<OperationWindow>(DEFAULT_OPERATION_WINDOW);
+  useEffect(() => {
+    let cancelled = false;
+    fetchOperationWindow().then((w) => { if (w && !cancelled) setOpWindow(w); });
+    return () => { cancelled = true; };
+  }, []);
+  const phaseOf = (r: InspectionRecord) => operationPhase(r.timestamp, opWindow) || '-';
   useEffect(() => {
     let cancelled = false;
     loadPublishedChecklistConfig().then((cfg) => {
@@ -962,6 +971,7 @@ export const InspectionHistory: React.FC<InspectionHistoryProps> = ({ onNavigate
               'Inspection Seq': recordIndex + 1,
               'Certificate ID': r.id,
               'Inspection Date & Time': formatMalaysiaDateTime(r.timestamp) || r.formattedDate,
+            'Operation': phaseOf(r),
               'Vehicle Plate': r.vehicleNo,
               'Vehicle Type': r.truckCategory || 'Small Truck',
               'Branch / Depot': r.vehicleBranch || 'BL',
@@ -988,6 +998,7 @@ export const InspectionHistory: React.FC<InspectionHistoryProps> = ({ onNavigate
               'Inspection Seq': recordIndex + 1,
               'Certificate ID': r.id,
               'Inspection Date & Time': formatMalaysiaDateTime(r.timestamp) || r.formattedDate,
+            'Operation': phaseOf(r),
               'Vehicle Plate': r.vehicleNo,
               'Vehicle Type': r.truckCategory || 'Small Truck',
               'Branch / Depot': r.vehicleBranch || 'BL',
@@ -1016,6 +1027,7 @@ export const InspectionHistory: React.FC<InspectionHistoryProps> = ({ onNavigate
             'Inspection Seq': recordIndex + 1,
             'Certificate ID': r.id,
             'Inspection Date & Time': formatMalaysiaDateTime(r.timestamp) || r.formattedDate,
+            'Operation': phaseOf(r),
             'Vehicle Plate': r.vehicleNo,
             'Vehicle Type': r.truckCategory || 'Small Truck',
             'Branch / Depot': r.vehicleBranch || 'BL',
@@ -1046,6 +1058,7 @@ export const InspectionHistory: React.FC<InspectionHistoryProps> = ({ onNavigate
       { wch: 14 }, // Inspection Seq
       { wch: 22 }, // Certificate ID
       { wch: 20 }, // Date & Time
+      { wch: 18 }, // Operation
       { wch: 14 }, // Vehicle Plate
       { wch: 14 }, // Vehicle Type
       { wch: 14 }, // Branch
@@ -1082,6 +1095,7 @@ export const InspectionHistory: React.FC<InspectionHistoryProps> = ({ onNavigate
       'Inspection Seq',
       'Certificate ID',
       'Date & Time',
+      'Operation',
       'Vehicle Plate',
       'Vehicle Type',
       'Branch',
@@ -1124,6 +1138,7 @@ export const InspectionHistory: React.FC<InspectionHistoryProps> = ({ onNavigate
               recordIndex + 1,
               `"${r.id}"`,
               `"${formatMalaysiaDateTime(r.timestamp) || r.formattedDate}"`,
+            `"${phaseOf(r)}"`,
               `"${r.vehicleNo}"`,
               `"${r.truckCategory || 'Small Truck'}"`,
               `"${r.vehicleBranch || 'BL'}"`,
@@ -1150,6 +1165,7 @@ export const InspectionHistory: React.FC<InspectionHistoryProps> = ({ onNavigate
               recordIndex + 1,
               `"${r.id}"`,
               `"${formatMalaysiaDateTime(r.timestamp) || r.formattedDate}"`,
+            `"${phaseOf(r)}"`,
               `"${r.vehicleNo}"`,
               `"${r.truckCategory || 'Small Truck'}"`,
               `"${r.vehicleBranch || 'BL'}"`,
@@ -1177,6 +1193,7 @@ export const InspectionHistory: React.FC<InspectionHistoryProps> = ({ onNavigate
             recordIndex + 1,
             `"${r.id}"`,
             `"${formatMalaysiaDateTime(r.timestamp) || r.formattedDate}"`,
+            `"${phaseOf(r)}"`,
             `"${r.vehicleNo}"`,
             `"${r.truckCategory || 'Small Truck'}"`,
             `"${r.vehicleBranch || 'BL'}"`,
@@ -1297,7 +1314,7 @@ export const InspectionHistory: React.FC<InspectionHistoryProps> = ({ onNavigate
     const tableBody = filteredInspections.map((r, i) => [
       i + 1,
       r.id,
-      formatMalaysiaDateTime(r.timestamp) || r.formattedDate,
+      `${formatMalaysiaDateTime(r.timestamp) || r.formattedDate}\n${phaseOf(r)}`,
       r.vehicleNo,
       r.vehicleBranch || 'BL',
       r.route || (r.vehicleBranch ? `${r.vehicleBranch}01` : 'BL01'),
@@ -1880,6 +1897,7 @@ export const InspectionHistory: React.FC<InspectionHistoryProps> = ({ onNavigate
                     {renderSortIcon('formattedDate')}
                   </div>
                 </th>
+                <th className="px-3.5 py-3" title="Before / During / After operation (times set in Manage Route, Depo, Region)">Operation</th>
                 <th
                   onClick={() => handleSort('odometer')}
                   className="px-3.5 py-3 cursor-pointer hover:bg-slate-200/80 transition"
@@ -1907,14 +1925,14 @@ export const InspectionHistory: React.FC<InspectionHistoryProps> = ({ onNavigate
             <tbody className="divide-y divide-slate-100 bg-white">
               {loading ? (
                 <tr>
-                  <td colSpan={10} className="py-12 text-center text-slate-400">
+                  <td colSpan={11} className="py-12 text-center text-slate-400">
                     <RefreshCw className="w-6 h-6 animate-spin mx-auto mb-2 text-blue-600" />
                     <span>Loading inspection audit records...</span>
                   </td>
                 </tr>
               ) : filteredAndSortedInspections.length === 0 ? (
                 <tr>
-                  <td colSpan={10} className="py-12 text-center text-slate-400">
+                  <td colSpan={11} className="py-12 text-center text-slate-400">
                     <Truck className="w-8 h-8 mx-auto mb-2 text-slate-300" />
                     <span>No inspection records match the current filter criteria.</span>
                   </td>
@@ -1945,6 +1963,15 @@ export const InspectionHistory: React.FC<InspectionHistoryProps> = ({ onNavigate
                       </td>
                       <td className="px-3.5 py-3 text-slate-600 font-mono text-[11px]">
                         {formatMalaysiaDateTime(r.timestamp) || r.formattedDate}
+                      </td>
+                      <td className="px-3.5 py-3">
+                        {(() => {
+                          const phase = phaseOf(r);
+                          const tone = phase === 'Before operation' ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                            : phase === 'After operation' ? 'bg-amber-50 text-amber-800 border-amber-200'
+                            : phase === 'During operation' ? 'bg-sky-50 text-sky-800 border-sky-200' : 'text-slate-400 border-transparent';
+                          return <span className={`inline-block whitespace-nowrap text-[10px] font-bold px-2 py-0.5 rounded border ${tone}`}>{phase}</span>;
+                        })()}
                       </td>
                       <td className="px-3.5 py-3 font-mono">
                         <div className="font-medium text-slate-800">{r.odometer != null ? `${Number(r.odometer).toLocaleString()} KM` : '-'}</div>
