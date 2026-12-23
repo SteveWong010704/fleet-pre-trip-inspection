@@ -2,7 +2,7 @@ import express from 'express';
 import { requirePermission, type AuthTokenPayload } from '../http/security';
 import { getStaffAccess } from '../rbacService';
 import { addAuditLog } from '../storage';
-import { getDailyLimits, saveDailyLimits } from '../dailyLimitStore';
+import { getDailyLimits, getLimitExceptions, saveDailyLimits, saveLimitExceptions } from '../dailyLimitStore';
 import * as T from '../truckStatusService';
 
 const actorOf = (req: express.Request): T.TruckStatusActor => {
@@ -32,6 +32,29 @@ export function registerTruckStatusRoutes(app: express.Express) {
 
   const drivers = requirePermission('drivers');
   app.get('/api/inspection-limits', drivers, h(() => getDailyLimits()));
+  app.get('/api/inspection-limits/exceptions', drivers, h(() => getLimitExceptions()));
+  app.put('/api/inspection-limits/exceptions', drivers, (req, res) => {
+    try {
+      const before = getLimitExceptions();
+      const list = saveLimitExceptions(req.body?.exceptions);
+      const text = (e: { designation: string; depots: string[]; perDay: number; recheck: boolean; from: string; to: string }) =>
+        `${e.designation} in ${e.depots.join('/')}: ${e.perDay} a day${e.recheck ? ', same truck again' : ''}${e.from || e.to ? ` (${e.from || '…'} to ${e.to || '…'})` : ''}`;
+      const was = new Set(before.map(text));
+      const now = new Set(list.map(text));
+      const added = [...now].filter((t) => !was.has(t));
+      const removed = [...was].filter((t) => !now.has(t));
+      if (added.length || removed.length) {
+        const who = actorOf(req);
+        addAuditLog({
+          eventType: 'INSPECTION_LIMITS', operator: `${who.username} (${who.name})`, ip: '', severity: 'info',
+          details: `Inspection limit exceptions changed.${added.length ? ` Added: ${added.join('; ')}.` : ''}${removed.length ? ` Removed: ${removed.join('; ')}.` : ''}`,
+        });
+      }
+      res.json({ success: true, data: list });
+    } catch (err: any) {
+      res.status(400).json({ success: false, message: err.message });
+    }
+  });
   app.put('/api/inspection-limits', drivers, (req, res) => {
     try {
       const before = getDailyLimits();

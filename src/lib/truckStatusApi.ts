@@ -1,5 +1,5 @@
 import { authFetch } from './api';
-import type { DailyLimitRules } from './dailyLimits';
+import type { DailyLimitException, DailyLimitRules } from './dailyLimits';
 import type { OffRoadStatus, TruckStatusEntry, TruckStatusRow } from './truckStatusModel';
 
 async function call<T>(method: string, url: string, body?: unknown): Promise<T> {
@@ -22,4 +22,6 @@ export const updateTruckStatus = (id: string, body: TruckStatusInput) => call<Tr
 export const deleteTruckStatus = (id: string) => call<null>('DELETE', `/api/truck-status/${encodeURIComponent(id)}`);
 
 export const fetchInspectionLimits = () => call<DailyLimitRules>('GET', '/api/inspection-limits');
+export const fetchLimitExceptions = () => call<DailyLimitException[]>('GET', '/api/inspection-limits/exceptions');
+export const saveLimitExceptions = (exceptions: DailyLimitException[]) => call<DailyLimitException[]>('PUT', '/api/inspection-limits/exceptions', { exceptions });
 export const saveInspectionLimits = (rules: DailyLimitRules) => call<DailyLimitRules>('PUT', '/api/inspection-limits', { rules });

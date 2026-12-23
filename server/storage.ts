@@ -1558,7 +1558,7 @@ export function getDriverInspectionStatus(driverId: string): {
 } {
   const driver = getDriverByLogin(driverId);
   const designation = driver?.designation || '';
-  const { perDay: maxAllowed, recheck: canRecheck } = getDailyLimitFor(designation);
+  const { perDay: maxAllowed, recheck: canRecheck } = getDailyLimitFor(designation, `${driver?.depot || ''},${driver?.depots || ''}`);
   const todayInspections = getDriverDailyInspections(driverId);
   const currentCount = todayInspections.length;
   const hasReachedLimit = currentCount >= maxAllowed;
@@ -1598,7 +1598,7 @@ export function addInspection(inspectionData: Omit<InspectionRecord, 'id' | 'tim
   const driver = getDriverByLogin(inspectionData.driverId);
   // The account's own designation decides, never what the phone sent
   const designation = driver?.designation || inspectionData.driverDesignation || '';
-  const { perDay: maxAllowed, recheck } = getDailyLimitFor(designation);
+  const { perDay: maxAllowed, recheck } = getDailyLimitFor(designation, `${driver?.depot || ''},${driver?.depots || ''}`);
   const todayDriverInspections = getDriverDailyInspections(inspectionData.driverId);
 
   // 1. Enforce the daily limit of the driver's position (Drivers & Accounts → Inspection Limits)

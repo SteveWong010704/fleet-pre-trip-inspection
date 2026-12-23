@@ -38,7 +38,7 @@ export function registerInspectionRoutes(app: express.Express) {
       const driverObj = getDriverByLogin(authUser.sub) || getDriverByLogin(inspectionData.driverId);
       // The account's own designation decides, never what the phone sent
       const designation = driverObj?.designation || inspectionData.driverDesignation || '';
-      const { perDay: maxAllowed, recheck } = getDailyLimitFor(designation);
+      const { perDay: maxAllowed, recheck } = getDailyLimitFor(designation, `${driverObj?.depot || ''},${driverObj?.depots || ''}`);
 
       // 1. Has vehicle already completed inspection today?
       // (only a position that may re-inspect, SPV by default, can do it again)
