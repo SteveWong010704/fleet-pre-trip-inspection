@@ -926,6 +926,11 @@ async function startServer() {
         setHeaders: (res, filePath) => {
           // index.html must always be revalidated so a new deploy is picked up
           if (filePath.endsWith('index.html')) res.setHeader('Cache-Control', 'no-cache');
+          // Built JS/CSS carry a content hash in their name: a new deploy gets new names, so
+          // phones may keep them for a year instead of asking again on every page open
+          else if (/[\\/]assets[\\/][^\\/]+-[A-Za-z0-9_-]{8,}\.(js|css)$/.test(filePath)) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          }
         },
       })
     );

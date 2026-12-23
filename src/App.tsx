@@ -27,7 +27,9 @@ import { MaintenanceHub } from './components/AdminPortal/Maintenance/Maintenance
 import { TruckStatus } from './components/AdminPortal/TruckStatus';
 import { TrackingHub } from './components/AdminPortal/Tracking/TrackingHub';
 import { PreviewBanner } from './components/PreviewBanner';
-import { fetchVehicleByPlate, checkDriverDailyInspection, checkVehicleDailyInspection, clearAuthToken, setActiveAuthRole } from './lib/api';
+import { fetchVehicleByPlate, checkDriverDailyInspection, checkVehicleDailyInspection, clearAuthToken, setActiveAuthRole, getAuthToken } from './lib/api';
+import { saveDriverDraft, loadDriverDraft, clearDriverDraft, draftRejectReason, tokenClaims, type DriverDraft } from './lib/driverDraft';
+import { klDate } from './lib/klTime';
 import { syncPublicBaseUrlFromServer } from './lib/publicUrl';
 import { loadResolvedChecklist, builtInResolvedChecklist } from './lib/checklistClient';
 import { createInspectionItems, type ResolvedChecklist } from './lib/checklistModel';
@@ -118,6 +120,11 @@ export default function App() {
   const [quota, setQuota] = useState<{ done: number; max: number } | null>(null);
   const [canRecheck, setCanRecheck] = useState<boolean>(false);
   const [driverStep, setDriverStep] = useState<'auth' | 'scanner' | 'checklist' | 'declaration' | 'certificate'>('auth');
+  // The checklist card the driver is on (kept so a reloaded page reopens the same card)
+  const [cardIndex, setCardIndex] = useState<number>(0);
+  // While the saved inspection (if any) is being read back after a page reload
+  const [draftRestoring, setDraftRestoring] = useState<boolean>(() => isDriverQrScan());
+  const [draftRestored, setDraftRestored] = useState<boolean>(false);
 
   // A new deploy is picked up automatically, but only when a driver is not mid-inspection
   // (login / QR scan screens). Everywhere else a banner offers a manual refresh instead.
@@ -181,6 +188,7 @@ export default function App() {
         setQrPlateInUrl(true);
         loadQrVehicle();
       }
+      restoreDriverDraft(plateParam);
     } else {
       // Direct access (e.g. http://192.168.1.80:3000/ or root link)
       setCurrentView('admin');
@@ -209,6 +217,75 @@ export default function App() {
     qrVehicleLoad.current = load;
     return load;
   };
+
+  // The phone may unload the page while the camera app is open. Put the driver back where they were.
+  const restoreDriverDraft = (urlPlate: string | null) => {
+    loadDriverDraft()
+      .then((draft) => {
+        if (!draft) return;
+        const reason = draftRejectReason(draft, { now: Date.now(), token: getAuthToken('driver'), urlPlate });
+        if (reason) {
+          clearDriverDraft();
+          return;
+        }
+        setActiveDriver(draft.driver);
+        setQuota(draft.quota);
+        setCanRecheck(draft.canRecheck);
+        if (draft.vehicle) setSelectedVehicle(draft.vehicle);
+        if (draft.checklist) setResolvedChecklist(draft.checklist);
+        setChecklistItems(draft.items);
+        setPhotos(draft.photos);
+        setCardIndex(draft.cardIndex || 0);
+        setDriverStep(draft.step);
+        setDraftRestored(true);
+      })
+      .catch(() => {})
+      .finally(() => setDraftRestoring(false));
+  };
+
+  // Keep the inspection in progress on the phone (see lib/driverDraft.ts)
+  const latestDraft = useRef<DriverDraft | null>(null);
+  useEffect(() => {
+    if (currentView !== 'driver' || draftRestoring) return;
+    const step = driverStep;
+    const sub = tokenClaims(getAuthToken('driver'))?.sub;
+    if (!activeDriver || !sub || (step !== 'scanner' && step !== 'checklist' && step !== 'declaration')) {
+      latestDraft.current = null;
+      clearDriverDraft();
+      return;
+    }
+    const draft: DriverDraft = {
+      version: 1,
+      savedAt: Date.now(),
+      day: klDate(),
+      tokenSub: sub,
+      step,
+      driver: activeDriver,
+      vehicle: selectedVehicle,
+      checklist: step === 'scanner' ? null : resolvedChecklist,
+      items: step === 'scanner' ? [] : checklistItems,
+      photos: step === 'scanner' ? [] : photos,
+      cardIndex,
+      quota,
+      canRecheck,
+    };
+    latestDraft.current = draft;
+    const t = setTimeout(() => saveDriverDraft(draft), 150);
+    return () => clearTimeout(t);
+  }, [currentView, draftRestoring, driverStep, activeDriver, selectedVehicle, resolvedChecklist, checklistItems, photos, cardIndex, quota, canRecheck]);
+
+  // Save at once when the page is hidden (camera app opening, phone locked, app switched)
+  useEffect(() => {
+    const flush = () => {
+      if (document.visibilityState === 'hidden' && latestDraft.current) saveDriverDraft({ ...latestDraft.current, savedAt: Date.now() });
+    };
+    document.addEventListener('visibilitychange', flush);
+    window.addEventListener('pagehide', flush);
+    return () => {
+      document.removeEventListener('visibilitychange', flush);
+      window.removeEventListener('pagehide', flush);
+    };
+  }, []);
 
   // Driver Auth Handler
   const handleDriverAuthenticated = async (driver: Driver) => {
@@ -255,6 +332,8 @@ export default function App() {
   };
 
   const handleDriverLogout = () => {
+    latestDraft.current = null;
+    clearDriverDraft();
     clearAuthToken('driver');
     setActiveDriver(null);
     setSelectedVehicle(null);
@@ -302,6 +381,7 @@ export default function App() {
     setSelectedVehicle(vehicle);
     setChecklistItems(createInitialChecklist(resolved));
     setPhotos([]);
+    setCardIndex(0);
     setDriverStep('checklist');
   };
 
@@ -415,8 +495,19 @@ export default function App() {
               </div>
             )}
 
+            {draftRestored && (driverStep === 'checklist' || driverStep === 'declaration') && (
+              <div className="max-w-3xl mx-auto p-3 bg-emerald-50 border border-emerald-300 rounded-xl text-emerald-900 text-xs font-bold flex items-center justify-between">
+                <span>The page reloaded. Your inspection and photos were kept, please continue.</span>
+                <button onClick={() => setDraftRestored(false)} className="text-emerald-700 font-bold ml-2 cursor-pointer p-1">✕</button>
+              </div>
+            )}
+
+            {draftRestoring && (
+              <div className="max-w-md mx-auto p-6 text-center text-sm text-slate-500">Loading…</div>
+            )}
+
             {/* Step 1: Authentication */}
-            {driverStep === 'auth' && (
+            {driverStep === 'auth' && !draftRestoring && (
               <DriverAuth
                 onAuthenticated={handleDriverAuthenticated}
                 activeDriver={activeDriver}
@@ -472,6 +563,8 @@ export default function App() {
                   onPhotosChange={setPhotos}
                   onProceed={handleProceedToDeclaration}
                   onInspectionCompleted={handleInspectionFinished}
+                  initialCardIndex={cardIndex}
+                  onCardIndexChange={setCardIndex}
                 />
               </div>
             )}

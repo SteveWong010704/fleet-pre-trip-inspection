@@ -184,15 +184,16 @@ async function pathExists(p: string): Promise<boolean> {
 const yieldToEventLoop = () => new Promise<void>((resolve) => setImmediate(resolve));
 
 /**
- * Peak inspection rush (06:00-09:59 & 17:00-19:59, Malaysia time).
+ * Peak inspection rush (04:00-09:59 & 17:00-19:59, Malaysia time).
  * Automatic (non-manual) backups never start during these hours.
+ * The morning rush starts around 04:00 (most inspections are submitted 04:00-08:00).
  */
 export function isPeakHours(date: Date = new Date()): boolean {
   const hour =
     Number(
       new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kuala_Lumpur', hour: '2-digit', hour12: false }).format(date)
     ) % 24;
-  return (hour >= 6 && hour <= 9) || (hour >= 17 && hour <= 19);
+  return (hour >= 4 && hour <= 9) || (hour >= 17 && hour <= 19);
 }
 
 /**
@@ -723,7 +724,7 @@ async function runDailyBackup(reason: string): Promise<DailyBackupResult> {
 
 /**
  * Debounced backup triggered after data mutations.
- * Protects 400-driver morning peak hours (06:00 - 10:00) from heavy ZIP CPU spikes.
+ * Protects 400-driver morning peak hours (04:00 - 10:00) from heavy ZIP CPU spikes.
  */
 export function scheduleDebouncedBackup(delayMs: number = 300000) {
   // During peak morning / evening inspection rush, defer CPU-heavy ZIP compression
