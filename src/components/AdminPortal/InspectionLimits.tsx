@@ -1,8 +1,10 @@
 import React, { useEffect, useState } from 'react';
-import { ClipboardCheck, RefreshCw, X } from 'lucide-react';
+import { ClipboardCheck, Plus, RefreshCw, Trash2, X } from 'lucide-react';
 import { DRIVER_DESIGNATIONS } from '../../lib/driverRules';
-import { DEFAULT_DAILY_LIMITS, MAX_PER_DAY, dailyLimitProblems, type DailyLimitRules } from '../../lib/dailyLimits';
-import { fetchInspectionLimits, saveInspectionLimits } from '../../lib/truckStatusApi';
+import { DEFAULT_DAILY_LIMITS, MAX_PER_DAY, dailyLimitProblems, limitExceptionProblems, type DailyLimitException, type DailyLimitRules } from '../../lib/dailyLimits';
+import { fetchDepots } from '../../lib/api';
+import type { DepotItem } from '../../types';
+import { fetchInspectionLimits, fetchLimitExceptions, saveInspectionLimits, saveLimitExceptions } from '../../lib/truckStatusApi';
 
 /** Setup: how many inspections each driver position may do per day */
 export const InspectionLimits: React.FC<{ onClose: () => void; onSaved: (message: string) => void }> = ({ onClose, onSaved }) => {
@@ -10,19 +12,35 @@ export const InspectionLimits: React.FC<{ onClose: () => void; onSaved: (message
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
 
-  useEffect(() => { fetchInspectionLimits().then(setRules).catch((e) => setError(e.message)); }, []);
+  // Exceptions: a position in some depots gets its own limit (depots typed as text, e.g. "BL, KL")
+  const [exceptions, setExceptions] = useState<(Omit<DailyLimitException, 'depots'> & { depots: string })[] | null>(null);
+  const [depotList, setDepotList] = useState<DepotItem[]>([]);
+
+  useEffect(() => {
+    fetchInspectionLimits().then(setRules).catch((e) => setError(e.message));
+    fetchLimitExceptions().then((list) => setExceptions(list.map((e) => ({ ...e, depots: e.depots.join(', ') })))).catch((e) => setError(e.message));
+    fetchDepots().then(setDepotList).catch(() => {});
+  }, []);
+
+  const setEx = (i: number, change: Partial<NonNullable<typeof exceptions>[number]>) =>
+    setExceptions((list) => (list ? list.map((e, k) => (k === i ? { ...e, ...change } : e)) : list));
+  const addEx = () => setExceptions((list) => [...(list || []), {
+    id: `EX-${Date.now().toString(36)}`, designation: 'ATS', depots: '', perDay: 2, recheck: false, from: '', to: '', note: '',
+  }]);
+  const exPayload = () => (exceptions || []).map((e) => ({ ...e, depots: e.depots.split(/[,;\s]+/).map((d) => d.trim().toUpperCase()).filter(Boolean) }));
 
   const set = (d: string, change: Partial<DailyLimitRules[string]>) =>
     setRules((r) => (r ? { ...r, [d]: { ...r[d], ...change } } : r));
 
   const save = async () => {
     if (!rules) return;
-    const problems = dailyLimitProblems(rules);
+    const problems = [...dailyLimitProblems(rules), ...(exceptions ? limitExceptionProblems(exPayload()) : [])];
     if (problems.length) { setError(problems.join(' ')); return; }
     setSaving(true);
     setError('');
     try {
       await saveInspectionLimits(rules);
+      if (exceptions) await saveLimitExceptions(exPayload());
       onSaved('Inspection limits saved. They apply from the next inspection.');
     } catch (e: any) {
       setError(e.message);
@@ -81,6 +99,44 @@ export const InspectionLimits: React.FC<{ onClose: () => void; onSaved: (message
                 <strong>Same truck again</strong>: may inspect a truck that was already inspected today, by anyone.
                 Without it every inspection must be for a different truck.
               </p>
+
+              <div className="pt-2 border-t border-slate-100">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <div className="text-sm font-bold text-slate-900">Exceptions for some depots</div>
+                    <p className="text-xs text-slate-500">A position in the depots listed gets this limit instead of the one above. Dates are optional: leave them empty for no end.</p>
+                  </div>
+                  <button onClick={addEx} disabled={!exceptions} className="shrink-0 px-3 py-2 rounded-xl text-xs font-bold bg-blue-50 text-blue-700 hover:bg-blue-100 flex items-center gap-1 cursor-pointer disabled:opacity-50"><Plus className="w-3.5 h-3.5" />Add</button>
+                </div>
+                <datalist id="limit-depots">{depotList.map((d) => <option key={d.code} value={d.code}>{d.name}</option>)}</datalist>
+                <div className="space-y-2 mt-3">
+                  {exceptions?.length === 0 && <div className="text-xs text-slate-400">No exceptions.</div>}
+                  {exceptions?.map((e, i) => (
+                    <div key={e.id} className="p-3 rounded-xl border border-slate-200 bg-slate-50/50 space-y-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <select value={e.designation} onChange={(ev) => setEx(i, { designation: ev.target.value })} aria-label={`Exception ${i + 1} position`} className="bg-white border border-slate-200 rounded-lg px-2 py-1.5 text-xs font-bold">
+                          {DRIVER_DESIGNATIONS.map((d) => <option key={d} value={d}>{d}</option>)}
+                        </select>
+                        <span className="text-xs text-slate-500">in</span>
+                        <input list="limit-depots" value={e.depots} onChange={(ev) => setEx(i, { depots: ev.target.value.toUpperCase() })} placeholder="Depots, e.g. BL, KL" aria-label={`Exception ${i + 1} depots`} className="flex-1 min-w-[120px] bg-white border border-slate-200 rounded-lg px-2 py-1.5 text-xs font-mono" />
+                        <button onClick={() => setExceptions((list) => list!.filter((_, k) => k !== i))} aria-label={`Remove exception ${i + 1}`} className="p-1.5 text-rose-500 hover:bg-rose-50 rounded-lg cursor-pointer"><Trash2 className="w-4 h-4" /></button>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600">
+                        <input type="number" min={1} max={MAX_PER_DAY} step={1} value={Number.isFinite(e.perDay) ? e.perDay : ''} onChange={(ev) => setEx(i, { perDay: ev.target.value === '' ? NaN : Number(ev.target.value) })} aria-label={`Exception ${i + 1} inspections per day`} className="w-16 bg-white border border-slate-200 rounded-lg px-2 py-1.5 font-mono" />
+                        <span>per day</span>
+                        <label className="inline-flex items-center gap-1 cursor-pointer ml-2"><input type="checkbox" checked={e.recheck} onChange={(ev) => setEx(i, { recheck: ev.target.checked })} />Same truck again</label>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600">
+                        <span>From</span>
+                        <input type="date" value={e.from} onChange={(ev) => setEx(i, { from: ev.target.value })} aria-label={`Exception ${i + 1} start date`} className="bg-white border border-slate-200 rounded-lg px-2 py-1" />
+                        <span>to</span>
+                        <input type="date" value={e.to} min={e.from || undefined} onChange={(ev) => setEx(i, { to: ev.target.value })} aria-label={`Exception ${i + 1} end date`} className="bg-white border border-slate-200 rounded-lg px-2 py-1" />
+                        <input value={e.note} maxLength={120} onChange={(ev) => setEx(i, { note: ev.target.value })} placeholder="Reason (optional)" aria-label={`Exception ${i + 1} reason`} className="flex-1 min-w-[120px] bg-white border border-slate-200 rounded-lg px-2 py-1" />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
             </>
           )}
         </div>
