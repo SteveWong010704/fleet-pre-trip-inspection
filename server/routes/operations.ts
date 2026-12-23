@@ -8,6 +8,13 @@ import {
 import { requireAuth, requireAdmin, requirePermission } from '../http/security';
 import { getOperationWindow, saveOperationWindow } from '../operationWindowStore';
 
+/**
+ * The code in the address of an edit / delete. A regular expression instead of ':id' so that a code
+ * with "/" in it (e.g. a feeder shared by two branches, "FDIP/TP") still works: the server in front
+ * of FOMS turns %2F back into "/" before the request arrives.
+ */
+const idOf = (req: express.Request): string => String((req.params as Record<string, string>)[0] ?? '');
+
 export function registerOperationsRoutes(app: express.Express) {
   // Before / During / After operation times (Inspection Audit column)
   app.get('/api/operations/operation-window', requireAuth, (_req, res) => {
@@ -48,18 +55,18 @@ export function registerOperationsRoutes(app: express.Express) {
     }
   });
 
-  app.put('/api/operations/regions/:id', requireAdmin, (req, res) => {
+  app.put(/^\/api\/operations\/regions\/(.+)$/, requireAdmin, (req, res) => {
     try {
-      const updated = updateRegion(req.params.id, req.body);
+      const updated = updateRegion(idOf(req), req.body);
       res.json({ success: true, data: updated });
     } catch (err: any) {
       res.status(400).json({ success: false, error: err.message });
     }
   });
 
-  app.delete('/api/operations/regions/:id', requireAdmin, (req, res) => {
+  app.delete(/^\/api\/operations\/regions\/(.+)$/, requireAdmin, (req, res) => {
     try {
-      const deleted = deleteRegion(req.params.id);
+      const deleted = deleteRegion(idOf(req));
       res.json({ success: true, deleted });
     } catch (err: any) {
       res.status(400).json({ success: false, error: err.message });
@@ -83,18 +90,18 @@ export function registerOperationsRoutes(app: express.Express) {
     }
   });
 
-  app.put('/api/operations/depots/:id', requireAdmin, (req, res) => {
+  app.put(/^\/api\/operations\/depots\/(.+)$/, requireAdmin, (req, res) => {
     try {
-      const updated = updateDepot(req.params.id, req.body);
+      const updated = updateDepot(idOf(req), req.body);
       res.json({ success: true, data: updated });
     } catch (err: any) {
       res.status(400).json({ success: false, error: err.message });
     }
   });
 
-  app.delete('/api/operations/depots/:id', requireAdmin, (req, res) => {
+  app.delete(/^\/api\/operations\/depots\/(.+)$/, requireAdmin, (req, res) => {
     try {
-      const deleted = deleteDepot(req.params.id);
+      const deleted = deleteDepot(idOf(req));
       res.json({ success: true, deleted });
     } catch (err: any) {
       res.status(400).json({ success: false, error: err.message });
@@ -118,18 +125,18 @@ export function registerOperationsRoutes(app: express.Express) {
     }
   });
 
-  app.put('/api/operations/routes/:id', requireAdmin, (req, res) => {
+  app.put(/^\/api\/operations\/routes\/(.+)$/, requireAdmin, (req, res) => {
     try {
-      const updated = updateRoute(req.params.id, req.body);
+      const updated = updateRoute(idOf(req), req.body);
       res.json({ success: true, data: updated });
     } catch (err: any) {
       res.status(400).json({ success: false, error: err.message });
     }
   });
 
-  app.delete('/api/operations/routes/:id', requireAdmin, (req, res) => {
+  app.delete(/^\/api\/operations\/routes\/(.+)$/, requireAdmin, (req, res) => {
     try {
-      const deleted = deleteRoute(req.params.id);
+      const deleted = deleteRoute(idOf(req));
       res.json({ success: true, deleted });
     } catch (err: any) {
       res.status(400).json({ success: false, error: err.message });

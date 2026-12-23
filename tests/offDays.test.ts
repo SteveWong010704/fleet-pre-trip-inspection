@@ -147,3 +147,22 @@ test('operation times: default 08:00 / 13:00, saved, bad times refused', async (
   const anon = await api(srv.base, 'PUT', '/api/operations/operation-window', { body: { beforeEnd: '07:00', afterStart: '13:00' } });
   assert.ok(anon.status === 401 || anon.status === 403);
 });
+
+test('a route whose code has "/" (a feeder shared by two branches) can be edited and deleted', async () => {
+  const c = await api(srv.base, 'POST', '/api/operations/routes', { token: admin, body: { code: 'FZQ/ZR', depotId: 'OD1' } });
+  assert.equal(c.status, 200, JSON.stringify(c.json));
+  // the server in front of FOMS may turn %2F into "/": both must work
+  const raw = await api(srv.base, 'PUT', '/api/operations/routes/FZQ/ZR', { token: admin, body: { code: 'FZQ/ZR', depotId: 'OD1', offDays: [4] } });
+  assert.equal(raw.status, 200, JSON.stringify(raw.json));
+  assert.deepEqual(raw.json.data.offDays, [4]);
+  const enc = await api(srv.base, 'PUT', `/api/operations/routes/${encodeURIComponent('FZQ/ZR')}`, { token: admin, body: { code: 'FZQ/ZR', depotId: 'OD1', offDays: [4, 6] } });
+  assert.equal(enc.status, 200, JSON.stringify(enc.json));
+  assert.deepEqual(enc.json.data.offDays, [4, 6]);
+  const routes = (await api(srv.base, 'GET', '/api/operations/routes', { token: admin })).json.data;
+  assert.equal(routes.filter((x: any) => x.code === 'FZQ/ZR').length, 1);
+  const del = await api(srv.base, 'DELETE', '/api/operations/routes/FZQ/ZR', { token: admin });
+  assert.equal(del.status, 200, JSON.stringify(del.json));
+  assert.ok(!(await api(srv.base, 'GET', '/api/operations/routes', { token: admin })).json.data.some((x: any) => x.code === 'FZQ/ZR'));
+  // ordinary codes still work
+  assert.equal((await api(srv.base, 'PUT', '/api/operations/routes/OD1R01', { token: admin, body: { code: 'OD1R01', depotId: 'OD1' } })).status, 200);
+});
