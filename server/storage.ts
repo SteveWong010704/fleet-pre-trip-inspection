@@ -2012,7 +2012,9 @@ export function updateInspectionPhotoQa(
   record.qaAuditedAt = new Date().toISOString();
   record.qaAuditedBy = qaAudit.auditedBy || 'Admin';
 
-  saveStoreSync();
+  // Background save: a synchronous save rewrites the whole store on the main thread and froze
+  // every other request (drivers submitting) for 1-3 seconds on each QA click.
+  saveStore();
   scheduleDebouncedBackup();
   dbSaveInspection(record).catch(e => console.error('[MSSQL Error] Saving QA audit to SQL Server:', e));
 

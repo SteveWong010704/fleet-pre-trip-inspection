@@ -34,6 +34,9 @@ interface Props {
   onProceed?: () => void;
   onBackToScanner?: () => void;
   onInspectionCompleted?: (record: any) => void;
+  /** Card to open first (a reloaded page goes back to the card the driver was on) */
+  initialCardIndex?: number;
+  onCardIndexChange?: (index: number) => void;
 }
 
 interface ActiveTarget {
@@ -57,9 +60,17 @@ export const Checklist10Points: React.FC<Props> = ({
   onPhotosChange,
   onProceed,
   onBackToScanner,
+  initialCardIndex = 0,
+  onCardIndexChange,
 }) => {
   // Current active card index: 0 to 9 (Card 1 to 10)
-  const [currentCardIndex, setCurrentCardIndex] = useState<number>(0);
+  const [currentCardIndex, setCurrentCardIndex] = useState<number>(() =>
+    Math.min(Math.max(0, Math.floor(initialCardIndex) || 0), Math.max(0, items.length - 1))
+  );
+  useEffect(() => {
+    onCardIndexChange?.(currentCardIndex);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentCardIndex]);
 
   // Live GPS Coordinates
   const [gpsInfo, setGpsInfo] = useState<{ lat: number; lng: number; accuracy: number; address?: string } | null>(null);
