@@ -1,5 +1,8 @@
 import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { startServer, api, TestServer, ADMIN_USER, ADMIN_PASS } from './helpers/server';
 import { clientIpOf } from '../server/http/clientIp';
 
@@ -80,4 +83,27 @@ test('an uploaded photo gets its name from the server', async () => {
   assert.equal(r.status, 200);
   assert.match(r.json.url, /\/HRD1001\/photo_\d+_\d+\.jpg$/);
   assert.ok(!r.json.url.includes('2020-01-01'));
+});
+
+test('the demo tools do nothing on a system in real use', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-real-'));
+  fs.mkdirSync(path.join(root, 'data'));
+  fs.writeFileSync(path.join(root, 'data', 'fleet_store.json'), JSON.stringify({
+    vehicles: [{ id: 'V1', vehicleNo: 'HRD2002', branch: 'BL', status: 'Active', qrToken: 'tok-1' }],
+    drivers: [], inspections: [], auditLogs: [], settings: { productionDbActive: true, demoPurged: true },
+  }));
+  const real = await startServer({ FPTI_DATA_ROOT: root });
+  try {
+    const token = (await api(real.base, 'POST', '/api/admin/login', { body: { username: ADMIN_USER, password: ADMIN_PASS } })).json.token;
+    for (const url of ['/api/storage/purge-demo', '/api/analytics/seed-demo', '/api/admin/driver-qa-seed']) {
+      const r = await api(real.base, 'POST', url, { token, body: {} });
+      assert.equal(r.status, 403, url);
+      assert.match(r.json.message, /Demo tools are switched off/, url);
+    }
+    const left = (await api(real.base, 'GET', '/api/vehicles', { token })).json;
+    assert.deepEqual((left.vehicles || left).map((v: any) => v.vehicleNo), ['HRD2002']);
+  } finally {
+    await real.stop();
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
 });

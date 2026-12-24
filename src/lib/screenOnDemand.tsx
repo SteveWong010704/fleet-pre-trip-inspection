@@ -1,12 +1,12 @@
 import React, { lazy } from 'react';
 
-const RELOADED = 'screen-reloaded';
-
 /**
  * A screen whose code is downloaded the first time it is opened. When that fails because a new
- * version was installed in the meantime (its files have new names), the page reloads once.
+ * version was installed in the meantime (its files have new names), the page reloads once. The
+ * reload is remembered per screen: another screen that opens fine must not make it start again.
  */
 export function screenOnDemand<M, K extends keyof M>(load: () => Promise<M>, name: K): M[K] {
+  const RELOADED = `screen-reloaded:${String(name)}`;
   return lazy(async () => {
     try {
       const screen = (await load())[name] as React.ComponentType<any>;
