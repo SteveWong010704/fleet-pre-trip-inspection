@@ -26,7 +26,8 @@ export const DriverAuth: React.FC<DriverAuthProps> = ({ onAuthenticated, activeD
       .then((res) => res.json())
       .then((data) => {
         if (data && Array.isArray(data.drivers)) {
-          setDriverCount(data.drivers.length);
+          // Before signing in only the number is sent, not the list
+          setDriverCount(typeof data.count === 'number' ? data.count : data.drivers.length);
         }
       })
       .catch(() => {});

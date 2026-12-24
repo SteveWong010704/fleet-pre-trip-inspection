@@ -5,6 +5,7 @@ import crypto from 'crypto';
 import { logger } from '../logger';
 import { safeEqual } from '../passwordHash';
 import { getStaffAccess } from '../rbacService';
+import { clientIpOf } from './clientIp';
 import { DATA_DIR } from '../paths';
 
 // Moved verbatim from server.ts (rate limiting, JWT tokens, auth middleware, master password).
@@ -18,7 +19,7 @@ interface RateLimitEntry {
 /** Returns the bucket a request counts against, or null when this limiter does not apply to it. */
 type RateLimitKeyFn = (req: express.Request) => string | null;
 
-const clientIp = (req: express.Request) => req.ip || req.socket.remoteAddress || 'unknown';
+const clientIp: (req: express.Request) => string = clientIpOf;
 
 export function createRateLimiter(
   windowMs: number,
@@ -262,6 +263,10 @@ export function requireAdmin(req: express.Request, res: express.Response, next: 
   }
   if (payload.role !== 'admin') {
     return res.status(403).json({ success: false, message: 'Access denied: Administrator privileges required' });
+  }
+  // Checked on every request: an account that was switched off or deleted stops working at once
+  if (!getStaffAccess(payload.sub)) {
+    return res.status(403).json({ success: false, message: 'Access denied: this staff account is inactive or no longer exists' });
   }
   (req as any).user = payload;
   next();

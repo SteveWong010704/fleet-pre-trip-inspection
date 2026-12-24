@@ -5,9 +5,12 @@ import {
   getBackupStatus,
   performDailyBackup,
   getBackupRootDir,
-  getAdmZip,
+  currentZipOf,
+  dayZipSources,
   restoreFromBackupZip,
 } from '../backupService';
+import { pipeZip } from '../backup/zipStream';
+import { logger } from '../logger';
 import { requireAdmin, backupHeavyLimiter } from '../http/security';
 
 export function registerBackupRoutes(app: express.Express) {
@@ -31,47 +34,32 @@ export function registerBackupRoutes(app: express.Express) {
   });
 
   // Download entire day's backup (Admin only)
-  app.get('/api/backup/download/:date', requireAdmin, (req, res) => {
+  app.get('/api/backup/download/:date', requireAdmin, async (req, res) => {
     try {
       const date = req.params.date;
       if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
         return res.status(400).json({ success: false, message: 'Invalid date format (expected YYYY-MM-DD)' });
       }
 
-      const rootDir = path.resolve(getBackupRootDir());
-      const zipPath = path.resolve(rootDir, `backup_${date}.zip`);
-      const folderPath = path.resolve(rootDir, `backup_${date}`);
-
-      if (!zipPath.startsWith(rootDir) || !folderPath.startsWith(rootDir)) {
-        return res.status(403).json({ success: false, message: 'Access denied: invalid path traversal' });
+      const ready = await currentZipOf(date);
+      const sources = ready ? [] : await dayZipSources(date);
+      if (!ready && sources.length === 0) {
+        return res.status(404).json({ success: false, message: `Backup archive for ${date} not found.` });
       }
 
-      if (fs.existsSync(zipPath)) {
-        res.setHeader('Content-Type', 'application/zip');
-        res.setHeader('Content-Disposition', `attachment; filename="fleet_backup_${date}.zip"`);
-        return res.sendFile(zipPath);
-      }
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader('Content-Disposition', `attachment; filename="fleet_backup_${date}.zip"`);
+      if (ready) return res.sendFile(path.resolve(ready));
 
-      if (fs.existsSync(folderPath)) {
-        const AdmZipClass = getAdmZip();
-        if (AdmZipClass) {
-          const zip = new AdmZipClass();
-          zip.addLocalFolder(folderPath);
-          const zipBuffer = zip.toBuffer();
-          res.setHeader('Content-Type', 'application/zip');
-          res.setHeader('Content-Disposition', `attachment; filename="fleet_backup_${date}.zip"`);
-          return res.send(zipBuffer);
-        } else {
-          return res.status(200).json({
-            success: false,
-            message: `Backup folder exists at ${folderPath}, but 'adm-zip' is not yet installed on this server to compress it on-the-fly. Please run 'npm install adm-zip' in your server console, or access the files directly in ${folderPath}.`,
-          });
-        }
-      }
-
-      return res.status(404).json({ success: false, message: `Backup archive for ${date} not found.` });
+      // No finished ZIP yet (today, or a day that changed): it is put together while it downloads,
+      // one file at a time, so nobody else has to wait for it
+      res.setHeader('Cache-Control', 'no-store, no-transform');
+      await pipeZip(sources, res);
     } catch (err: any) {
-      res.status(500).json({ success: false, error: err.message });
+      if (!res.headersSent) return res.status(500).json({ success: false, error: err.message });
+      // The browser stopped the download, or a file could not be read half way
+      logger.warn('BACKUP', `Download of ${req.params.date} stopped early: ${err?.message || err}`);
+      res.destroy();
     }
   });
 
@@ -112,7 +100,7 @@ export function registerBackupRoutes(app: express.Express) {
   });
 
   // Serve or view backed-up photo from date archive (supports flat names or nested paths like plate/01_Tires_Wheels.jpg)
-  app.get(['/api/backup/photos/:date/:photoName', '/api/backup/photos/:date/*'], (req, res) => {
+  app.get(['/api/backup/photos/:date/:photoName', '/api/backup/photos/:date/*'], async (req, res) => {
     try {
       const date = req.params.date;
       if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
@@ -121,59 +109,34 @@ export function registerBackupRoutes(app: express.Express) {
 
       const rawParam = req.params.photoName || (req.params as any)[0] || '';
       const cleanParam = decodeURIComponent(rawParam).replace(/\\/g, '/');
-      const rootDir = path.resolve(getBackupRootDir());
-      const dayFolder = path.resolve(rootDir, `backup_${date}`);
-
-      if (!dayFolder.startsWith(rootDir)) {
-        return res.status(403).json({ success: false, message: 'Access denied' });
+      if (!/\.(jpe?g|png|webp)$/i.test(cleanParam)) {
+        return res.status(404).json({ success: false, message: 'Photo not found in backup archive' });
       }
+      const dayFolder = path.resolve(getBackupRootDir(), `backup_${date}`);
+      const baseName = path.basename(cleanParam);
+      const segments = cleanParam.split('/').filter(Boolean);
+      const plateFolder = segments.length > 1 ? segments[segments.length - 2] : '';
 
-      if (!fs.existsSync(dayFolder)) {
-        return res.status(404).json({ success: false, message: 'Backup folder not found for date' });
-      }
-
-      // Candidate paths to check in priority order
+      // Where the photo can be, in priority order; the last ones only for a bare file name
       const candidatePaths = [
+        path.resolve(dayFolder, cleanParam),
         path.resolve(dayFolder, 'upload', date, cleanParam),
         path.resolve(dayFolder, 'photos', cleanParam),
-        path.resolve(dayFolder, cleanParam),
-        path.resolve(dayFolder, 'photos', path.basename(cleanParam)),
+        ...(plateFolder
+          ? [path.resolve(dayFolder, 'upload', date, plateFolder, baseName), path.resolve(dayFolder, 'photos', plateFolder, baseName)]
+          : [path.resolve(dayFolder, 'photos', baseName)]),
       ];
 
       for (const p of candidatePaths) {
         // Enforce boundary check
-        if (!p.startsWith(dayFolder)) continue;
-        if (fs.existsSync(p) && fs.statSync(p).isFile()) {
-          res.setHeader('Content-Type', 'image/jpeg');
+        if (!p.startsWith(dayFolder + path.sep)) continue;
+        const isFile = await fs.promises.stat(p).then((s) => s.isFile(), () => false);
+        if (isFile) {
+          res.setHeader('Content-Type', /\.png$/i.test(p) ? 'image/png' : /\.webp$/i.test(p) ? 'image/webp' : 'image/jpeg');
           // Cache photo responses to avoid re-fetching
           res.setHeader('Cache-Control', 'public, max-age=86400, immutable');
           return res.sendFile(p);
         }
-      }
-
-      // Fallback recursive search inside dayFolder by basename
-      const baseName = path.basename(cleanParam);
-      const findFileRecursive = (dir: string): string | null => {
-        if (!fs.existsSync(dir)) return null;
-        const entries = fs.readdirSync(dir, { withFileTypes: true });
-        for (const entry of entries) {
-          const full = path.resolve(dir, entry.name);
-          if (!full.startsWith(dayFolder)) continue;
-          if (entry.isDirectory()) {
-            const found = findFileRecursive(full);
-            if (found) return found;
-          } else if (entry.isFile() && entry.name === baseName) {
-            return full;
-          }
-        }
-        return null;
-      };
-
-      const found = findFileRecursive(dayFolder);
-      if (found) {
-        res.setHeader('Content-Type', 'image/jpeg');
-        res.setHeader('Cache-Control', 'public, max-age=86400, immutable');
-        return res.sendFile(found);
       }
 
       return res.status(404).json({ success: false, message: 'Photo not found in backup archive' });

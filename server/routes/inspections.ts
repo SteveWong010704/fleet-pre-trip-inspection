@@ -1,4 +1,5 @@
 import express from 'express';
+import { demoOnly } from '../http/demoOnly';
 import { issuesFromInspection } from '../maintenance/service';
 import {
   hasVehicles, getVehicleByPlate, getDriverByLogin, getDriverDailyInspections,
@@ -203,7 +204,7 @@ export function registerInspectionRoutes(app: express.Express) {
   });
 
   // Seed sample QA Audits for testing pattern analytics
-  app.post('/api/admin/driver-qa-seed', requireAdmin, (req, res) => {
+  app.post('/api/admin/driver-qa-seed', requireAdmin, demoOnly, (req, res) => {
     try {
       const result = seedSampleDriverQaAudits();
       res.json({ success: true, message: 'Sample driver QA audits successfully populated.', ...result });

@@ -81,12 +81,13 @@ import {
   getBackupStatus,
   performDailyBackup,
   getBackupRootDir,
-  getAdmZip,
   restoreFromBackupZip,
 } from './server/backupService';
 import { logger } from './server/logger';
 import { klDate } from './src/lib/klTime';
 import { passwordForStorage, safeEqual } from './server/passwordHash';
+import { demoOnly } from './server/http/demoOnly';
+import { clientIpOf } from './server/http/clientIp';
 import { requestContext } from './server/requestContext';
 
 // Process resilience: catch unhandled exceptions to prevent container crash
@@ -181,7 +182,7 @@ export async function buildApp() {
   // Request logger middleware: logs every HTTP request with response time, IP, and status
   app.use((req, res, next) => {
     const start = Date.now();
-    const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+    const clientIp = clientIpOf(req);
 
     res.on('finish', () => {
       const duration = Date.now() - start;
@@ -194,7 +195,9 @@ export async function buildApp() {
       ) {
         return;
       }
-      logger.http(req.method, req.originalUrl || req.url, res.statusCode, duration, clientIp);
+      // Secrets in a link (QR code, download link) do not belong in the log
+      const shownUrl = (req.originalUrl || req.url).replace(/([?&](?:token|qrToken|t)=)[^&]+/gi, '$1***');
+      logger.http(req.method, shownUrl, res.statusCode, duration, clientIp);
     });
 
     next();
@@ -203,7 +206,7 @@ export async function buildApp() {
   // Request context: lets audit logs record the real client IP and the authenticated user
   app.use((req, res, next) => {
     const ctx: { ip: string; user?: { username: string; name: string; role: string } } = {
-      ip: req.ip || req.socket.remoteAddress || 'unknown',
+      ip: clientIpOf(req),
     };
     const payload = tryGetAuthUser(req);
     if (payload) ctx.user = { username: payload.sub, name: payload.name, role: payload.role };
@@ -624,7 +627,7 @@ export async function buildApp() {
   });
 
   // Seed / Refresh demo historical inspection records for executive analytics
-  app.post('/api/analytics/seed-demo', requireAdmin, (req, res) => {
+  app.post('/api/analytics/seed-demo', requireAdmin, demoOnly, (req, res) => {
     try {
       const daysBack = Number(req.body?.daysBack) || 30;
       const result = seedHistoricalInspections(daysBack);
@@ -680,7 +683,7 @@ export async function buildApp() {
   });
 
   // Purge all demo seed data (Admin protected)
-  app.post('/api/storage/purge-demo', requireAdmin, (req, res) => {
+  app.post('/api/storage/purge-demo', requireAdmin, demoOnly, (req, res) => {
     try {
       const result = purgeAllDemoData();
       res.json(result);
@@ -702,7 +705,7 @@ export async function buildApp() {
   // Upload Photo (Requires authentication, rate limiting & payload validation)
   app.post('/api/upload-photo', requireAuth, photoUploadLimiter, (req, res) => {
     try {
-      const { imageBase64, vehicleNo, driverName, gps, itemCode, itemTitle, dateStr, fileName, isSignature, isDefect, defectIndex } = req.body;
+      const { imageBase64, vehicleNo } = req.body;
       if (!imageBase64 || typeof imageBase64 !== 'string') {
         return res.status(400).json({ success: false, message: 'Missing image data' });
       }
@@ -714,18 +717,8 @@ export async function buildApp() {
       if (!imageBase64.startsWith('data:image/') && !imageBase64.startsWith('/9j/') && !imageBase64.startsWith('iVBORw')) {
         return res.status(400).json({ success: false, message: 'Invalid image format. Supported formats: JPEG, PNG, WEBP' });
       }
-      const fileUrl = savePhotoToDisk(imageBase64, {
-        vehicleNo,
-        driverName,
-        gps,
-        itemCode,
-        itemTitle,
-        dateStr,
-        fileName,
-        isSignature,
-        isDefect,
-        defectIndex,
-      });
+      // The server chooses the folder and the name
+      const fileUrl = savePhotoToDisk(imageBase64, { vehicleNo: String(vehicleNo || '') });
       res.json({ success: true, url: fileUrl });
     } catch (err: any) {
       res.status(500).json({ success: false, error: err.message });

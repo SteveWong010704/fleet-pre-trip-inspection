@@ -607,11 +607,14 @@ export async function dbLoadInspections(): Promise<InspectionRecord[]> {
         PhotoCount AS photoCount,
         RawDataJson AS rawDataJson
       FROM dbo.Inspections
+      -- The system works with the last 45 days; older ones stay in the database and the backups
+      WHERE [Timestamp] >= DATEADD(day, -46, SYSUTCDATETIME())
       ORDER BY [Timestamp] DESC
     `;
 
     const records: InspectionRecord[] = [];
-    for (const row of result.recordset) {
+    for (const [i, row] of result.recordset.entries()) {
+      if (i % 200 === 199) await new Promise((resolve) => setImmediate(resolve)); // let waiting requests in
       if (row.rawDataJson) {
         try {
           const parsed = JSON.parse(row.rawDataJson);

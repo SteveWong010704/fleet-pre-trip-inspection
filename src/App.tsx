@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef, Suspense } from 'react';
+import { screenOnDemand } from './lib/screenOnDemand';
 import { useVersionCheck } from './lib/useVersionCheck';
 import { Driver, Vehicle, InspectionCheckItem, InspectionPhoto, InspectionRecord, AdminUser } from './types';
 import { Navbar } from './components/Navbar';
@@ -9,23 +10,6 @@ import { Checklist10Points } from './components/DriverApp/Checklist10Points';
 import { DeclarationAndSubmit } from './components/DriverApp/DeclarationAndSubmit';
 import { InspectionCertificate } from './components/DriverApp/InspectionCertificate';
 import { AdminAuth } from './components/AdminPortal/AdminAuth';
-import { FleetOverview } from './components/AdminPortal/FleetOverview';
-import { DriverManagement } from './components/AdminPortal/DriverManagement';
-import { InspectionHistory } from './components/AdminPortal/InspectionHistory';
-import { BulkManager } from './components/AdminPortal/BulkManager';
-import { QrCodeGenerator } from './components/AdminPortal/QrCodeGenerator';
-import { AuditLogViewer } from './components/AdminPortal/AuditLogViewer';
-import { BackupRetentionManager } from './components/AdminPortal/BackupRetentionManager';
-import { ExecutiveDashboard } from './components/AdminPortal/ExecutiveDashboard';
-import { OperationsManager } from './components/AdminPortal/OperationsManager';
-import { UserManagement } from './components/AdminPortal/UserManagement';
-import { ChecklistManager } from './components/AdminPortal/ChecklistManager';
-import { EmailReports } from './components/AdminPortal/EmailReports';
-import { DriverQaPatternReport } from './components/AdminPortal/DriverQaPatternReport';
-import { UserManual } from './components/AdminPortal/UserManual';
-import { MaintenanceHub } from './components/AdminPortal/Maintenance/MaintenanceHub';
-import { TruckStatus } from './components/AdminPortal/TruckStatus';
-import { TrackingHub } from './components/AdminPortal/Tracking/TrackingHub';
 import { PreviewBanner } from './components/PreviewBanner';
 import { fetchVehicleByPlate, checkDriverDailyInspection, checkVehicleDailyInspection, clearAuthToken, setActiveAuthRole, getAuthToken } from './lib/api';
 import { saveDriverDraft, loadDriverDraft, clearDriverDraft, draftRejectReason, tokenClaims, type DriverDraft } from './lib/driverDraft';
@@ -34,6 +18,25 @@ import { syncPublicBaseUrlFromServer } from './lib/publicUrl';
 import { loadResolvedChecklist, builtInResolvedChecklist } from './lib/checklistClient';
 import { createInspectionItems, type ResolvedChecklist } from './lib/checklistModel';
 import { Smartphone, LayoutDashboard, Truck, ClipboardList, Send, FileCheck, ArrowLeft, ArrowRight, ShieldCheck, Users, AlertTriangle, HardDrive, TrendingUp, Route, UserCheck, AlertOctagon, ListChecks, Mail, BookOpen, Wrench, CircleParking, MapPinned } from 'lucide-react';
+
+// Downloaded when they are opened: a driver's phone never needs the admin screens
+const FleetOverview = screenOnDemand(() => import('./components/AdminPortal/FleetOverview'), 'FleetOverview');
+const DriverManagement = screenOnDemand(() => import('./components/AdminPortal/DriverManagement'), 'DriverManagement');
+const InspectionHistory = screenOnDemand(() => import('./components/AdminPortal/InspectionHistory'), 'InspectionHistory');
+const BulkManager = screenOnDemand(() => import('./components/AdminPortal/BulkManager'), 'BulkManager');
+const QrCodeGenerator = screenOnDemand(() => import('./components/AdminPortal/QrCodeGenerator'), 'QrCodeGenerator');
+const AuditLogViewer = screenOnDemand(() => import('./components/AdminPortal/AuditLogViewer'), 'AuditLogViewer');
+const BackupRetentionManager = screenOnDemand(() => import('./components/AdminPortal/BackupRetentionManager'), 'BackupRetentionManager');
+const ExecutiveDashboard = screenOnDemand(() => import('./components/AdminPortal/ExecutiveDashboard'), 'ExecutiveDashboard');
+const OperationsManager = screenOnDemand(() => import('./components/AdminPortal/OperationsManager'), 'OperationsManager');
+const UserManagement = screenOnDemand(() => import('./components/AdminPortal/UserManagement'), 'UserManagement');
+const ChecklistManager = screenOnDemand(() => import('./components/AdminPortal/ChecklistManager'), 'ChecklistManager');
+const EmailReports = screenOnDemand(() => import('./components/AdminPortal/EmailReports'), 'EmailReports');
+const DriverQaPatternReport = screenOnDemand(() => import('./components/AdminPortal/DriverQaPatternReport'), 'DriverQaPatternReport');
+const UserManual = screenOnDemand(() => import('./components/AdminPortal/UserManual'), 'UserManual');
+const MaintenanceHub = screenOnDemand(() => import('./components/AdminPortal/Maintenance/MaintenanceHub'), 'MaintenanceHub');
+const TruckStatus = screenOnDemand(() => import('./components/AdminPortal/TruckStatus'), 'TruckStatus');
+const TrackingHub = screenOnDemand(() => import('./components/AdminPortal/Tracking/TrackingHub'), 'TrackingHub');
 
 export default function App() {
   // Check if opened from a Driver QR code scan (?plate=XXX or ?view=driver or ?certId=XXX)
@@ -243,6 +246,17 @@ export default function App() {
       .finally(() => setDraftRestoring(false));
   };
 
+  // The page was opened without a QR link and the driver screen is opened now: a saved inspection
+  // is restored here as well
+  const lookedForDraft = useRef<boolean>(isDriverQrScan());
+  useEffect(() => {
+    if (currentView !== 'driver' || lookedForDraft.current) return;
+    lookedForDraft.current = true;
+    if (driverStep !== 'auth' || activeDriver) return;
+    setDraftRestoring(true);
+    restoreDriverDraft(null);
+  }, [currentView]);
+
   // Keep the inspection in progress on the phone (see lib/driverDraft.ts)
   const latestDraft = useRef<DriverDraft | null>(null);
   useEffect(() => {
@@ -251,7 +265,9 @@ export default function App() {
     const sub = tokenClaims(getAuthToken('driver'))?.sub;
     if (!activeDriver || !sub || (step !== 'scanner' && step !== 'checklist' && step !== 'declaration')) {
       latestDraft.current = null;
-      clearDriverDraft();
+      // A finished inspection removes the saved one (signing out does so itself). At the sign-in
+      // step there can still be one that waits to be restored.
+      if (step === 'certificate') clearDriverDraft();
       return;
     }
     const draft: DriverDraft = {
@@ -809,6 +825,7 @@ export default function App() {
                 </div>
 
                 {/* Sub-Tab View Rendering */}
+                <Suspense fallback={<div className="p-10 text-center text-sm font-semibold text-slate-500">Loading…</div>}>
                 {adminTab === 'analytics' && <ExecutiveDashboard />}
                 {adminTab === 'fleet' && <FleetOverview />}
                 {adminTab === 'truck_status' && permittedTabs.includes('truck_status') && <TruckStatus />}
@@ -833,6 +850,7 @@ export default function App() {
                 {adminTab === 'maintenance' && permittedTabs.includes('maintenance') && activeAdmin && <MaintenanceHub activeAdmin={activeAdmin} onOpenInspection={permittedTabs.includes('history') ? (ref) => { setAuditFocus(ref); setAdminTab('history'); } : undefined} />}
                 {adminTab === 'users' && permittedTabs.includes('users') && <UserManagement />}
                 {adminTab === 'manual' && <UserManual activeAdmin={activeAdmin} />}
+                </Suspense>
               </>
             )}
           </div>

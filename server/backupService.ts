@@ -5,12 +5,13 @@ import { InspectionRecord, AuditLog } from '../src/types';
 import { logger } from './logger';
 import { klDateTimeSeconds } from '../src/lib/klTime';
 import { DATA_DIR, UPLOADS_DIR, BACKUPS_FALLBACK_DIR, WRITABLE_ROOT } from './paths';
+import { writeZip, type ZipSource } from './backup/zipStream';
+import { contentHashOf, dayPhotos, mergeAuditLogs, mergeInspections } from './backup/dayContent';
 
-// Safe dynamic loader for AdmZip so server never crashes if user hasn't run npm install adm-zip yet
-export function getAdmZip(): any {
+/** The ZIP reader for restoring; the server also runs without it. */
+async function loadAdmZip(): Promise<any> {
   try {
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
-    const mod = require('adm-zip');
+    const mod: any = await import('adm-zip');
     return mod.default || mod;
   } catch {
     return null;
@@ -183,18 +184,21 @@ async function pathExists(p: string): Promise<boolean> {
 /** Lets pending HTTP requests (e.g. logins) run between chunks of backup work. */
 const yieldToEventLoop = () => new Promise<void>((resolve) => setImmediate(resolve));
 
+const klHour = (date: Date) =>
+  Number(new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kuala_Lumpur', hour: '2-digit', hour12: false }).format(date)) % 24;
+
 /**
  * Peak inspection rush (04:00-09:59 & 17:00-19:59, Malaysia time).
  * Automatic (non-manual) backups never start during these hours.
  * The morning rush starts around 04:00 (most inspections are submitted 04:00-08:00).
  */
 export function isPeakHours(date: Date = new Date()): boolean {
-  const hour =
-    Number(
-      new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kuala_Lumpur', hour: '2-digit', hour12: false }).format(date)
-    ) % 24;
+  const hour = klHour(date);
   return (hour >= 4 && hour <= 9) || (hour >= 17 && hour <= 19);
 }
+
+/** 00:00-03:59 Malaysia time: nobody is inspecting, so ZIP files of finished days are renewed then. */
+const isQuietNight = (date: Date = new Date()) => klHour(date) < 4;
 
 /**
  * Helper to calculate total directory size in bytes (non-blocking)
@@ -217,13 +221,6 @@ async function getDirectorySizeBytes(dirPath: string): Promise<number> {
   return total;
 }
 
-/**
- * Executes an automated date-organized backup:
- * - Backs up according to date: photos, audit logs, and inspection records.
- * - Extracts all base64 photos into actual .jpg image files.
- * - Saves both JSON and Excel-friendly CSV tables.
- * - Enforces the 5-day retention policy (auto-deleting day 6 and older).
- */
 export interface DailyBackupResult {
   success: boolean;
   backupRootDir: string;
@@ -234,12 +231,402 @@ export interface DailyBackupResult {
   error?: string;
 }
 
+/** manifest.json of a day's backup folder */
+interface DayManifest {
+  backupDate: string;
+  /** 2 = one copy of each photo under its own name; missing = a folder made before that */
+  format?: number;
+  /** Fingerprint of the records in the folder (before format 2: of the live records) */
+  contentHash: string;
+  /** Fingerprint of the live records at the last run; the same again = nothing to do */
+  sourceHash?: string;
+  /** The live store file that fleet_store_snapshot.json was copied from */
+  storeStamp?: string;
+  /** contentHash of the records inside the ZIP file; different = the ZIP is out of date */
+  zipHash?: string;
+  timestamp: string;
+  inspectionsCount: number;
+  auditLogsCount: number;
+  photosCount: number;
+  missingPhotos?: number;
+  folderSizeKb: number;
+  triggerReason: string;
+  platform: string;
+  backupRootDir: string;
+}
+
+const MANIFEST_FORMAT = 2;
+/** Kept in the folder on the server, never in a ZIP or a download (staff accounts) */
+const SERVER_ONLY_DIR = 'server_only';
+
+const dayFolderOf = (dateStr: string) => path.join(getBackupRootDir(), `backup_${dateStr}`);
+const zipFileOf = (dateStr: string) => path.join(getBackupRootDir(), `backup_${dateStr}.zip`);
+const manifestFileOf = (dateStr: string) => path.join(dayFolderOf(dateStr), 'manifest.json');
+
+async function readJson<T>(file: string): Promise<T | null> {
+  try {
+    return JSON.parse(await fsp.readFile(file, 'utf-8')) as T;
+  } catch {
+    return null;
+  }
+}
+
+/** Never leaves a half-written file behind: the next run reads these files back. */
+async function writeFileSafely(file: string, text: string): Promise<void> {
+  const tmp = `${file}.tmp`;
+  await fsp.writeFile(tmp, text, 'utf-8');
+  await fsp.rename(tmp, file);
+}
+
+/** Records already in a day's folder. A damaged file is set aside instead of being overwritten. */
+async function readSavedList<T>(file: string): Promise<T[]> {
+  let text: string;
+  try {
+    text = await fsp.readFile(file, 'utf-8');
+  } catch {
+    return [];
+  }
+  try {
+    const list = JSON.parse(text);
+    return Array.isArray(list) ? list : [];
+  } catch (err) {
+    logger.error('BACKUP', `Could not read ${path.basename(file)}; it was kept as a .damaged file`, err);
+    await fsp.rename(file, `${file}.damaged`).catch(() => {});
+    return [];
+  }
+}
+
+/**
+ * Copies a file unless the backup already has it (same size, not older). `twin` is the same file in
+ * another day's backup: it is linked instead of stored a second time. Returns the size, or -1 when
+ * the file does not exist anywhere.
+ */
+async function keepCopy(source: string, target: string, twin?: string): Promise<{ bytes: number; copied: boolean }> {
+  const from = await fsp.stat(source).catch(() => null);
+  const have = await fsp.stat(target).catch(() => null);
+  if (!from) return { bytes: have ? have.size : -1, copied: false };
+  // Two seconds of tolerance: some file systems store the time that coarsely
+  const isSame = (s: fs.Stats | null) => s !== null && s.size === from.size && s.mtimeMs >= from.mtimeMs - 2000;
+  if (isSame(have)) return { bytes: from.size, copied: false };
+  // Removed first, never written into: the old file may be shared with another day's backup
+  if (have) await fsp.rm(target, { force: true });
+  await fsp.mkdir(path.dirname(target), { recursive: true });
+  if (twin && isSame(await fsp.stat(twin).catch(() => null))) {
+    try {
+      await fsp.link(twin, target);
+      return { bytes: from.size, copied: true };
+    } catch {}
+  }
+  await fsp.copyFile(source, target);
+  return { bytes: from.size, copied: true };
+}
+
+/** Copies a whole folder with keepCopy(). */
+async function keepFolderCopy(source: string, target: string, twin?: string): Promise<void> {
+  const entries = await fsp.readdir(source, { withFileTypes: true }).catch(() => []);
+  for (const entry of entries) {
+    const from = path.join(source, entry.name);
+    const to = path.join(target, entry.name);
+    const same = twin ? path.join(twin, entry.name) : undefined;
+    if (entry.isDirectory()) await keepFolderCopy(from, to, same);
+    else await keepCopy(from, to, same);
+  }
+}
+
+/** Copies the day's pictures that the backup does not have yet and lists them for the Backup page. */
+async function savePhotos(dayFolder: string, dateStr: string, inspections: InspectionRecord[]) {
+  const catalog: Record<string, unknown>[] = [];
+  const uploadsRoot = path.resolve(UPLOADS_DIR);
+  let copied = 0;
+  let missing = 0;
+
+  for (const photo of dayPhotos(dateStr, inspections)) {
+    const target = path.join(dayFolder, ...photo.target.split('/'));
+    let size = -1;
+    try {
+      if (photo.url.startsWith('data:')) {
+        const data = Buffer.from(photo.url.slice(photo.url.indexOf(',') + 1), 'base64');
+        const have = await fsp.stat(target).catch(() => null);
+        if (have?.size !== data.length) {
+          await fsp.mkdir(path.dirname(target), { recursive: true });
+          await fsp.writeFile(target, data);
+          copied++;
+        }
+        size = data.length;
+      } else {
+        const source = path.resolve(WRITABLE_ROOT, photo.url.replace(/^\/+/, ''));
+        if (!source.startsWith(uploadsRoot + path.sep)) continue;
+        const kept = await keepCopy(source, target);
+        size = kept.bytes;
+        if (kept.copied) copied++;
+      }
+    } catch (err) {
+      logger.error('BACKUP', `Could not save photo ${photo.target}:`, err);
+    }
+    if (size < 0) {
+      missing++;
+      continue;
+    }
+    if (!photo.listed) continue;
+    const { inspection } = photo;
+    catalog.push({
+      fileName: path.basename(photo.target),
+      filePath: photo.target,
+      relativePath: photo.target,
+      photoUrl: `/api/backup/photos/${dateStr}/${photo.target}`,
+      fileSizeKb: Math.round(size / 1024),
+      vehicleNo: inspection.vehicleNo,
+      driverName: inspection.driverName,
+      driverId: inspection.driverId,
+      inspectionId: inspection.id,
+      itemId: photo.itemId,
+      itemTitle: photo.itemTitle,
+      caption: photo.caption,
+      timestamp: photo.timestamp,
+    });
+  }
+  return { catalog, copied, missing };
+}
+
+/** The live data files next to the records: accounts, checklist, email reports, maintenance, ... */
+async function saveSystemFiles(dayFolder: string, previousDayFolder: string | null): Promise<void> {
+  await fsp.copyFile(path.join(DATA_DIR, 'fleet_store.json'), path.join(dayFolder, 'fleet_store_snapshot.json'));
+  const skip = new Set(['fleet_store.json', 'geocode_cache.json', 'rbac_store.json']);
+  for (const name of await fsp.readdir(DATA_DIR)) {
+    if (name.endsWith('.json') && !skip.has(name)) await fsp.copyFile(path.join(DATA_DIR, name), path.join(dayFolder, name));
+  }
+  const accounts = path.join(DATA_DIR, 'rbac_store.json');
+  if (await pathExists(accounts)) {
+    await fsp.mkdir(path.join(dayFolder, SERVER_ONLY_DIR), { recursive: true });
+    await fsp.copyFile(accounts, path.join(dayFolder, SERVER_ONLY_DIR, 'rbac_store.json'));
+  }
+  // Maintenance attachments (quotations, reports, before / after photos) and the checklist's sample photos
+  const folders: [string, string][] = [
+    [path.join(UPLOADS_DIR, 'maintenance'), 'maintenance_files'],
+    [path.join(process.cwd(), 'public', 'sample-photos', 'cms'), 'checklist_sample_photos'],
+  ];
+  for (const [source, name] of folders) {
+    await keepFolderCopy(source, path.join(dayFolder, name), previousDayFolder ? path.join(previousDayFolder, name) : undefined);
+  }
+}
+
+function summaryOf(dateStr: string, reason: string, dayFolder: string, inspections: InspectionRecord[], auditLogs: AuditLog[], photos: number): string {
+  return [
+    '================================================================================',
+    `FLEET PRE-TRIP INSPECTION SYSTEM - DAILY DATE BACKUP: ${dateStr}`,
+    '================================================================================',
+    `Backup Created: ${klDateTimeSeconds(new Date())} (UTC+8)`,
+    `Trigger Reason: ${reason}`,
+    `Storage Location: ${dayFolder}`,
+    '',
+    '--- 1. INSPECTION RECORDS ---',
+    `Total Inspections Conducted on ${dateStr}: ${inspections.length}`,
+    `Passed: ${inspections.filter((i) => i.overallResult === 'Pass').length}`,
+    `Defects / Grounded: ${inspections.filter((i) => i.overallResult === 'Fail').length}`,
+    `JSON File: inspections_${dateStr}.json`,
+    `Excel/CSV File: inspections_${dateStr}.csv`,
+    '',
+    '--- 2. SECURITY AUDIT LOGS ---',
+    `Total Audit Trail Events Logged on ${dateStr}: ${auditLogs.length}`,
+    `JSON File: audit_logs_${dateStr}.json`,
+    `Excel/CSV File: audit_logs_${dateStr}.csv`,
+    '',
+    '--- 3. PHOTO EVIDENCE ARCHIVE (BY VEHICLE) ---',
+    `Total Checkpoint Photos Backed Up: ${photos} image files`,
+    `  upload/${dateStr}/[NUMBER_PLATE]/ (every photo once, under the name it has in the system)`,
+    `Photo Index Catalog: photos_catalog.json`,
+    '',
+    '--- 4. FULL SYSTEM RESTORE SNAPSHOT ---',
+    `Snapshot File: fleet_store_snapshot.json (contains full fleet & driver registry)`,
+    'The other .json files hold the settings, checklist, routes, email reports and maintenance data.',
+    '',
+    '--- 5. RETENTION POLICY ---',
+    'Automatic rolling retention archives. Backups preserved for 90 days.',
+    '================================================================================',
+  ].join('\n');
+}
+
+interface DayData {
+  inspections: InspectionRecord[];
+  auditLogs: AuditLog[];
+}
+
+/** Live records by Malaysia date, in one pass. */
+async function groupByDay(inspections: InspectionRecord[], auditLogs: AuditLog[]): Promise<Map<string, DayData>> {
+  const days = new Map<string, DayData>();
+  const dayOf = (timestamp?: string) => {
+    const key = timestamp ? klDateKey(timestamp) : '';
+    if (!key) return null;
+    if (!days.has(key)) days.set(key, { inspections: [], auditLogs: [] });
+    return days.get(key)!;
+  };
+  for (let i = 0; i < inspections.length; i++) {
+    if (i % 1000 === 999) await yieldToEventLoop();
+    dayOf(inspections[i].timestamp)?.inspections.push(inspections[i]);
+  }
+  await yieldToEventLoop();
+  for (const log of auditLogs) dayOf(log.timestamp)?.auditLogs.push(log);
+  return days;
+}
+
+/** Brings one day's folder up to date. Only new or changed records and photos are written. */
+async function saveDay(
+  dateStr: string,
+  live: DayData,
+  ctx: { today: string; storeStamp: string; reason: string; previousDayFolder: string | null }
+): Promise<{ photos: number; copied: number }> {
+  const dayFolder = dayFolderOf(dateStr);
+  const manifestFile = manifestFileOf(dateStr);
+  const manifest = await readJson<DayManifest>(manifestFile);
+  const isToday = dateStr === ctx.today;
+
+  const sourceHash = crypto
+    .createHash('sha1')
+    .update(JSON.stringify(live.inspections))
+    .update('|')
+    .update(JSON.stringify(live.auditLogs))
+    .digest('hex');
+  // Folders made before format 2 keep this same fingerprint in contentHash
+  const recordsUnchanged = manifest !== null && (manifest.sourceHash || manifest.contentHash) === sourceHash;
+  if (recordsUnchanged && (!isToday || manifest.storeStamp === ctx.storeStamp)) {
+    return { photos: Number(manifest.photosCount) || 0, copied: 0 };
+  }
+
+  await fsp.mkdir(dayFolder, { recursive: true });
+  const inspectionsFile = path.join(dayFolder, `inspections_${dateStr}.json`);
+  const auditFile = path.join(dayFolder, `audit_logs_${dateStr}.json`);
+  const next: DayManifest = {
+    ...(manifest || { contentHash: '', inspectionsCount: 0, auditLogsCount: 0, photosCount: 0, folderSizeKb: 0 }),
+    backupDate: dateStr,
+    sourceHash,
+    timestamp: new Date().toISOString(),
+    triggerReason: ctx.reason,
+    platform: process.platform,
+    backupRootDir: getBackupRootDir(),
+  };
+  let copied = 0;
+
+  if (!recordsUnchanged) {
+    const savedInspections = await readSavedList<InspectionRecord>(inspectionsFile);
+    await yieldToEventLoop();
+    const savedLogs = await readSavedList<AuditLog>(auditFile);
+    const inspections = mergeInspections(savedInspections, live.inspections);
+    const auditLogs = mergeAuditLogs(savedLogs, live.auditLogs);
+    const contentHash = await contentHashOf(inspections, auditLogs);
+    const savedHash = manifest?.format === MANIFEST_FORMAT ? manifest.contentHash : manifest ? await contentHashOf(savedInspections, savedLogs) : '';
+
+    // The same records in another order, or fewer because the live system let go of old ones: nothing to write
+    if (contentHash !== savedHash || manifest?.missingPhotos) {
+      await writeFileSafely(inspectionsFile, JSON.stringify(inspections, null, 2));
+      await yieldToEventLoop();
+      await writeFileSafely(path.join(dayFolder, `inspections_${dateStr}.csv`), generateInspectionsCsv(inspections));
+      await writeFileSafely(auditFile, JSON.stringify(auditLogs, null, 2));
+      await writeFileSafely(path.join(dayFolder, `audit_logs_${dateStr}.csv`), generateAuditLogsCsv(auditLogs));
+
+      const photos = await savePhotos(dayFolder, dateStr, inspections);
+      copied = photos.copied;
+      await writeFileSafely(path.join(dayFolder, 'photos_catalog.json'), JSON.stringify(photos.catalog, null, 2));
+      await writeFileSafely(path.join(dayFolder, 'SUMMARY.txt'), summaryOf(dateStr, ctx.reason, dayFolder, inspections, auditLogs, photos.catalog.length));
+
+      next.format = MANIFEST_FORMAT;
+      next.contentHash = contentHash;
+      next.inspectionsCount = inspections.length;
+      next.auditLogsCount = auditLogs.length;
+      next.photosCount = photos.catalog.length;
+      next.missingPhotos = photos.missing || undefined;
+      next.folderSizeKb = Math.round((await getDirectorySizeBytes(dayFolder)) / 1024);
+      // A photo that is still being written: look again next time (only worth it for a recent day)
+      if (photos.missing > 0 && Date.now() - new Date(`${dateStr}T00:00:00+08:00`).getTime() < 2 * 86_400_000) next.sourceHash = '';
+      if (photos.missing > 0) logger.warn('BACKUP', `${photos.missing} photo(s) of ${dateStr} are not on the server`);
+    } else if (manifest && manifest.format !== MANIFEST_FORMAT) {
+      // Checked and complete, so its ZIP is up to date as well
+      next.format = MANIFEST_FORMAT;
+      next.contentHash = contentHash;
+      next.zipHash = contentHash;
+    }
+  }
+
+  if (isToday || !(await pathExists(path.join(dayFolder, 'fleet_store_snapshot.json')))) {
+    try {
+      await saveSystemFiles(dayFolder, ctx.previousDayFolder);
+      next.storeStamp = ctx.storeStamp;
+    } catch (err) {
+      logger.error('BACKUP', 'Could not copy the system files:', err);
+    }
+  }
+
+  await writeFileSafely(manifestFile, JSON.stringify(next, null, 2));
+  return { photos: next.photosCount, copied };
+}
+
+/** Files of a day's folder that belong in its ZIP: each photo once, and no staff accounts. */
+export async function dayZipSources(dateStr: string): Promise<ZipSource[]> {
+  const dayFolder = dayFolderOf(dateStr);
+  const files: string[] = [];
+  const walk = async (rel: string): Promise<void> => {
+    const entries = await fsp.readdir(path.join(dayFolder, rel), { withFileTypes: true }).catch(() => []);
+    for (const entry of entries) {
+      const name = rel ? `${rel}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) await walk(name);
+      else if (!entry.name.endsWith('.tmp')) files.push(name);
+    }
+  };
+  await walk('');
+
+  const present = new Set(files);
+  const hasUploadFolder = files.some((f) => f.startsWith('upload/'));
+  // Folders made before format 2 hold each photo under two names, twice. The name its record
+  // points to is the one a restore needs.
+  const wanted = new Set(dayPhotos(dateStr, await readSavedList<InspectionRecord>(path.join(dayFolder, `inspections_${dateStr}.json`))).map((p) => p.target));
+  const folderOf = (f: string) => f.slice(0, f.lastIndexOf('/'));
+  const incomplete = new Set([...wanted].filter((t) => !present.has(t)).map(folderOf));
+  const wantedFolders = new Set([...wanted].map(folderOf));
+  const isSpareName = (f: string) => f.startsWith('upload/') && wantedFolders.has(folderOf(f)) && !incomplete.has(folderOf(f)) && !wanted.has(f);
+
+  return files
+    .filter((f) => !f.startsWith(`${SERVER_ONLY_DIR}/`))
+    .filter((f) => !(hasUploadFolder && f.startsWith('photos/')))
+    .filter((f) => !isSpareName(f))
+    .sort((a, b) => Number(a.includes('/')) - Number(b.includes('/')) || (a < b ? -1 : 1))
+    .map((name) => ({ name, file: path.join(dayFolder, ...name.split('/')) }));
+}
+
+/** The ZIP file of a day when it exists and holds the latest records, otherwise null. */
+export async function currentZipOf(dateStr: string): Promise<string | null> {
+  const zipFile = zipFileOf(dateStr);
+  if (!(await pathExists(zipFile))) return null;
+  const manifest = await readJson<DayManifest>(manifestFileOf(dateStr));
+  return manifest?.format === MANIFEST_FORMAT && manifest.zipHash !== manifest.contentHash ? null : zipFile;
+}
+
+/**
+ * A day's ZIP is made once, after the day is over: a missing one at the next quiet moment, one that
+ * is out of date (an old inspection was reviewed) at night. Until then a download is put together
+ * from the folder on the spot, so it is never out of date.
+ */
+async function buildFinishedZips(today: string): Promise<void> {
+  for (const name of await fsp.readdir(getBackupRootDir())) {
+    const dateStr = /^backup_(\d{4}-\d{2}-\d{2})$/.exec(name)?.[1];
+    if (!dateStr || dateStr >= today) continue;
+    if (isPeakHours()) return;
+    const manifest = await readJson<DayManifest>(manifestFileOf(dateStr));
+    if (!manifest) continue;
+    if ((await pathExists(zipFileOf(dateStr))) && ((await currentZipOf(dateStr)) || !isQuietNight())) continue;
+    try {
+      const { contentHash } = manifest;
+      await writeZip(await dayZipSources(dateStr), zipFileOf(dateStr));
+      await writeFileSafely(manifestFileOf(dateStr), JSON.stringify({ ...manifest, zipHash: contentHash }, null, 2));
+    } catch (err) {
+      logger.warn('BACKUP', `Could not build the ZIP of ${dateStr}:`, err);
+    }
+  }
+}
+
 let backupInFlight: Promise<DailyBackupResult> | null = null;
 
 /**
- * Runs the daily backup without blocking the event loop (all disk I/O is async and
- * yields between units of work), only one run at a time, and only for dates whose
- * data actually changed since the last backup.
+ * Brings the backup up to date without holding up the server: every read and write is
+ * asynchronous, one file at a time, only for the days that changed, and only one run at a time.
  */
 export function performDailyBackup(reason: string = 'scheduled'): Promise<DailyBackupResult> {
   if (backupInFlight) return backupInFlight;
@@ -249,399 +636,47 @@ export function performDailyBackup(reason: string = 'scheduled'): Promise<DailyB
   return backupInFlight;
 }
 
-async function runDailyBackup(reason: string): Promise<DailyBackupResult> {
-  const rootDir = getBackupRootDir();
-  const storeSource = path.join(DATA_DIR, 'fleet_store.json');
+const MANUAL_REASON = 'manual_admin_trigger';
 
-  if (!(await pathExists(storeSource))) {
-    return {
-      success: false,
-      backupRootDir: rootDir,
-      backedUpDates: [],
-      retainedDays: [],
-      purgedDays: [],
-      totalPhotosSaved: 0,
-      error: 'Source data/fleet_store.json not found yet',
-    };
-  }
+async function runDailyBackup(reason: string): Promise<DailyBackupResult> {
+  const startedAt = Date.now();
+  const rootDir = getBackupRootDir();
+  const failed = (error: string): DailyBackupResult => ({
+    success: false, backupRootDir: rootDir, backedUpDates: [], retainedDays: [], purgedDays: [], totalPhotosSaved: 0, error,
+  });
+
+  const store = await fsp.stat(path.join(DATA_DIR, 'fleet_store.json')).catch(() => null);
+  if (!store) return failed('Source data/fleet_store.json not found yet');
 
   try {
-    const storeRaw = await fsp.readFile(storeSource, 'utf-8');
-    const storeData = JSON.parse(storeRaw);
-    const inspections: InspectionRecord[] = storeData.inspections || [];
-    const auditLogs: AuditLog[] = storeData.auditLogs || [];
+    const { getBackupSource } = await import('./storage');
+    const source = getBackupSource();
+    const todayStr = klDateKey();
+    const days = await groupByDay(source.inspections, source.auditLogs);
+    if (!days.has(todayStr)) days.set(todayStr, { inspections: [], auditLogs: [] });
 
-    const todayStr = klDateKey(); // YYYY-MM-DD (Malaysia time)
-
-    // Collect all dates that exist in current data, ensuring today is included
-    const allDatesSet = new Set<string>();
-    allDatesSet.add(todayStr);
-    inspections.forEach((i) => {
-      const key = i.timestamp ? klDateKey(i.timestamp) : '';
-      if (key) {
-        allDatesSet.add(key);
-      }
-    });
-    auditLogs.forEach((l) => {
-      const key = l.timestamp ? klDateKey(l.timestamp) : '';
-      if (key) {
-        allDatesSet.add(key);
-      }
-    });
-
-    const datesToBackup = Array.from(allDatesSet).sort();
     const backedUpDates: string[] = [];
     let totalPhotosSaved = 0;
+    let photosCopied = 0;
 
-    const storeHash = crypto.createHash('sha1').update(storeRaw).digest('hex');
-
-    for (const dateStr of datesToBackup) {
+    for (const dateStr of Array.from(days.keys()).sort()) {
       await yieldToEventLoop();
-
-      const dayFolder = path.join(rootDir, `backup_${dateStr}`);
-
-      // Filter inspection records and audit logs for this specific date
-      const dateInspections = inspections.filter((i) => klDateKey(i.timestamp) === dateStr);
-      const dateAuditLogs = auditLogs.filter((l) => klDateKey(l.timestamp) === dateStr);
-
-      // Incremental backup: skip dates whose data is unchanged since the last backup.
-      // Today's fingerprint also covers the full store, so today's disaster-recovery
-      // snapshot is refreshed whenever anything (vehicles, drivers, ...) changes.
-      const contentHash = crypto
-        .createHash('sha1')
-        .update(JSON.stringify(dateInspections))
-        .update('|')
-        .update(JSON.stringify(dateAuditLogs))
-        .update(dateStr === todayStr ? `|${storeHash}` : '')
-        .digest('hex');
-      const manifestFile = path.join(dayFolder, 'manifest.json');
-      const zipFile = path.join(rootDir, `backup_${dateStr}.zip`);
-      if ((await pathExists(manifestFile)) && (await pathExists(zipFile))) {
-        try {
-          const prev = JSON.parse(await fsp.readFile(manifestFile, 'utf-8'));
-          if (prev.contentHash === contentHash) {
-            totalPhotosSaved += Number(prev.photosCount) || 0;
-            backedUpDates.push(dateStr);
-            continue;
-          }
-        } catch {}
-      }
-
-      if (!(await pathExists(dayFolder))) {
-        await fsp.mkdir(dayFolder, { recursive: true });
-      }
-
-      // 1. Save Inspection Records for this date (JSON & CSV)
-      const inspJsonFile = path.join(dayFolder, `inspections_${dateStr}.json`);
-      await fsp.writeFile(inspJsonFile, JSON.stringify(dateInspections, null, 2), 'utf-8');
-
-      const inspCsvFile = path.join(dayFolder, `inspections_${dateStr}.csv`);
-      await fsp.writeFile(inspCsvFile, generateInspectionsCsv(dateInspections), 'utf-8');
-
-      // 2. Save Audit Logs for this date (JSON & CSV)
-      const auditJsonFile = path.join(dayFolder, `audit_logs_${dateStr}.json`);
-      await fsp.writeFile(auditJsonFile, JSON.stringify(dateAuditLogs, null, 2), 'utf-8');
-
-      const auditCsvFile = path.join(dayFolder, `audit_logs_${dateStr}.csv`);
-      await fsp.writeFile(auditCsvFile, generateAuditLogsCsv(dateAuditLogs), 'utf-8');
-
-      // 3. Extract & Backup ALL Photos for this date organized cleanly as:
-      // upload/[date]/[number_plate]/01_Tires_Wheels.jpg ... 10_Fluids_Powertrain.jpg
-      const standardTitles: Record<string, { code: number; title: string }> = {
-        tires_wheels: { code: 1, title: 'Tires_Wheels' },
-        brake_system: { code: 2, title: 'Brake_System' },
-        lights_indicators: { code: 3, title: 'Lights_Indicators' },
-        steering_handling: { code: 4, title: 'Steering_Handling' },
-        radiator_coolant: { code: 5, title: 'Radiator_Coolant' },
-        mirrors_wipers: { code: 5, title: 'Radiator_Coolant' }, // Legacy alias
-        dashboard_warnings: { code: 6, title: 'Dashboard_Warnings' },
-        emergency_equipment: { code: 7, title: 'Emergency_Equipment' },
-        body_passenger_doors: { code: 8, title: 'Cargo_Body' },
-        diesel_fuel_cap: { code: 9, title: 'Diesel_Fuel_Cap' },
-        hvac_ventilation: { code: 9, title: 'Diesel_Fuel_Cap' }, // Legacy alias
-        fluids_powertrain: { code: 10, title: 'Fluids_Powertrain' },
-      };
-
-      // Track filenames used per vehicle plate directory so NO photo overwrites another (Fix: saves all 5 tyres, 4 body sides, etc.)
-      const plateUsedNames = new Map<string, Set<string>>();
-
-      const getUniqueFileName = (
-        cleanPlate: string,
-        code: number,
-        title?: string,
-        photo?: any,
-        photoIdx?: number
-      ): string => {
-        if (!plateUsedNames.has(cleanPlate)) {
-          plateUsedNames.set(cleanPlate, new Set<string>());
-        }
-        const usedSet = plateUsedNames.get(cleanPlate)!;
-
-        const codePrefix = String(code).padStart(2, '0');
-        const cleanTitle = (title || `Item_${code}`)
-          .replace(/^[0-9]+\.\s*/, '')
-          .replace(/[^a-zA-Z0-9]/g, '_')
-          .replace(/_+/g, '_')
-          .replace(/^_|_$/g, '');
-
-        let slotSuffix = '';
-        if (photo?.slotName) {
-          const cleanSlot = photo.slotName
-            .replace(/[^a-zA-Z0-9]/g, '_')
-            .replace(/_+/g, '_')
-            .replace(/^_|_$/g, '');
-          const slotNum = typeof photo.slotIndex === 'number' ? `_Slot${photo.slotIndex + 1}` : '';
-          slotSuffix = `${slotNum}_${cleanSlot}`;
-        } else if (typeof photo?.slotIndex === 'number') {
-          slotSuffix = `_Slot${photo.slotIndex + 1}`;
-        } else if (photo?.isDefect) {
-          slotSuffix = `_Defect`;
-        }
-
-        let baseCandidate = `${codePrefix}_${cleanTitle}${slotSuffix}`;
-        let candidate = `${baseCandidate}.jpg`;
-
-        let counter = 2;
-        while (usedSet.has(candidate)) {
-          candidate = `${baseCandidate}_${counter}.jpg`;
-          counter++;
-        }
-
-        usedSet.add(candidate);
-        return candidate;
-      };
-
-      const photosCatalog: Array<{
-        fileName: string;
-        filePath: string;
-        relativePath: string;
-        photoUrl: string;
-        fileSizeKb: number;
-        vehicleNo: string;
-        driverName: string;
-        driverId: string;
-        inspectionId: string;
-        itemId: string;
-        itemTitle: string;
-        caption?: string;
-        timestamp?: string;
-      }> = [];
-
-      for (const insp of dateInspections) {
-        await yieldToEventLoop();
-        const cleanPlate = (insp.vehicleNo || 'VEHICLE').trim().toUpperCase().replace(/[^a-zA-Z0-9]/g, '_');
-
-        // Create organized directories: upload/date/number_plate AND photos/number_plate
-        const uploadPlateDir = path.join(dayFolder, 'upload', dateStr, cleanPlate);
-        const photosPlateDir = path.join(dayFolder, 'photos', cleanPlate);
-        await fsp.mkdir(uploadPlateDir, { recursive: true });
-        await fsp.mkdir(photosPlateDir, { recursive: true });
-
-        // Helper to extract buffer from either base64 or local uploads path
-        const extractBuffer = async (photoUrl: string): Promise<Buffer | null> => {
-          if (!photoUrl) return null;
-          if (photoUrl.startsWith('data:image/')) {
-            try {
-              const base64Data = photoUrl.replace(/^data:image\/[a-zA-Z]+;base64,/, '');
-              return Buffer.from(base64Data, 'base64');
-            } catch {
-              return null;
-            }
-          } else if (photoUrl.startsWith('/uploads/')) {
-            const localSrc = path.join(WRITABLE_ROOT, photoUrl.replace(/^\//, ''));
-            try {
-              return await fsp.readFile(localSrc);
-            } catch {
-              return null;
-            }
-          }
-          return null;
-        };
-
-        // 3.1 Save 10 Checkpoint Inspection Photos (Saves ALL photos: 5 tyres, 4 cargo doors, fluids, etc. uniquely)
-        if (Array.isArray(insp.photos)) {
-          for (let idx = 0; idx < insp.photos.length; idx++) {
-            const photo = insp.photos[idx];
-            const itemInfo = photo.itemId ? standardTitles[photo.itemId] : undefined;
-            const code = itemInfo?.code || (idx + 1);
-            const title = itemInfo?.title || photo.itemTitle || `Checkpoint_${code}`;
-            const fileName = getUniqueFileName(cleanPlate, code, title, photo, idx);
-
-            const buffer = await extractBuffer(photo.url);
-            if (buffer) {
-              const uploadDest = path.join(uploadPlateDir, fileName);
-              const photosDest = path.join(photosPlateDir, fileName);
-
-              try {
-                await fsp.writeFile(uploadDest, buffer);
-                await fsp.writeFile(photosDest, buffer);
-
-                // Parity guarantee: if photo.url was a local /uploads/ path with a different basename,
-                // also save a copy under that exact original filename so both old & new URLs resolve perfectly
-                if (photo.url && photo.url.startsWith('/uploads/')) {
-                  const origBase = path.basename(photo.url);
-                  if (origBase && origBase !== fileName) {
-                    try {
-                      await fsp.writeFile(path.join(uploadPlateDir, origBase), buffer);
-                      await fsp.writeFile(path.join(photosPlateDir, origBase), buffer);
-                    } catch {}
-                  }
-                }
-
-                totalPhotosSaved += 1;
-                photosCatalog.push({
-                  fileName,
-                  filePath: `upload/${dateStr}/${cleanPlate}/${fileName}`,
-                  relativePath: `upload/${dateStr}/${cleanPlate}/${fileName}`,
-                  photoUrl: `/api/backup/photos/${dateStr}/${cleanPlate}/${fileName}`,
-                  fileSizeKb: Math.round(buffer.length / 1024),
-                  vehicleNo: insp.vehicleNo,
-                  driverName: insp.driverName,
-                  driverId: insp.driverId,
-                  inspectionId: insp.id,
-                  itemId: photo.itemId || '',
-                  itemTitle: photo.itemTitle || title,
-                  caption: photo.caption,
-                  timestamp: photo.timestamp || insp.timestamp,
-                });
-              } catch (photoErr) {
-                console.error(`[Backup Photo Error] Failed to write ${fileName}:`, photoErr);
-              }
-            }
-          }
-        }
-
-        // 3.2 Save driver signature if present
-        if (insp.signature) {
-          const sigBuffer = await extractBuffer(insp.signature);
-          if (sigBuffer) {
-            try {
-              await fsp.writeFile(path.join(uploadPlateDir, 'signature.png'), sigBuffer);
-              await fsp.writeFile(path.join(photosPlateDir, 'signature.png'), sigBuffer);
-            } catch {}
-          }
-        }
-      }
-
-      // Save photos catalog index
-      await fsp.writeFile(
-        path.join(dayFolder, 'photos_catalog.json'),
-        JSON.stringify(photosCatalog, null, 2),
-        'utf-8'
-      );
-
-      // 4. Save full store snapshot for total disaster recovery
-      const storeSnapshotFile = path.join(dayFolder, 'fleet_store_snapshot.json');
-      await fsp.writeFile(storeSnapshotFile, storeRaw, 'utf-8');
-
-      // 4b. Checklist Manager: published checklist, draft, versions and uploaded sample photos
-      try {
-        const checklistFile = path.join(DATA_DIR, 'checklist_config.json');
-        if (await pathExists(checklistFile)) {
-          await fsp.copyFile(checklistFile, path.join(dayFolder, 'checklist_config.json'));
-        }
-        // Email report settings, holidays and send log
-        const emailFile = path.join(DATA_DIR, 'email_reports.json');
-        if (await pathExists(emailFile)) {
-          await fsp.copyFile(emailFile, path.join(dayFolder, 'email_reports.json'));
-        }
-        // Regions / depots / routes, and Maintenance (jobs, stock, outlets, vendors)
-        for (const name of ['master_regions.json', 'master_depots.json', 'master_routes.json', 'maintenance.json', 'truck_status.json', 'inspection_limits.json']) {
-          const f = path.join(DATA_DIR, name);
-          if (await pathExists(f)) await fsp.copyFile(f, path.join(dayFolder, name));
-        }
-        // Maintenance attachments: quotations, reports, before / after photos
-        const maintUploads = path.join(UPLOADS_DIR, 'maintenance');
-        if (await pathExists(maintUploads)) {
-          await fsp.cp(maintUploads, path.join(dayFolder, 'maintenance_files'), { recursive: true });
-        }
-        const samplePhotoDir = path.join(process.cwd(), 'public', 'sample-photos', 'cms');
-        if (await pathExists(samplePhotoDir)) {
-          await fsp.cp(samplePhotoDir, path.join(dayFolder, 'checklist_sample_photos'), { recursive: true });
-        }
-      } catch (checklistErr) {
-        console.error('[Backup] Could not copy the checklist configuration:', checklistErr);
-      }
-
-      // 5. Create human-readable summary text file
-      const summaryText = [
-        '================================================================================',
-        `FLEET PRE-TRIP INSPECTION SYSTEM - DAILY DATE BACKUP: ${dateStr}`,
-        '================================================================================',
-        `Backup Created: ${klDateTimeSeconds(new Date())} (UTC+8)`,
-        `Trigger Reason: ${reason}`,
-        `Storage Location: ${dayFolder}`,
-        '',
-        '--- 1. INSPECTION RECORDS ---',
-        `Total Inspections Conducted on ${dateStr}: ${dateInspections.length}`,
-        `Passed: ${dateInspections.filter((i) => i.overallResult === 'Pass').length}`,
-        `Defects / Grounded: ${dateInspections.filter((i) => i.overallResult === 'Fail').length}`,
-        `JSON File: inspections_${dateStr}.json`,
-        `Excel/CSV File: inspections_${dateStr}.csv`,
-        '',
-        '--- 2. SECURITY AUDIT LOGS ---',
-        `Total Audit Trail Events Logged on ${dateStr}: ${dateAuditLogs.length}`,
-        `JSON File: audit_logs_${dateStr}.json`,
-        `Excel/CSV File: audit_logs_${dateStr}.csv`,
-        '',
-        '--- 3. PHOTO EVIDENCE ARCHIVE (HIERARCHICAL BY VEHICLE) ---',
-        `Total Checkpoint Photos Backed Up: ${photosCatalog.length} image files`,
-        `Directory Hierarchy:`,
-        `  upload/${dateStr}/[NUMBER_PLATE]/ (10 Checkpoint Inspection Photos per Truck)`,
-        `  photos/[NUMBER_PLATE]/ (10 Checkpoint Inspection Photos per Truck)`,
-        `Example:`,
-        `  upload/${dateStr}/VFH2715/01_Tires_Wheels.jpg`,
-        `  upload/${dateStr}/VFH2715/02_Brake_System.jpg`,
-        `  ...`,
-        `  upload/${dateStr}/VFH2715/10_Fluids_Powertrain.jpg`,
-        `Photo Index Catalog: photos_catalog.json`,
-        '',
-        '--- 4. FULL SYSTEM RESTORE SNAPSHOT ---',
-        `Snapshot File: fleet_store_snapshot.json (contains full fleet & driver registry)`,
-        '',
-        '--- 5. RETENTION POLICY ---',
-        'Automatic rolling retention archives. Backups preserved for 90 days.',
-        '================================================================================',
-      ].join('\n');
-
-      await fsp.writeFile(path.join(dayFolder, 'SUMMARY.txt'), summaryText, 'utf-8');
-
-      // 6. Write manifest
-      const dirSizeBytes = await getDirectorySizeBytes(dayFolder);
-      const manifest = {
-        backupDate: dateStr,
-        contentHash,
-        timestamp: new Date().toISOString(),
-        inspectionsCount: dateInspections.length,
-        auditLogsCount: dateAuditLogs.length,
-        photosCount: photosCatalog.length,
-        folderSizeKb: Math.round(dirSizeBytes / 1024),
-        triggerReason: reason,
-        platform: process.platform,
-        backupRootDir: rootDir,
-      };
-      await fsp.writeFile(manifestFile, JSON.stringify(manifest, null, 2), 'utf-8');
-
-      // 7. Create ZIP archive for easy single-click download (if adm-zip is installed)
-      const AdmZipClass = getAdmZip();
-      if (AdmZipClass) {
-        try {
-          await yieldToEventLoop();
-          const zip = new AdmZipClass();
-          zip.addLocalFolder(dayFolder);
-          // Write to a temp file then rename so a crash never leaves a half-written zip
-          const zipTmp = `${zipFile}.tmp`;
-          await zip.writeZipPromise(zipTmp);
-          await fsp.rename(zipTmp, zipFile);
-        } catch (zipErr) {
-          console.warn(`[Backup Zip Warning] Failed to build zip for ${dateStr}:`, zipErr);
-        }
-      }
-
+      if (reason !== MANUAL_REASON && isPeakHours()) break; // the drivers come first; the rest follows later
+      const earlier = (await fsp.readdir(rootDir)).filter((n) => /^backup_\d{4}-\d{2}-\d{2}$/.test(n) && n < `backup_${dateStr}`).sort();
+      const result = await saveDay(dateStr, days.get(dateStr)!, {
+        today: todayStr,
+        storeStamp: `${Math.round(store.mtimeMs)}:${store.size}`,
+        reason,
+        previousDayFolder: earlier.length > 0 ? path.join(rootDir, earlier[earlier.length - 1]) : null,
+      });
+      totalPhotosSaved += result.photos;
+      photosCopied += result.copied;
       backedUpDates.push(dateStr);
     }
 
-    // 8. Enforce 90-Day Retention Policy:
+    if (reason !== MANUAL_REASON) await buildFinishedZips(todayStr);
+
+    // Enforce 90-Day Retention Policy:
     // Scan all backup_YYYY-MM-DD folders, sort chronologically, and purge any older than the 90 latest days (Day 91 auto-purged)
     const allEntries = await fsp.readdir(rootDir);
     const dayFolders = allEntries
@@ -679,15 +714,10 @@ async function runDailyBackup(reason: string): Promise<DailyBackupResult> {
     // per archive instead of walking every photo and snapshot again.
     let totalBackupBytes = 0;
     for (const folderName of retainedDays) {
-      const folderPath = path.join(rootDir, folderName);
-      const manifestPath = path.join(folderPath, 'manifest.json');
+      const manifest = await readJson<DayManifest>(path.join(rootDir, folderName, 'manifest.json'));
+      totalBackupBytes += Math.max(0, Number(manifest?.folderSizeKb) || 0) * 1024;
       try {
-        const manifest = JSON.parse(await fsp.readFile(manifestPath, 'utf-8'));
-        totalBackupBytes += Math.max(0, Number(manifest.folderSizeKb) || 0) * 1024;
-      } catch {}
-      const zipPath = path.join(rootDir, `${folderName}.zip`);
-      try {
-        totalBackupBytes += (await fsp.stat(zipPath)).size;
+        totalBackupBytes += (await fsp.stat(path.join(rootDir, `${folderName}.zip`))).size;
       } catch {}
     }
     lastBackupSizeKb = Math.round(totalBackupBytes / 1024);
@@ -695,7 +725,7 @@ async function runDailyBackup(reason: string): Promise<DailyBackupResult> {
 
     logger.info(
       'BACKUP',
-      `Completed date-organized backup to ${rootDir}. Retained ${retainedDays.length} day(s), purged ${purgedDays.length} day(s), total photos saved: ${totalPhotosSaved}.`
+      `Completed date-organized backup to ${rootDir} in ${((Date.now() - startedAt) / 1000).toFixed(1)} s. ${photosCopied} new photo(s) copied. Retained ${retainedDays.length} day(s), purged ${purgedDays.length} day(s), total photos saved: ${totalPhotosSaved}.`
     );
 
     invalidateBackupStatusCache();
@@ -710,24 +740,14 @@ async function runDailyBackup(reason: string): Promise<DailyBackupResult> {
     };
   } catch (err: any) {
     logger.error('BACKUP', 'Failed to execute daily backup:', err);
-    return {
-      success: false,
-      backupRootDir: rootDir,
-      backedUpDates: [],
-      retainedDays: [],
-      purgedDays: [],
-      totalPhotosSaved: 0,
-      error: err.message,
-    };
+    return failed(err.message);
   }
 }
 
 /**
- * Debounced backup triggered after data mutations.
- * Protects 400-driver morning peak hours (04:00 - 10:00) from heavy ZIP CPU spikes.
+ * Debounced backup triggered after data mutations (not during the morning and evening rush).
  */
 export function scheduleDebouncedBackup(delayMs: number = 300000) {
-  // During peak morning / evening inspection rush, defer CPU-heavy ZIP compression
   if (isPeakHours()) {
     return;
   }
@@ -740,6 +760,7 @@ export function scheduleDebouncedBackup(delayMs: number = 300000) {
     if (isPeakHours()) return;
     performDailyBackup('data_change_auto').catch((err) => logger.error('BACKUP', 'Debounced backup failed:', err));
   }, delayMs);
+  debounceTimer.unref();
 }
 
 /**
@@ -837,7 +858,8 @@ async function buildBackupStatus(): Promise<BackupStatus> {
     backupRootDir: rootDir,
     retentionDays: 90,
     existingDays,
-    lastBackupTime,
+    // After a restart: the newest backup on disk
+    lastBackupTime: lastBackupTime || existingDays.map((d) => d.lastUpdated).sort().pop() || null,
     lastBackupSizeKb,
     totalBackupsRun,
     status: backupInFlight ? 'running' : 'idle',
@@ -847,8 +869,19 @@ async function buildBackupStatus(): Promise<BackupStatus> {
   return result;
 }
 
+const IMAGE_FILE = /\.(jpe?g|png|webp)$/i;
+
+/** "01_Front_Left_Tyre_slot1.jpg" and the older "01_Tires_Wheels_Slot1_Front_Left_Tyre.jpg" → "01#1" */
+function photoSlotKey(fileName: string): string | null {
+  const code = /^(\d{2})_/.exec(fileName)?.[1];
+  const slot = /_slot(\d+)(?=[_.])/i.exec(fileName)?.[1];
+  return code ? `${code}#${slot || ''}` : null;
+}
+
 /**
- * Restores a specific day's data & photos from an uploaded backup ZIP archive
+ * Restores a specific day's data & photos from an uploaded backup ZIP archive.
+ * Nothing that exists is replaced: records the system still has keep their latest review, and only
+ * photos that are gone are put back. Works file by file, so the system stays usable meanwhile.
  */
 export async function restoreFromBackupZip(zipBuffer: Buffer, originalFilename?: string): Promise<{
   success: boolean;
@@ -857,219 +890,117 @@ export async function restoreFromBackupZip(zipBuffer: Buffer, originalFilename?:
   photosRestored: number;
   message: string;
 }> {
-  const AdmZipClass = getAdmZip();
+  const AdmZipClass = await loadAdmZip();
   if (!AdmZipClass) {
     throw new Error('The adm-zip library is not available. Please run "npm install adm-zip" on the server to enable ZIP restore.');
   }
 
-  const zip = new AdmZipClass(zipBuffer);
-  const zipEntries = zip.getEntries();
-  const rootDir = getBackupRootDir();
-  const uploadsDir = UPLOADS_DIR;
-  if (!fs.existsSync(uploadsDir)) {
-    fs.mkdirSync(uploadsDir, { recursive: true });
+  let entries: { name: string; read: () => Buffer }[];
+  try {
+    entries = new AdmZipClass(zipBuffer)
+      .getEntries()
+      .filter((e: any) => !e.isDirectory)
+      .map((e: any) => ({ name: String(e.entryName).replace(/\\/g, '/'), read: () => e.getData() as Buffer }))
+      // Never write outside the folders below, whatever the archive says
+      .filter((e: { name: string }) => !e.name.startsWith('/') && !e.name.includes(':') && !e.name.split('/').includes('..'));
+  } catch {
+    throw new Error('This file is not a valid ZIP archive.');
   }
 
-  // 1. Detect date from filename or entries
-  let backupDate = '';
-  if (originalFilename) {
-    const match = originalFilename.match(/(\d{4}-\d{2}-\d{2})/);
-    if (match) backupDate = match[1];
-  }
-
+  // 1. The day and its records
+  const recordsEntry = entries.find((e) => /(^|\/)inspections_\d{4}-\d{2}-\d{2}\.json$/.test(e.name));
+  const backupDate =
+    /(\d{4}-\d{2}-\d{2})/.exec(recordsEntry?.name || '')?.[1] || /(\d{4}-\d{2}-\d{2})/.exec(originalFilename || '')?.[1] || '';
   let inspectionsList: InspectionRecord[] = [];
-  let photosRestored = 0;
-  interface PhotoEntry {
-    entryName: string;
-    basename: string;
-    data: Buffer;
-    dateStr?: string;
-    cleanPlate?: string;
-    codePrefix?: string;
-  }
-  const photoEntries: PhotoEntry[] = [];
-
-  // 2. Iterate through entries
-  for (const entry of zipEntries) {
-    const entryName = entry.entryName.replace(/\\/g, '/');
-
-    // If inspections JSON file
-    if (entryName.includes('inspections_') && entryName.endsWith('.json')) {
-      try {
-        const content = entry.getData().toString('utf-8');
-        const parsed = JSON.parse(content);
-        if (Array.isArray(parsed)) {
-          inspectionsList = parsed;
-          if (!backupDate) {
-            const dateMatch = entryName.match(/(\d{4}-\d{2}-\d{2})/);
-            if (dateMatch) backupDate = dateMatch[1];
-          }
-        }
-      } catch (err) {
-        console.warn('[Restore] Error parsing inspections json:', err);
-      }
+  const readList = (entry: { read: () => Buffer } | undefined, pick: (json: any) => unknown): any[] => {
+    if (!entry) return [];
+    try {
+      const list = pick(JSON.parse(entry.read().toString('utf-8')));
+      return Array.isArray(list) ? list : [];
+    } catch (err) {
+      console.warn('[Restore] Could not read a file of the archive:', err);
+      return [];
     }
-
-    // If photo file
-    if (
-      !entry.isDirectory &&
-      /\.(jpe?g|png|webp)$/i.test(entryName)
-    ) {
-      try {
-        const basename = path.basename(entryName);
-        const dateMatch = entryName.match(/(\d{4}-\d{2}-\d{2})/);
-        const dateStr = dateMatch ? dateMatch[1] : backupDate;
-        
-        let cleanPlate = '';
-        const plateMatch = entryName.match(/(?:upload\/\d{4}-\d{2}-\d{2}|photos|uploads\/\d{4}-\d{2}-\d{2}|upload|uploads)\/([^\/]+)\/([^\/]+)$/i);
-        if (plateMatch) {
-          cleanPlate = plateMatch[1].trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '_');
-        }
-
-        const codeMatch = basename.match(/^(\d{2})_/);
-        const codePrefix = codeMatch ? codeMatch[1] : undefined;
-
-        const data = entry.getData();
-        photoEntries.push({
-          entryName,
-          basename,
-          data,
-          dateStr,
-          cleanPlate,
-          codePrefix,
-        });
-
-        // Write to primary uploads location
-        const targetDate = dateStr || backupDate || klDateKey();
-        const subPath = cleanPlate ? path.join(targetDate, cleanPlate, basename) : path.join(targetDate, basename);
-        const targetUploadPath = path.join(uploadsDir, subPath);
-        const targetDir = path.dirname(targetUploadPath);
-        if (!fs.existsSync(targetDir)) {
-          fs.mkdirSync(targetDir, { recursive: true });
-        }
-        fs.writeFileSync(targetUploadPath, data);
-        photosRestored++;
-      } catch (photoErr) {
-        console.warn('[Restore] Error extracting photo:', photoErr);
-      }
-    }
-  }
-
+  };
+  inspectionsList = readList(recordsEntry, (json) => json);
   // Fallback: if inspections_*.json not found, check for fleet_store_snapshot.json
   if (inspectionsList.length === 0) {
-    const snapshotEntry = zipEntries.find((e: any) => e.entryName.endsWith('fleet_store_snapshot.json'));
-    if (snapshotEntry) {
+    inspectionsList = readList(entries.find((e) => e.name.endsWith('fleet_store_snapshot.json')), (json) => json?.inspections);
+  }
+
+  const { getInspectionsById, mergeRestoredInspections } = await import('./storage');
+  let photosRestored = 0;
+  const putBack = async (target: string, read: () => Buffer): Promise<boolean> => {
+    if (await pathExists(target)) return false;
+    await fsp.mkdir(path.dirname(target), { recursive: true });
+    await fsp.writeFile(target, read());
+    return true;
+  };
+
+  // 2. Photos, under the date and plate folder they came from
+  const hasUploadFolder = entries.some((e) => /(^|\/)uploads?\/\d{4}-\d{2}-\d{2}\//.test(e.name));
+  const byPlate = new Map<string, { name: string; read: () => Buffer }[]>();
+  for (const entry of entries) {
+    if (!IMAGE_FILE.test(entry.name)) continue;
+    const base = path.posix.basename(entry.name);
+    let target: string | null = null;
+    const dated = /(?:^|\/)uploads?\/(\d{4}-\d{2}-\d{2})\/([^/]+)\/[^/]+$/.exec(entry.name);
+    const plain = /(?:^|\/)(?:photos|uploads?)\/([^/]+)\/[^/]+$/.exec(entry.name);
+    const attachment = /(?:^|\/)maintenance_files\/(.+)$/.exec(entry.name);
+    if (attachment) {
+      target = path.join(UPLOADS_DIR, 'maintenance', ...attachment[1].split('/'));
+    } else if (dated || (plain && !hasUploadFolder)) {
+      const date = dated ? dated[1] : backupDate || klDateKey();
+      const plate = (dated ? dated[2] : plain![1]).trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '_');
+      target = path.join(UPLOADS_DIR, date, plate, base);
+      if (!byPlate.has(plate)) byPlate.set(plate, []);
+      byPlate.get(plate)!.push({ name: base, read: entry.read });
+    }
+    if (!target) continue; // a second copy of the same photos, or the checklist's sample pictures
+    try {
+      if (await putBack(target, entry.read)) photosRestored++;
+    } catch (photoErr) {
+      console.warn('[Restore] Error extracting photo:', photoErr);
+    }
+  }
+
+  // 2.5 Old archives can hold a photo under another name than its record uses. It is put back only
+  // when the checkpoint number and the slot leave no doubt; a missing photo is better than a wrong one.
+  for (const insp of inspectionsList) {
+    const plate = (insp.vehicleNo || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '_');
+    const files = byPlate.get(plate) || byPlate.get(plate.replace(/-/g, '_')) || [];
+    for (const { url } of dayPhotos(backupDate || klDateKey(insp.timestamp), [insp])) {
+      if (!url.startsWith('/uploads/')) continue;
+      const target = path.join(UPLOADS_DIR, ...url.slice('/uploads/'.length).split('/'));
+      if (await pathExists(target)) continue;
+      const wanted = path.posix.basename(url);
+      const key = photoSlotKey(wanted);
+      const candidates = files.filter((f) => f.name.toLowerCase() === wanted.toLowerCase());
+      const match = candidates[0] || (key && files.filter((f) => photoSlotKey(f.name) === key).length === 1 ? files.find((f) => photoSlotKey(f.name) === key) : undefined);
       try {
-        const snap = JSON.parse(snapshotEntry.getData().toString('utf-8'));
-        if (Array.isArray(snap.inspections)) {
-          inspectionsList = snap.inspections;
-        }
+        if (match && (await putBack(target, match.read))) photosRestored++;
       } catch {}
     }
   }
 
-  // 2.5 Cross-reference every inspection record's photo URLs to guarantee they exist on disk at the exact expected path
-  if (inspectionsList.length > 0 && photoEntries.length > 0) {
-    for (const insp of inspectionsList) {
-      const inspDate = (insp.timestamp ? klDateKey(insp.timestamp) : backupDate) || backupDate || klDateKey();
-      const cleanPlate = (insp.vehicleNo || 'FLEET').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '_');
-
-      const ensurePhotoOnDisk = (photoUrl?: string, itemCode?: number | string) => {
-        if (!photoUrl || !photoUrl.startsWith('/uploads/')) return;
-        const subPath = photoUrl.replace(/^\/uploads\//, '');
-        const fullExpectedPath = path.join(uploadsDir, ...subPath.split('/'));
-        if (fs.existsSync(fullExpectedPath)) return;
-
-        const targetBase = path.basename(subPath);
-        const targetCode = String(itemCode || '').padStart(2, '0');
-
-        const isRadiator =
-          targetBase.toLowerCase().includes('radiator') ||
-          targetBase.toLowerCase().includes('coolant') ||
-          targetCode === '05' ||
-          targetCode === '03';
-
-        const isDiesel =
-          targetBase.toLowerCase().includes('diesel') ||
-          targetBase.toLowerCase().includes('fuel') ||
-          targetBase.toLowerCase().includes('cap') ||
-          targetCode === '09' ||
-          targetCode === '07' ||
-          targetCode === '04';
-
-        // Find match in extracted photos
-        const match =
-          photoEntries.find((p) => p.cleanPlate === cleanPlate && p.basename.toLowerCase() === targetBase.toLowerCase()) ||
-          photoEntries.find((p) => p.basename.toLowerCase() === targetBase.toLowerCase()) ||
-          (isRadiator
-            ? photoEntries.find(
-                (p) =>
-                  (p.cleanPlate === cleanPlate || !p.cleanPlate) &&
-                  (p.basename.toLowerCase().includes('radiator') ||
-                    p.basename.toLowerCase().includes('coolant') ||
-                    p.codePrefix === '05' ||
-                    p.codePrefix === '03')
-              )
-            : null) ||
-          (isDiesel
-            ? photoEntries.find(
-                (p) =>
-                  (p.cleanPlate === cleanPlate || !p.cleanPlate) &&
-                  (p.basename.toLowerCase().includes('diesel') ||
-                    p.basename.toLowerCase().includes('fuel') ||
-                    p.basename.toLowerCase().includes('cap') ||
-                    p.codePrefix === '09' ||
-                    p.codePrefix === '07' ||
-                    p.codePrefix === '04')
-              )
-            : null) ||
-          photoEntries.find((p) => p.cleanPlate === cleanPlate && targetCode && p.codePrefix === targetCode) ||
-          photoEntries.find((p) => p.cleanPlate === cleanPlate);
-
-        if (match) {
-          try {
-            fs.mkdirSync(path.dirname(fullExpectedPath), { recursive: true });
-            fs.writeFileSync(fullExpectedPath, match.data);
-          } catch {}
-        }
-      };
-
-      if (Array.isArray(insp.photos)) {
-        insp.photos.forEach((p, idx) => ensurePhotoOnDisk(p.url, idx + 1));
-      }
-      if (Array.isArray(insp.items)) {
-        insp.items.forEach((it, idx) => ensurePhotoOnDisk(it.photoUrl, it.code || idx + 1));
-      }
-      if (Array.isArray(insp.checkpoints)) {
-        insp.checkpoints.forEach((cp, idx) => ensurePhotoOnDisk(cp.photoUrl, cp.code || idx + 1));
-      }
-      if (Array.isArray(insp.defects)) {
-        insp.defects.forEach((def) => ensurePhotoOnDisk(def.photoUrl));
-      }
-      if (insp.signature) {
-        ensurePhotoOnDisk(insp.signature);
-      }
-    }
-  }
-
+  const known = getInspectionsById(inspectionsList.map((r) => r?.id));
   if (inspectionsList.length === 0 && photosRestored === 0) {
     throw new Error('No valid inspection records or photos were found inside the uploaded backup ZIP archive.');
   }
 
   // 3. Merge inspections into active database
-  const { mergeRestoredInspections } = await import('./storage');
   const mergeResult = mergeRestoredInspections(inspectionsList);
 
-  // 4. Also preserve the restored backup folder in D:\FleetInspection_Backup
+  // 4. Also keep the archive's files in the day's backup folder (never over what is already there)
   if (backupDate) {
     try {
-      const targetFolder = path.join(rootDir, `backup_${backupDate}`);
-      if (!fs.existsSync(targetFolder)) {
-        fs.mkdirSync(targetFolder, { recursive: true });
+      const targetFolder = path.resolve(dayFolderOf(backupDate));
+      for (const entry of entries) {
+        const target = path.resolve(targetFolder, ...entry.name.split('/'));
+        if (target.startsWith(targetFolder + path.sep)) await putBack(target, entry.read);
       }
-      zip.extractAllTo(targetFolder, true);
     } catch (extractErr) {
-      console.warn('[Restore] Note: Could not extract full zip to backup dir:', extractErr);
+      console.warn('[Restore] Note: Could not keep the archive in the backup folder:', extractErr);
     }
   }
 
@@ -1080,32 +1011,39 @@ export async function restoreFromBackupZip(zipBuffer: Buffer, originalFilename?:
     backupDate: backupDate || 'Target Date',
     inspectionsRestored: mergeResult.added + mergeResult.updated,
     photosRestored,
-    message: `Successfully restored ${mergeResult.added} new records, updated ${mergeResult.updated} records, and recovered ${photosRestored} photo evidence file(s).`,
+    message: `Restored ${mergeResult.added} missing record(s) and ${photosRestored} missing photo(s). ${known.size} record(s) were already in the system${mergeResult.updated > 0 ? `, ${mergeResult.updated} of them completed` : ''}.`,
   };
 }
 
 /**
  * Initializes the automated backup service:
- * - Runs backup 3 seconds after boot
- * - Sets hourly interval to perform daily rolling backup, 90-day pruning, and 45-day DB maintenance
+ * - Runs the first backup a minute after start, once the data has been loaded from SQL Server
+ * - Then every hour: daily rolling backup, 90-day pruning, and 45-day DB maintenance
  */
 export function initBackupService() {
   console.log(`[Backup Engine] Initializing automated backup service. Root: ${getBackupRootDir()}`);
 
-  // Initial backup shortly after startup
-  // (skipped during peak inspection hours; the hourly check below catches up later)
-  setTimeout(() => {
+  const firstRun = async (attempt: number) => {
+    // Skipped during peak inspection hours; the hourly check below catches up later
     if (isPeakHours()) {
       logger.info('BACKUP', 'Boot backup deferred: peak inspection hours.');
       return;
     }
-    performDailyBackup('server_boot').catch((err) => logger.error('BACKUP', 'Boot backup failed:', err));
-  }, 3000);
+    const { isStartupSyncFinished } = await import('./storage');
+    if (!isStartupSyncFinished() && attempt < 10) {
+      setTimeout(() => void firstRun(attempt + 1), 60_000);
+      return;
+    }
+    await performDailyBackup('server_boot');
+  };
+  setTimeout(() => void firstRun(1).catch((err) => logger.error('BACKUP', 'Boot backup failed:', err)), 60_000);
 
   // Hourly recurring backup & retention pruning check
   setInterval(async () => {
     if (isPeakHours()) return; // never compete with drivers logging in / submitting
-    performDailyBackup('hourly_auto_check').catch((err) => logger.error('BACKUP', 'Hourly backup failed:', err));
+    // Old inspections leave the active data only after they are safely in the backup
+    const result = await performDailyBackup('hourly_auto_check');
+    if (!result.success) return;
     try {
       const { pruneOldInspections } = await import('./storage');
       pruneOldInspections(45);

@@ -199,7 +199,9 @@ export function initStore() {
         console.log(`[Storage] Configured Public QR Base URL: ${memoryStore.settings.publicBaseUrl}`);
       }
 
-      if (memoryStore.vehicles.length === 0 && memoryStore.drivers.length === 0) {
+      // The system in real use never gets demo records, however empty it is
+      const isLive = Boolean((memoryStore.settings as any).productionDbActive);
+      if (!isLive && memoryStore.vehicles.length === 0 && memoryStore.drivers.length === 0) {
         memoryStore.vehicles = [...INITIAL_VEHICLES];
         memoryStore.drivers = [...INITIAL_DRIVERS];
         memoryStore.vehicles.forEach((v) => {
@@ -228,7 +230,7 @@ export function initStore() {
       pruneOldInspections(45);
 
       // Seed initial sample inspections and QA audits if store is empty
-      if (memoryStore.inspections.length === 0) {
+      if (!isLive && memoryStore.inspections.length === 0) {
         seedHistoricalInspections(20);
         seedSampleDriverQaAudits();
         console.log(`[Storage] Auto-seeded initial inspections with driver QA audits.`);
@@ -330,7 +332,7 @@ export function initStore() {
                   let mergedPhotos = (dbRec.photos && dbRec.photos.length > 0) ? dbRec.photos : (localRec.photos || []);
                   if (localRec.photos && localRec.photos.length > 0 && mergedPhotos.length > 0) {
                     mergedPhotos = mergedPhotos.map(p => {
-                      const lp = localRec.photos.find(x => x.url === p.url || x.slotName === p.slotName || x.itemId === p.itemId);
+                      const lp = localRec.photos.find(x => x.url === p.url);
                       return {
                         ...p,
                         qaAudit: p.qaAudit || lp?.qaAudit,
@@ -378,6 +380,7 @@ export function initStore() {
             }
 
             console.log(`[MSSQL Sync] Successfully synchronized with SQL Server: ${memoryStore.vehicles.length} Vehicles, ${memoryStore.drivers.length} Drivers, ${memoryStore.inspections.length} Inspections.`);
+            pruneOldInspections(45);
             saveStore(true);
             invalidateFleetStatsCache();
           } catch (syncErr) {
@@ -427,6 +430,47 @@ let pendingSave = false;
 let lastSaveStartedAt = 0;
 const SAVE_DEBOUNCE_MS = 250;
 const MIN_SAVE_INTERVAL_MS = 2000;
+// SQL Server already has every inspection the moment it is submitted; the file is its copy
+const MIN_SAVE_INTERVAL_WITH_SQL_MS = 5000;
+const SAVE_SLICE_RECORDS = 50;
+
+/**
+ * The store as JSON, a few records at a time. Turning all of it into text in one go kept every
+ * driver waiting for as long as that took (longer with every day of history).
+ */
+async function* storeAsJson(): AsyncGenerator<string> {
+  // Copies of the lists: records may be added or removed while this runs
+  const sections = Object.entries(memoryStore).map(([key, value]) => [key, Array.isArray(value) ? [...value] : value] as const);
+  let separator = '{';
+  for (const [key, value] of sections) {
+    if (value === undefined) continue;
+    yield `${separator}${JSON.stringify(key)}:`;
+    separator = ',';
+    if (!Array.isArray(value)) {
+      yield JSON.stringify(value) ?? 'null';
+      continue;
+    }
+    yield '[';
+    for (let i = 0; i < value.length; i += SAVE_SLICE_RECORDS) {
+      const slice = JSON.stringify(value.slice(i, i + SAVE_SLICE_RECORDS));
+      yield (i > 0 ? ',' : '') + slice.slice(1, -1);
+    }
+    yield ']';
+  }
+  yield separator === '{' ? '{}' : '}';
+}
+
+/** On Windows a file that something else is reading (backup, virus scanner) cannot be replaced for a moment. */
+async function renameWithRetry(from: string, to: string): Promise<void> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await fs.promises.rename(from, to);
+    } catch (err) {
+      if (attempt >= 10) throw err;
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+  }
+}
 
 async function performAtomicSaveAsync() {
   if (isSaving) {
@@ -438,11 +482,15 @@ async function performAtomicSaveAsync() {
   lastSaveStartedAt = Date.now();
 
   try {
-    // Compact JSON serialization: ~60% faster stringify, 60% less heap allocation & disk I/O
-    const serialized = JSON.stringify(memoryStore);
-    // 1. Non-blocking async atomic write: write to temp file then rename
-    await fs.promises.writeFile(STORE_TMP_FILE, serialized, 'utf-8');
-    await fs.promises.rename(STORE_TMP_FILE, STORE_FILE);
+    // 1. Non-blocking atomic write: write to a temp file (other requests run between the
+    //    slices), then rename
+    const file = await fs.promises.open(STORE_TMP_FILE, 'w');
+    try {
+      for await (const piece of storeAsJson()) await file.write(piece);
+    } finally {
+      await file.close();
+    }
+    await renameWithRetry(STORE_TMP_FILE, STORE_FILE);
 
     // 2. Refresh backup copy every 3 saves or on clean startup
     saveCounter++;
@@ -458,14 +506,11 @@ async function performAtomicSaveAsync() {
     // Trigger automated rolling backup asynchronously
     scheduleDebouncedBackup();
   } catch (err) {
-    logger.error('STORAGE', 'Failed to asynchronously save fleet store:', err);
+    logger.error('STORAGE', 'Failed to asynchronously save fleet store (it is still in memory; next try in 30 s):', err);
+    setTimeout(() => saveStore(), 30_000).unref();
   } finally {
     isSaving = false;
-    if (pendingSave) {
-      setImmediate(() => {
-        performAtomicSaveAsync();
-      });
-    }
+    if (pendingSave) saveStore();
   }
 }
 
@@ -480,11 +525,12 @@ export function saveStore(immediate: boolean = false) {
   }
 
   if (saveDebounceTimer) return;
-  // The whole store is rewritten on every save (100MB+ once history builds up), so under
-  // load saves are spaced at least MIN_SAVE_INTERVAL_MS apart. Shutdown still flushes via
-  // saveStoreSync(), and explicit saveStore(true) calls are unaffected.
-  const sinceLast = Date.now() - lastSaveStartedAt;
-  const delay = Math.max(SAVE_DEBOUNCE_MS, MIN_SAVE_INTERVAL_MS - sinceLast);
+  // The whole store is rewritten on every save, so under load saves are spaced apart. Shutdown
+  // still flushes via saveStoreSync(), and explicit saveStore(true) calls are unaffected.
+  // Never negative: when the computer's clock is set back, saving must not wait until it caught up
+  const sinceLast = Math.max(0, Date.now() - lastSaveStartedAt);
+  const interval = isMssqlConnected() ? MIN_SAVE_INTERVAL_WITH_SQL_MS : MIN_SAVE_INTERVAL_MS;
+  const delay = Math.max(SAVE_DEBOUNCE_MS, interval - sinceLast);
   saveDebounceTimer = setTimeout(() => {
     saveDebounceTimer = null;
     performAtomicSaveAsync();
@@ -501,7 +547,15 @@ export function saveStoreSync() {
     // Its own temp file: an asynchronous save may be writing the other one right now
     const tmp = `${STORE_FILE}.sync.tmp`;
     fs.writeFileSync(tmp, serialized, 'utf-8');
-    fs.renameSync(tmp, STORE_FILE);
+    for (let attempt = 1; ; attempt++) {
+      try {
+        fs.renameSync(tmp, STORE_FILE);
+        break;
+      } catch (err) {
+        if (attempt >= 10) throw err;
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100); // see renameWithRetry
+      }
+    }
     try {
       fs.copyFileSync(STORE_FILE, STORE_BACKUP_FILE);
     } catch {}
@@ -1139,29 +1193,27 @@ export function updateDriver(
   const cleanNewEmp = String(updates.employeeId || '').trim().toUpperCase();
   const cleanNewLogin = String(updates.loginId || '').trim().toUpperCase();
 
-  const index = memoryStore.drivers.findIndex(d => {
-    const dLogin = String(d.loginId || '').trim().toUpperCase();
-    const dEmp = String(d.employeeId || '').trim().toUpperCase();
-
-    // 1. Match original identifier
-    if (cleanKey && (dLogin === cleanKey || dEmp === cleanKey)) return true;
-    // 2. Match original employee ID if provided
-    if (cleanOrigEmp && dEmp === cleanOrigEmp) return true;
-    // 3. Match original login ID if provided
-    if (cleanOrigLogin && dLogin === cleanOrigLogin) return true;
-    // 4. Match fallback identifier
-    if (cleanFallback && (dLogin === cleanFallback || dEmp === cleanFallback)) return true;
-    // 5. Match by driver number if provided
-    if (typeof updates.no === 'number' && typeof d.no === 'number' && d.no === updates.no) return true;
-    // 6. Match by new employee ID if already matching
-    if (cleanNewEmp && dEmp === cleanNewEmp) return true;
-    // 7. Match by new login ID if already matching
-    if (cleanNewLogin && dLogin === cleanNewLogin) return true;
-
-    return false;
-  });
-
+  const loginOf = (d: Driver) => String(d.loginId || '').trim().toUpperCase();
+  const employeeOf = (d: Driver) => String(d.employeeId || '').trim().toUpperCase();
+  // The surest match in the whole list wins; the next rule only counts when nobody fits the one
+  // before. The row number is no identity: two drivers can have the same one.
+  const rules: [string, (d: Driver, key: string) => boolean][] = [
+    [cleanOrigEmp, (d, key) => employeeOf(d) === key],
+    [cleanOrigLogin, (d, key) => loginOf(d) === key],
+    [cleanKey, (d, key) => employeeOf(d) === key || loginOf(d) === key],
+    [cleanFallback, (d, key) => employeeOf(d) === key || loginOf(d) === key],
+    [cleanNewEmp, (d, key) => employeeOf(d) === key],
+    [cleanNewLogin, (d, key) => loginOf(d) === key],
+  ];
+  let index = -1;
+  for (const [key, matches] of rules) {
+    if (index === -1 && key) index = memoryStore.drivers.findIndex((d) => matches(d, key));
+  }
   if (index === -1) return null;
+
+  const taken = memoryStore.drivers.find((d, i) => i !== index
+    && ((cleanNewEmp && employeeOf(d) === cleanNewEmp) || (cleanNewLogin && loginOf(d) === cleanNewLogin)));
+  if (taken) throw new Error(`Employee ID / Login ID already belongs to another driver (${taken.employeeId}). Nothing was changed.`);
 
   const originalDriver = { ...memoryStore.drivers[index] };
 
@@ -1662,7 +1714,12 @@ export function addInspection(inspectionData: Omit<InspectionRecord, 'id' | 'tim
   // above have passed, so a rejected submission never writes anything.
   const photoWrites: Promise<void>[] = [];
   const failedPhotoWrites = new Map<string, string>();
-  const savePhoto = (data: string, meta: SavePhotoMetadata) => queuePhotoWrite(data, meta, photoWrites, failedPhotoWrites);
+  // The second inspection of a truck on one day gets its own file names (..._r2.jpg), so it does
+  // not replace the photos of the first one
+  const nth = memoryStore.inspections.filter((i) => normalizePlate(i.vehicleNo) === normalizePlate(inspectionData.vehicleNo) && isSameDay(i, dateObj)).length + 1;
+  const ownName = (name?: string) => (nth > 1 && name ? name.replace(/(\.\w+)$/, `_r${nth}$1`) : name);
+  const savePhoto = (data: string, meta: SavePhotoMetadata) =>
+    queuePhotoWrite(data, { ...meta, fileName: ownName(meta.fileName) }, photoWrites, failedPhotoWrites);
 
   let cleanPhotos = inspectionData.photos;
   if (Array.isArray(cleanPhotos)) {
@@ -3020,14 +3077,25 @@ export async function waitForInspectionPhotos(record: InspectionRecord): Promise
   }
 }
 
+/** What the daily backup saves: the records as they are at this moment. */
+export function getBackupSource(): { inspections: InspectionRecord[]; auditLogs: AuditLog[] } {
+  return { inspections: [...memoryStore.inspections], auditLogs: [...memoryStore.auditLogs] };
+}
+
+/** The inspections with these ids that are in the system. */
+export function getInspectionsById(ids: (string | undefined)[]): Map<string, InspectionRecord> {
+  const wanted = new Set(ids.filter(Boolean));
+  return new Map(memoryStore.inspections.filter((i) => wanted.has(i.id)).map((i) => [i.id, i]));
+}
+
 // 45-Day Active DB Auto-Retention Pruning
 export function pruneOldInspections(maxDays: number = 45): { prunedCount: number; remainingCount: number } {
-  const cutoffTime = Date.now() - maxDays * 86_400_000;
+  // Whole days: a day that lost half of its inspections would show wrong numbers in every report
+  const firstDay = getCalendarDateString(new Date(Date.now() - maxDays * 86_400_000));
 
   const initialCount = memoryStore.inspections.length;
   memoryStore.inspections = memoryStore.inspections.filter(item => {
-    const itemTime = new Date(item.timestamp).getTime();
-    return !isNaN(itemTime) && itemTime >= cutoffTime;
+    return getCalendarDateString(item.timestamp) >= firstDay;
   });
 
   const prunedCount = initialCount - memoryStore.inspections.length;
@@ -3046,26 +3114,35 @@ export function pruneOldInspections(maxDays: number = 45): { prunedCount: number
   return { prunedCount, remainingCount: memoryStore.inspections.length };
 }
 
-// Merge restored inspections from uploaded day backup ZIP
+/**
+ * Merge restored inspections from an uploaded day backup ZIP. A record that is still in the system
+ * is the newer copy (later photo reviews), so the archive only fills in what it has lost.
+ */
 export function mergeRestoredInspections(restoredList: InspectionRecord[]): { added: number; updated: number; total: number } {
   if (!Array.isArray(restoredList) || restoredList.length === 0) {
     return { added: 0, updated: 0, total: memoryStore.inspections.length };
   }
 
   let added = 0;
-  let updated = 0;
+  const changed: InspectionRecord[] = [];
+  const known = getInspectionsById(restoredList.map((r) => r?.id));
 
   for (const record of restoredList) {
-    if (!record.id) continue;
-    const existingIndex = memoryStore.inspections.findIndex(i => i.id === record.id);
-    if (existingIndex >= 0) {
-      memoryStore.inspections[existingIndex] = { ...memoryStore.inspections[existingIndex], ...record };
-      updated++;
-    } else {
+    if (!record?.id) continue;
+    const existing = known.get(record.id);
+    if (!existing) {
       memoryStore.inspections.push(record);
+      known.set(record.id, record);
+      changed.push(record);
       added++;
+      continue;
     }
+    const lost = (['photos', 'items', 'checkpoints', 'defects'] as const).filter((key) => !existing[key]?.length && record[key]?.length);
+    if (lost.length === 0) continue;
+    for (const key of lost) (existing as any)[key] = record[key];
+    changed.push(existing);
   }
+  const updated = changed.length - added;
 
   // Sort descending by timestamp
   memoryStore.inspections.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
@@ -3079,7 +3156,19 @@ export function mergeRestoredInspections(restoredList: InspectionRecord[]): { ad
   });
 
   saveStore();
+  invalidateFleetStatsCache();
+  saveInspectionsToDb(changed);
   return { added, updated, total: memoryStore.inspections.length };
+}
+
+/** Writes many inspections to SQL Server in the background, one after the other. */
+function saveInspectionsToDb(records: InspectionRecord[]): void {
+  void (async () => {
+    for (const record of records) {
+      if (!isMssqlConnected()) return;
+      await dbSaveInspection(record).catch((e) => console.error('[MSSQL Error] saveInspection:', e));
+    }
+  })();
 }
 
 /** Vercel preview only: put made-up inspections in place (past dates, no daily-limit checks, no audit log) */
