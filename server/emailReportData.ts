@@ -20,6 +20,8 @@ import type { InspectionRecord } from '../src/types';
 import type { BlockFilters, PeriodFilter, ScopeFilter } from '../src/lib/emailTemplateModel';
 import { buildReportScope, countsOn, isOffDay, isReportedDepot, type ReportScope } from '../src/lib/reportScope';
 import { getOffRoadLookup } from './truckStatusStore';
+import { getOperationWindow } from './operationWindowStore';
+import { klMinutesOfDay, operationPhase, type OperationPhase, type OperationWindow } from '../src/lib/operationWindow';
 import { routeOffRoad, type OffRoadStatus } from '../src/lib/truckStatusModel';
 import { addDays, dateRange, ddmmyyyy, dayOfWeek, WEEKDAY_NAMES } from './malaysiaTime';
 
@@ -207,6 +209,7 @@ export interface Population {
 
 export interface GroundedRow { date: string; vehicleNo: string; depot: string; driver: string; defect: string }
 export interface UninspectedVehicleRow { vehicleNo: string; depot: string; route: string; lastDriver: string; lastInspection: string }
+export interface TimingRow { date: string; time: string; operation: OperationPhase | ''; depot: string; route: string; vehicleNo: string; driver: string; result: string }
 export interface TrendRow { date: string; label: string; rate: number; inspected: number; expected: number }
 
 const outCounts = (stats: RouteStat[]) => ({
@@ -236,6 +239,7 @@ export class ReportEngine {
   private readonly routeDays = new Map<string, Map<string, RouteVisit>>(); // route -> date -> who / which truck
   private readonly vehicleDays = new Map<string, Map<string, string>>(); // plate -> date -> driver name
   private readonly failsByDate = new Map<string, InspectionRecord[]>();
+  private readonly byDate = new Map<string, InspectionRecord[]>();
   private readonly vehicles: ReturnType<typeof getReportingSnapshot>['vehicles'];
   private readonly offRoad = getOffRoadLookup();
   private readonly depotNames = new Map<string, string>();
@@ -318,6 +322,9 @@ export class ReportEngine {
         if (!days) this.vehicleDays.set(plate, (days = new Map()));
         days.set(date, insp.driverName || '');
       }
+      const all = this.byDate.get(date);
+      if (all) all.push(insp);
+      else this.byDate.set(date, [insp]);
       if (insp.overallResult === 'Fail') {
         const list = this.failsByDate.get(date);
         if (list) list.push(insp);
@@ -455,6 +462,38 @@ export class ReportEngine {
       }
     }
     return rows.sort((a, b) => b.date.localeCompare(a.date) || a.vehicleNo.localeCompare(b.vehicleNo));
+  }
+
+  /** Every inspection of the period with its time of day: Before / During / After operation */
+  inspectionTiming(period: ReportPeriod, set: DepotSet, filters?: BlockFilters, window: OperationWindow = getOperationWindow()): TimingRow[] {
+    const rows: TimingRow[] = [];
+    const cats = filters?.truckCategories?.length ? new Set(filters.truckCategories.map((c) => c.toLowerCase())) : null;
+    const routes = filters?.routes?.length ? new Set(filters.routes.map((r) => r.toUpperCase())) : null;
+    const weekdays = filters?.weekdays?.length ? filters.weekdays : null;
+    const hhmm = (min: number) => (Number.isNaN(min) ? '' : `${String(Math.floor(min / 60)).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`);
+    for (const date of dateRange(period.from, period.to)) {
+      if (weekdays && !weekdays.includes(dayOfWeek(date))) continue;
+      for (const insp of this.byDate.get(date) || []) {
+        const depot = String(insp.vehicleBranch || '').toUpperCase() || UNASSIGNED;
+        if (!inDepotSet(set, [depot]) || !isReportedDepot(this.scope, depot)) continue;
+        const veh = this.vehicleByPlate.get(plateKey(insp.vehicleNo));
+        if (cats && !cats.has(String(insp.truckCategory || veh?.truckCategory || '').toLowerCase())) continue;
+        const route = inspectionRoute(insp.route) || codeKey(veh?.assignedRoute || veh?.area);
+        if (routes && !routes.has(route)) continue;
+        rows.push({
+          date,
+          time: hhmm(klMinutesOfDay(insp.timestamp)),
+          operation: operationPhase(insp.timestamp, window),
+          depot,
+          route,
+          vehicleNo: insp.vehicleNo,
+          driver: insp.driverName || '',
+          result: insp.overallResult === 'Fail' ? 'Fail' : 'Pass',
+        });
+        if (rows.length >= ROW_CAP) return rows;
+      }
+    }
+    return rows.sort((a, b) => a.date.localeCompare(b.date) || a.depot.localeCompare(b.depot) || a.time.localeCompare(b.time) || a.vehicleNo.localeCompare(b.vehicleNo));
   }
 
   /** Trucks with no inspection at all in the period */

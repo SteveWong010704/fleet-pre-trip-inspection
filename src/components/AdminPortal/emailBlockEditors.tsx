@@ -33,6 +33,7 @@ const FILTER_KIND: Partial<Record<BlockType, { trucks?: boolean; depots?: boolea
   trend: { trucks: true, days: true },
   groundedVehicles: { trucks: true, days: true, defect: true },
   uninspectedVehicles: { trucks: true },
+  inspectionTiming: { trucks: true, days: true },
 };
 
 const SORT_LABELS: Record<(typeof SORTS)[number], string> = { default: 'Normal order', worst: 'Worst first', best: 'Best first', name: 'By name / code' };
@@ -127,7 +128,7 @@ const swatch = (c: string, on: boolean, onClick: () => void, label: string) => (
 );
 
 const TABLE_LABELS: Record<(typeof TABLE_STYLES)[number], string> = { grid: 'Grid', striped: 'Striped', compact: 'Compact', plain: 'Plain' };
-const HAS_TABLE: BlockType[] = ['depotTable', 'depotRanking', 'missingDrivers', 'repeatMisses', 'groundedVehicles', 'uninspectedVehicles'];
+const HAS_TABLE: BlockType[] = ['depotTable', 'depotRanking', 'missingDrivers', 'repeatMisses', 'groundedVehicles', 'uninspectedVehicles', 'inspectionTiming'];
 
 export const FormatEditor: React.FC<{
   block: EmailBlock;

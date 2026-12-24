@@ -61,6 +61,7 @@ export type BlockType =
   | 'depotRanking'
   | 'groundedVehicles'
   | 'uninspectedVehicles'
+  | 'inspectionTiming'
   | 'repeatMisses'
   | 'trend'
   | 'depotChart'
@@ -71,7 +72,7 @@ export type BlockType =
 
 export const BLOCK_TYPES: BlockType[] = [
   'header', 'kpi', 'depotTable', 'missingDrivers', 'depotRanking', 'groundedVehicles',
-  'uninspectedVehicles', 'repeatMisses', 'trend', 'depotChart', 'text', 'button', 'divider', 'footer',
+  'uninspectedVehicles', 'inspectionTiming', 'repeatMisses', 'trend', 'depotChart', 'text', 'button', 'divider', 'footer',
 ];
 
 export interface EmailBlock {
@@ -164,6 +165,18 @@ export const UNINSPECTED_COLUMNS: ColumnDef[] = [
   { key: 'lastDriver', label: 'Last driver' },
   { key: 'lastInspection', label: 'Last inspection' },
 ];
+export const TIMING_COLUMNS: ColumnDef[] = [
+  { key: 'date', label: 'Date' },
+  { key: 'time', label: 'Time' },
+  { key: 'operation', label: 'Operation' },
+  { key: 'depot', label: 'Depot' },
+  { key: 'route', label: 'Route' },
+  { key: 'vehicleNo', label: 'Vehicle' },
+  { key: 'driver', label: 'Driver' },
+  { key: 'result', label: 'Result' },
+];
+/** Before / During / After operation (times set in Manage Route, Depo, Region) */
+export const OPERATION_PHASES = ['Before operation', 'During operation', 'After operation'] as const;
 export const DEPOT_TABLE_COLUMNS: ColumnDef[] = [
   { key: 'routes', label: 'Routes' },
   { key: 'inspected', label: 'Inspected' },
@@ -206,6 +219,7 @@ export const BLOCK_CATALOG: Record<BlockType, BlockInfo> = {
   depotChart: { label: 'Depot chart', description: 'A bar for every depot: completed %, or done vs not done', group: 'Inspection data', usesData: true, hasSheet: true },
   groundedVehicles: { label: 'Failed inspections', description: 'Trucks that failed an inspection (grounded) in the period', group: 'Vehicles', usesData: true, hasSheet: true },
   uninspectedVehicles: { label: 'Trucks not inspected', description: 'Trucks nobody inspected in the period', group: 'Vehicles', usesData: true, hasSheet: true },
+  inspectionTiming: { label: 'Inspection timing', description: 'Each inspection with its time: Before / During / After operation, with a count of each', group: 'Inspection data', usesData: true, hasSheet: true },
   text: { label: 'Text', description: 'A note or message (variables like {date} work)', group: 'Text & layout', usesData: false },
   button: { label: 'Button', description: 'A button that opens a link, e.g. the system', group: 'Text & layout', usesData: false },
   divider: { label: 'Divider', description: 'A thin line', group: 'Text & layout', usesData: false },
@@ -326,6 +340,7 @@ export function newBlock(type: BlockType): EmailBlock {
     case 'depotChart': props.view = 'rate'; props.top = 20; props.onlyProblems = false; props.okLine = false; break;
     case 'groundedVehicles': props.columns = ['date', 'vehicleNo', 'depot', 'driver', 'defect']; props.maxRows = 50; break;
     case 'uninspectedVehicles': props.columns = ['vehicleNo', 'depot', 'route', 'lastDriver', 'lastInspection']; props.maxRows = 50; break;
+    case 'inspectionTiming': props.columns = ['date', 'time', 'operation', 'depot', 'route', 'vehicleNo', 'driver']; props.phases = [...OPERATION_PHASES]; props.maxRows = 50; props.counts = true; break;
     case 'text': props.text = 'Write your message here.'; break;
     case 'button': props.label = 'Open the system'; props.url = '/'; break;
     case 'divider': break;
@@ -603,6 +618,14 @@ function normalizeBlock(input: any): EmailBlock | null {
       break;
     case 'groundedVehicles': props.columns = cols(p.columns, GROUNDED_COLUMNS, base.columns); props.maxRows = intIn(p.maxRows, 1, LIMITS.rows, 50); break;
     case 'uninspectedVehicles': props.columns = cols(p.columns, UNINSPECTED_COLUMNS, base.columns); props.maxRows = intIn(p.maxRows, 1, LIMITS.rows, 50); break;
+    case 'inspectionTiming': {
+      props.columns = cols(p.columns, TIMING_COLUMNS, base.columns);
+      const phases = Array.isArray(p.phases) ? OPERATION_PHASES.filter((ph) => p.phases.includes(ph)) : [];
+      props.phases = phases.length ? phases : base.phases;
+      props.maxRows = intIn(p.maxRows, 1, LIMITS.rows, 50);
+      props.counts = p.counts !== false;
+      break;
+    }
     case 'text': props.text = rawStr(p.text, LIMITS.text); break;
     case 'button': props.label = str(p.label, 60) || 'Open'; props.url = safeUrl(p.url); break;
     case 'footer': props.text = rawStr(p.text, 500); break;

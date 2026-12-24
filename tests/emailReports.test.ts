@@ -581,3 +581,43 @@ test('the screen can tell whether mail is in test mode and never gets a password
   assert.equal(s.mail.hasPassword, false);
   assert.ok(!JSON.stringify(s).includes('MAIL_PASSWORD'));
 });
+
+// ---------------------------------------------------------------- inspection timing
+
+test('Inspection timing: each inspection with Before / During / After operation, in the email and the Excel', async () => {
+  const { operationPhase } = await import('../src/lib/operationWindow');
+  const window = (await api(srv.base, 'GET', '/api/operations/operation-window', { token: admin })).json.data;
+  assert.ok(window?.beforeEnd, 'operation window');
+  const block = { id: 't1', type: 'inspectionTiming', props: {} };
+  const template = { ...(await daily()), id: 'tpl_timing_test', blocks: [block] };
+  const r = await preview({ template, scope: scopeOf('ZE1'), period: TODAY });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  // the phase depends on when the test runs: work it out the same way
+  const phase = operationPhase(new Date().toISOString(), window);
+  assert.match(r.json.html, /Inspection timing \(1\)/);
+  assert.match(r.json.html, /EMR001/);
+  assert.ok(r.json.html.includes(phase), phase);
+  assert.match(r.json.html, /Before operation: <b>\d+<\/b>/);
+  assert.doesNotMatch(r.json.html, /EMR002/); // another depot
+
+  // only the other parts of the day: nothing listed, the counts still shown
+  const others = ['Before operation', 'During operation', 'After operation'].filter((p) => p !== phase);
+  const only = await preview({ template: { ...template, blocks: [{ ...block, props: { phases: others } }] }, scope: scopeOf('ZE1'), period: TODAY });
+  assert.match(only.json.html, /No inspection in this part of the day/);
+  assert.doesNotMatch(only.json.html, /EMR001/);
+
+  const res = await fetch(`${srv.base}/api/email-reports/export`, {
+    method: 'POST', headers: { Authorization: `Bearer ${admin}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ template, scope: scopeOf('ZE1', 'ZE3'), period: TODAY, format: 'xlsx' }),
+  });
+  assert.equal(res.status, 200);
+  const book = XLSX.read(Buffer.from(await res.arrayBuffer()), { type: 'buffer' });
+  assert.deepEqual(book.SheetNames, ['Inspection timing']);
+  const rows = XLSX.utils.sheet_to_json<any>(book.Sheets['Inspection timing']);
+  assert.deepEqual(rows.map((x) => x.Vehicle).sort(), ['EMR001', 'EMR002']);
+  for (const x of rows) {
+    assert.equal(x.Operation, phase);
+    assert.match(String(x.Time), /^\d{2}:\d{2}$/);
+    assert.equal(x.Result, 'Pass');
+  }
+});

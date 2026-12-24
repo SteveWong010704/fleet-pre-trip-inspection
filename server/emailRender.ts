@@ -13,6 +13,8 @@ import {
   GROUNDED_COLUMNS,
   KPI_METRICS,
   MISSING_COLUMNS,
+  OPERATION_PHASES,
+  TIMING_COLUMNS,
   UNINSPECTED_COLUMNS,
   fillVariables,
   safeUrl,
@@ -660,6 +662,30 @@ export function renderEmail(template: EmailTemplate, ctx: RenderContext): Render
         parts.push(row(`${heading(`Trucks not inspected (${rows.length})`)}${table(block, cols.map((c) => ({ label: labelOf(block, c) })), rows.slice(0, limit).map((r) => cols.map((c) => cellOf(r, c.key))))}`));
         if (rows.length > limit) parts.push(row(muted(`…and ${rows.length - limit} more. The attached file has the full list.`)));
         addTable('uninspectedVehicles', 'Trucks not inspected', UNINSPECTED_COLUMNS.map((c) => ({ key: c.key, label: c.label })), rows.map((r) => [r.vehicleNo, r.depot, r.route, r.lastDriver, lastInspectionText(r.lastInspection)]));
+        break;
+      }
+
+      case 'inspectionTiming': {
+        const period = periodFor(block);
+        const all = engine.inspectionTiming(period, setFor(block), f);
+        const phases: string[] = Array.isArray(p.phases) && p.phases.length ? p.phases : [...OPERATION_PHASES];
+        const rows = all.filter((r) => phases.includes(r.operation));
+        const count = (ph: string) => all.filter((r) => r.operation === ph).length;
+        const counts = p.counts !== false && all.length > 0
+          ? `<p style="margin:0 0 8px;font-size:${small}px;color:#475569;${FAMILY}">${OPERATION_PHASES.map((ph) => `${esc(ph)}: <b>${count(ph)}</b>`).join(' &nbsp;•&nbsp; ')}</p>`
+          : '';
+        const title = phases.length === OPERATION_PHASES.length ? 'Inspection timing' : `Inspection timing: ${phases.map((ph) => ph.replace(' operation', '')).join(' / ')} operation`;
+        if (rows.length === 0) {
+          if (!block.hideWhenEmpty) parts.push(row(`${heading(title)}${counts}${muted(all.length ? 'No inspection in this part of the day. ✓' : 'No inspection in this period.')}`));
+          break;
+        }
+        dataSeen = true;
+        const cols = visible(TIMING_COLUMNS, p.columns, policy);
+        const limit = Math.min(p.maxRows, policy.maxRowsPerTable);
+        const cellOf = (r: (typeof rows)[number], k: string) => ({ date: esc(ddmm(r.date)), time: esc(r.time), operation: esc(r.operation), depot: esc(r.depot), route: esc(r.route), vehicleNo: esc(r.vehicleNo), driver: esc(r.driver), result: esc(r.result) } as Record<string, string>)[k];
+        parts.push(row(`${heading(`${title} (${rows.length})`)}${counts}${table(block, cols.map((c) => ({ label: labelOf(block, c) })), rows.slice(0, limit).map((r) => cols.map((c) => cellOf(r, c.key))))}`));
+        if (rows.length > limit) parts.push(row(muted(`…and ${rows.length - limit} more. The attached file has the full list.`)));
+        addTable('inspectionTiming', 'Inspection timing', TIMING_COLUMNS.map((c) => ({ key: c.key, label: c.label })), rows.map((r) => [ddmm(r.date), r.time, r.operation, r.depot, r.route, r.vehicleNo, r.driver, r.result]));
         break;
       }
 
