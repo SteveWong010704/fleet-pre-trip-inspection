@@ -7,7 +7,7 @@
  * live system:
  *
  *   MANUAL_URL=http://localhost:3999 MANUAL_USER=steve MANUAL_PASSWORD=... \
- *   MANUAL_DRIVER_ID=7662 MANUAL_DRIVER_PIN=... npm run manual:shots
+ *   MANUAL_DRIVER_ID=9002 MANUAL_DRIVER_PIN=... npm run manual:shots
  *
  * Optional: MANUAL_ONLY=add_route,qr  to retake only some screenshots (MANUAL_ONLY=phone for the
  * driver's phone pictures; that run submits one real inspection on the test server).
@@ -248,7 +248,7 @@ const SHOTS: Shot[] = [
     marks: ['Today', 'Uninspected Drivers Only', 'Extract Excel (.xlsx)'], clip: `H.section(['Uninspected Drivers Only', 'Extract Excel (.xlsx)', 'Today'])` },
   { key: 'release', view: 'admin', tab: 'Vehicles Catalog', prepare: `const s=[...document.querySelectorAll('select')].find(x=>[...x.options].some(o=>/release to pending/i.test(o.text))); if(!s) throw new Error('No grounded truck in the demo data'); s.scrollIntoView({block:'center'}); window.__row=s.closest('tr');`,
     marks: [], clip: `(()=>{const r=window.__row; H.mark(r.querySelector('select'),1); const t=r.closest('table'); return H.union([t.querySelector('thead'), r],8);})()` },
-  { key: 'history', view: 'admin', tab: 'Inspection Audit & Export', prepare: `await H.sleep(2000); if (!document.querySelector('[title="View Full Inspection Audit"]')) throw new Error('no inspections');`,
+  { key: 'history', view: 'admin', tab: 'Inspection Audit & Export', prepare: `await H.sleep(2000); const b = document.querySelector('[title="View Full Inspection Audit"]'); if (!b) throw new Error('no inspections'); b.scrollIntoView({ block: 'center', inline: 'end' });`,
     marks: ['View Full Inspection Audit'], clip: `(()=>{const b=document.querySelector('[title="View Full Inspection Audit"]'); const t=b.closest('table'); const rows=[...t.querySelectorAll('tbody tr')].slice(0,4); return H.union([t.querySelector('thead'), ...rows],8);})()` },
   { key: 'qa', view: 'admin', tab: 'Driver QA & Patterns', prepare: `await H.wait('Only Drivers with Mistakes');`,
     marks: ['30 Days', 'Only Drivers with Mistakes'], clip: `H.section(['Only Drivers with Mistakes', '30 Days', 'Export Excel'])` },
@@ -256,7 +256,7 @@ const SHOTS: Shot[] = [
     marks: ['From Date', 'Export Excel (.xlsx)'], clip: `H.section(['From Date', 'Export Excel (.xlsx)', 'Branch / Depot'])` },
 
   // Fleet
-  { key: 'add_truck', view: 'admin', tab: 'Vehicles Catalog', prepare: `await H.click('Add Vehicle'); await H.wait('Vehicle License Plate'); H.setValue(H.field('Vehicle License Plate'),'VFH2715');`,
+  { key: 'add_truck', view: 'admin', tab: 'Vehicles Catalog', prepare: `await H.click('Add Vehicle'); await H.wait('Vehicle License Plate'); H.setValue(H.field('Vehicle License Plate'),'XAA1001');`,
     marks: ['Vehicle License Plate', 'Depot Branch Code', 'Assigned Route / Delivery Area', 'Vehicle Category'], clip: `H.union([H.card(H.get('Vehicle License Plate'), 500)], 6)` },
   { key: 'edit_truck', view: 'admin', tab: 'Vehicles Catalog', prepare: `const b=document.querySelector('[title="Edit Vehicle Details"]'); if(!b) throw new Error('no edit button'); b.scrollIntoView({block:'center'}); window.__row=b.closest('tr');`,
     clip: `(()=>{const r=window.__row; H.mark(r.querySelector('[title="Edit Vehicle Details"]'),1); return H.union([r.closest('table').querySelector('thead'), r],8);})()` },
@@ -266,6 +266,8 @@ const SHOTS: Shot[] = [
     marks: ['Depot Code', 'Assigned Region', 'Count in Executive Dashboard & email reports'], clip: `H.union([H.card('Create New Depot', 200)], 6)` },
   { key: 'depot_reports', view: 'admin', tab: 'Manage Route, Depo, Region', prepare: `await H.click('Depots ('); await H.click('Add Depot'); await H.wait('Count from');`,
     marks: ['Count in Executive Dashboard & email reports', 'Count from'], clip: `H.union([H.up(H.get('Count in Executive Dashboard & email reports'),3), H.up(H.get('Count from'),2)], 16)` },
+  { key: 'operation_hours', view: 'admin', tab: 'Manage Route, Depo, Region', prepare: `await H.click('Depots ('); await H.sleep(500); const b=[...document.querySelectorAll('tbody [title="Change the operation hours"]')]; (b.find(x=>/Exceptions/.test(x.innerText))||b[0]).click(); await H.wait('Exceptions by date');`,
+    clip: `(()=>{const f=(l)=>[...document.querySelectorAll('form input[aria-label$="peration starts"]')].filter(x=>l.test(x.getAttribute('aria-label'))); const own=(a)=>a.find(x=>/bg-blue/.test(x.className))||a[0]; H.mark(f(/^Operation/)[0].parentElement,1); H.mark(own(f(/^Fri,/)),2); H.mark(own(f(/[0-9]/)),3); H.mark(H.clickable(H.get('Save')),4); return H.union([H.card(H.get('Exceptions by date'), 500)], 6);})()` },
   { key: 'qr', view: 'admin', tab: 'QR Label Generator', prepare: `await H.wait('Print Current Tab');`,
     marks: ['Select All Filtered', '4cm Gap (Lamination Safe)', 'Print Current Tab'], clip: `H.section(['Select All Filtered', '4cm Gap (Lamination Safe)', 'Print Current Tab'])` },
   { key: 'bulk', view: 'admin', tab: 'Bulk Upload & Auto-QR', prepare: `await H.wait('Template (.CSV)');`,
