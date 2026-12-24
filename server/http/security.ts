@@ -4,7 +4,9 @@ import fs from 'fs';
 import crypto from 'crypto';
 import { logger } from '../logger';
 import { safeEqual } from '../passwordHash';
-import { getStaffAccess } from '../rbacService';
+import { getStaffAccess, getStaffPassword } from '../rbacService';
+import { getDriverByLogin, isActiveDriver } from '../storage';
+import { clientIpOf } from './clientIp';
 import { DATA_DIR } from '../paths';
 
 // Moved verbatim from server.ts (rate limiting, JWT tokens, auth middleware, master password).
@@ -18,7 +20,7 @@ interface RateLimitEntry {
 /** Returns the bucket a request counts against, or null when this limiter does not apply to it. */
 type RateLimitKeyFn = (req: express.Request) => string | null;
 
-const clientIp = (req: express.Request) => req.ip || req.socket.remoteAddress || 'unknown';
+const clientIp: (req: express.Request) => string = clientIpOf;
 
 export function createRateLimiter(
   windowMs: number,
@@ -145,6 +147,7 @@ export interface AuthTokenPayload {
   role: 'admin' | 'driver';
   iat: number;       // issued at (epoch seconds)
   exp: number;       // expiration timestamp (epoch seconds)
+  pw?: string;       // changes with the password: a new password ends the older sessions
 }
 
 function base64UrlEncode(input: string | Buffer): string {
@@ -160,12 +163,26 @@ function base64UrlDecode(str: string): string {
   return Buffer.from(s, 'base64').toString('utf8');
 }
 
-export function signToken(payload: Omit<AuthTokenPayload, 'iat' | 'exp'>, expiresInSeconds: number = 7 * 24 * 3600): string {
+/** Tells two passwords apart without giving anything about them away */
+function passwordStamp(role: AuthTokenPayload['role'], sub: string): string {
+  const password = role === 'driver' ? getDriverByLogin(sub)?.password : getStaffPassword(sub);
+  return crypto.createHmac('sha256', JWT_SECRET).update(`password:${password || ''}`).digest('hex').slice(0, 16);
+}
+
+/** The account behind a session: still there, active, and with the password it was opened with */
+function accountAllows(session: AuthTokenPayload): boolean {
+  const active = session.role === 'driver' ? isActiveDriver(getDriverByLogin(session.sub)) : Boolean(getStaffAccess(session.sub));
+  // Sessions from before December 2026 have no stamp; they end by themselves within a week
+  return active && (session.pw === undefined || session.pw === passwordStamp(session.role, session.sub));
+}
+
+export function signToken(payload: Omit<AuthTokenPayload, 'iat' | 'exp' | 'pw'>, expiresInSeconds: number = 7 * 24 * 3600): string {
   const now = Math.floor(Date.now() / 1000);
   const fullPayload: AuthTokenPayload = {
     ...payload,
     iat: now,
     exp: now + expiresInSeconds,
+    pw: passwordStamp(payload.role, payload.sub),
   };
   const header = { alg: 'HS256', typ: 'JWT' };
   const encHeader = base64UrlEncode(JSON.stringify(header));
@@ -229,24 +246,25 @@ export function getBearerToken(req: express.Request): string | null {
   return null;
 }
 
-// Optional helper to check current authenticated user without throwing 401
+/** The signed-in user of a request, or null. Worked out once per request. */
 export function tryGetAuthUser(req: express.Request): AuthTokenPayload | null {
+  const known = (req as any).session as AuthTokenPayload | null | undefined;
+  if (known !== undefined) return known;
   const token = getBearerToken(req);
-  if (!token) return null;
-  return verifyToken(token);
+  const session = token ? verifyToken(token) : null;
+  return ((req as any).session = session && accountAllows(session) ? session : null);
 }
 
 // Middleware: Authenticate valid session (Driver or Admin)
 export function requireAuth(req: express.Request, res: express.Response, next: express.NextFunction) {
-  const token = getBearerToken(req);
-  if (!token) {
-    return res.status(401).json({ success: false, message: 'Authentication required: missing or invalid session token' });
+  const user = tryGetAuthUser(req);
+  if (!user) {
+    const message = getBearerToken(req)
+      ? 'Your sign-in has ended. Please sign in again.'
+      : 'Authentication required: missing or invalid session token';
+    return res.status(401).json({ success: false, message });
   }
-  const payload = verifyToken(token);
-  if (!payload) {
-    return res.status(401).json({ success: false, message: 'Authentication failed: invalid or expired session token' });
-  }
-  (req as any).user = payload;
+  (req as any).user = user;
   next();
 }
 
@@ -263,15 +281,29 @@ export function requireAdmin(req: express.Request, res: express.Response, next: 
   if (payload.role !== 'admin') {
     return res.status(403).json({ success: false, message: 'Access denied: Administrator privileges required' });
   }
+  // Checked on every request: an account that was switched off or deleted stops working at once
+  if (!getStaffAccess(payload.sub)) {
+    return res.status(403).json({ success: false, message: 'Access denied: this staff account is inactive or no longer exists' });
+  }
+  if (!accountAllows(payload)) {
+    return res.status(401).json({ success: false, message: 'Your sign-in has ended because the password was changed. Please sign in again.' });
+  }
   (req as any).user = payload;
   next();
 }
 
 /**
- * Middleware: a staff session that currently holds `feature` (checked against the live RBAC
+ * Middleware: a staff session that currently holds all `features` (checked against the live RBAC
  * store on every request). Global Admin always passes. Sets req.user and req.staff.
  */
-export function requirePermission(...features: string[]) {
+export const requirePermission = (...features: string[]) =>
+  staffWith(features, (has) => features.every(has));
+
+/** The same for data that several screens show: one of the `features` is enough. */
+export const requireAnyPermission = (...features: string[]) =>
+  staffWith(features, (has) => features.some(has));
+
+function staffWith(features: string[], isEnough: (has: (feature: string) => boolean) => boolean) {
   return (req: express.Request, res: express.Response, next: express.NextFunction) => {
     requireAdmin(req, res, () => {
       const user = (req as any).user as AuthTokenPayload;
@@ -279,8 +311,8 @@ export function requirePermission(...features: string[]) {
       if (!access) {
         return res.status(403).json({ success: false, message: 'Access denied: this staff account is inactive or no longer exists' });
       }
-      const missing = features.filter((f) => !access.permissions.includes(f));
-      if (missing.length > 0) {
+      if (!isEnough((f) => access.permissions.includes(f))) {
+        const missing = features.filter((f) => !access.permissions.includes(f));
         logger.warn('SECURITY', `Permission denied for ${access.username}: needs [${missing.join(', ')}] on ${req.method} ${req.originalUrl || req.url}`);
         return res.status(403).json({ success: false, message: `Access denied: your role does not have the "${missing.join('", "')}" permission` });
       }

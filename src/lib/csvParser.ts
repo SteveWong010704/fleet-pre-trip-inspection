@@ -1,120 +1,14 @@
-import { Vehicle, Driver, InspectionRecord, InspectionCheckItem, CheckStatus, isMultiDepotRole, parseAssignedDepots } from '../types';
-import { klDayMonthYear, klDateTimeSeconds } from './klTime';
+import { Vehicle, Driver, isMultiDepotRole, parseAssignedDepots } from '../types';
 import { DRIVER_CSV_COLUMNS, DRIVER_DESIGNATIONS, normalizeDesignation, isBadDepotName, looksLikeRouteCode } from './driverRules';
+import { csvRow } from './csvCell';
 
-export function parseVehicleCsv(csvText: string): Partial<Vehicle>[] {
-  const lines = csvText.split(/\r?\n/).filter(line => line.trim().length > 0);
-  if (lines.length < 2) return [];
-
-  // Parse header
-  const headers = lines[0].split(',').map(h => h.trim().toUpperCase());
-  const results: Partial<Vehicle>[] = [];
-
-  for (let i = 1; i < lines.length; i++) {
-    const rawLine = lines[i];
-    // basic CSV line splitter that respects quotes
-    const values: string[] = [];
-    let insideQuote = false;
-    let currentVal = '';
-
-    for (let c = 0; c < rawLine.length; c++) {
-      const char = rawLine[c];
-      if (char === '"' || char === "'") {
-        insideQuote = !insideQuote;
-      } else if (char === ',' && !insideQuote) {
-        values.push(currentVal.trim());
-        currentVal = '';
-      } else {
-        currentVal += char;
-      }
-    }
-    values.push(currentVal.trim());
-
-    if (values.length === 0 || !values.some(v => v.length > 0)) continue;
-
-    const rowObj: Record<string, string> = {};
-    headers.forEach((h, idx) => {
-      rowObj[h] = values[idx] || '';
-    });
-
-    // Flexible column matching
-    const vehicleNo = (
-      rowObj['VEHICLE NO.'] ||
-      rowObj['VEHICLE NO'] ||
-      rowObj['VEHICLENO'] ||
-      rowObj['PLATE'] ||
-      rowObj['PLATE NO'] ||
-      rowObj['VEHICLE_NO'] ||
-      values[2] ||
-      values[1] ||
-      ''
-    ).replace(/['"\s]/g, '').toUpperCase();
-
-    if (!vehicleNo || vehicleNo === 'VEHICLENO') continue;
-
-    const cardNo = rowObj['CARD NO.'] || rowObj['CARD NO'] || rowObj['CARDNO'] || values[1] || '';
-    const pinNo = rowObj['PIN NO.'] || rowObj['PIN NO'] || rowObj['PINNO'] || values[3] || '';
-    const litre = parseFloat(rowObj['LITRE (L)'] || rowObj['LITRE'] || values[4]) || 24;
-    const limitRm = parseFloat(rowObj['LIMIT (RM)'] || rowObj['LIMIT'] || values[5]) || 107;
-    const branch = (rowObj['BRANCH'] || rowObj['DEPOT'] || values[7] || 'BL').trim().toUpperCase();
-    const area = (
-      rowObj['AREA'] ||
-      rowObj['ROUTE'] ||
-      rowObj['AREA CODE'] ||
-      rowObj['ASSIGNED ROUTE'] ||
-      rowObj['ROUTE / AREA'] ||
-      values[6] ||
-      ''
-    ).trim().toUpperCase() || `${branch}01`;
-    const costCenter = rowObj['COST CENTER'] || rowObj['COSTCENTER'] || values[8] || 'K11200';
-    const brand = rowObj['BRAND'] || values[9] || 'HINO';
-    const advertisement = rowObj['ADVERTISEMENT'] || values[11] || '';
-    const yearOfMade = rowObj['YEAR OF MADE'] || rowObj['YEAR'] || values[12] || 2024;
-    const model = rowObj['MODEL'] || values[13] || 'Commercial Cargo';
-    const engineNo = rowObj['ENGINE NO.'] || rowObj['ENGINE NO'] || values[14] || '';
-    const chassisNo = rowObj['CHASIS NO.'] || rowObj['CHASSIS NO'] || values[15] || '';
-    const registrationDate = rowObj['REGISTRATION DATE'] || values[16] || klDayMonthYear(new Date());
-    const tonnage = rowObj['TONNAGE'] || values[17] || 1;
-    const capacity = rowObj['CAPACITY'] || values[18] || 2750;
-    const permit = rowObj['PERMIT'] || values[19] || 'JPJ';
-    const tyreSize = rowObj['TYRE SIZE'] || rowObj['TYRESIZE'] || values[20] || '195/75R15';
-    const batteryType = rowObj['BATTERY TYPE'] || rowObj['BATTERY'] || values[21] || '95D31L';
-    const qrToken = (rowObj['QR TOKEN'] || rowObj['QRTOKEN'] || rowObj['TOKEN'] || '').trim().toUpperCase();
-
-    results.push({
-      vehicleNo,
-      qrToken: qrToken || undefined,
-      cardNo,
-      pinNo,
-      litre,
-      limitRm,
-      area,
-      assignedRoute: area,
-      branch,
-      costCenter,
-      brand,
-      advertisement,
-      yearOfMade,
-      model,
-      engineNo,
-      chassisNo,
-      registrationDate,
-      tonnage,
-      capacity,
-      permit,
-      tyreSize,
-      batteryType,
-      currentStatus: 'Pending Inspection',
-      currentOdometer: 50000,
-    });
-  }
-
-  return results;
-}
-
-/** One CSV line -> cells. Only double quotes quote ("" is a quote inside); an apostrophe (SHA'ARI) is plain text. */
+/**
+ * One CSV line -> cells. Only double quotes quote ("" is a quote inside); an apostrophe (DA'UD) is
+ * plain text, except the one our own export puts in front of = + - @ (see csvCell).
+ */
 function splitCsvLine(line: string): string[] {
   const out: string[] = [];
+  const add = (cell: string) => out.push(cell.trim().replace(/^'(?=[=+\-@])/, ''));
   let cur = '';
   let quoted = false;
   for (let i = 0; i < line.length; i++) {
@@ -124,11 +18,110 @@ function splitCsvLine(line: string): string[] {
       else if (ch === '"') quoted = false;
       else cur += ch;
     } else if (ch === '"') quoted = true;
-    else if (ch === ',') { out.push(cur.trim()); cur = ''; }
+    else if (ch === ',') { add(cur); cur = ''; }
     else cur += ch;
   }
-  out.push(cur.trim());
+  add(cur);
   return out;
+}
+
+/** Finds the column of each field by its NAME, so moved, missing or extra columns can not shift values */
+function findColumns(headerLine: string, names: Record<string, string[]>) {
+  const headers = splitCsvLine(headerLine).map((h) => h.toUpperCase().replace(/[._]/g, ' ').replace(/\s+/g, ' ').trim());
+  const at: Record<string, number | undefined> = {};
+  for (const [field, accepted] of Object.entries(names)) {
+    const index = headers.findIndex((h) => accepted.includes(h));
+    if (index >= 0) at[field] = index;
+  }
+  return { at, unknown: headers.filter((h, i) => h && !Object.values(at).includes(i)) };
+}
+
+const linesOf = (csvText: string) => csvText.replace(/^\uFEFF/, '').split(/\r?\n/).filter((line) => line.trim().length > 0);
+
+/** Header names of the truck list, in capitals and without dots */
+const VEHICLE_CSV_COLUMNS = {
+  vehicleNo: ['VEHICLE NO', 'VEHICLENO', 'VEHICLE', 'PLATE', 'PLATE NO', 'PLATE NUMBER', 'NO PLAT'],
+  cardNo: ['CARD NO', 'CARDNO', 'FUEL CARD', 'FUEL CARD NO'],
+  pinNo: ['PIN NO', 'PINNO', 'PIN'],
+  litre: ['LITRE (L)', 'LITRE'],
+  limitRm: ['LIMIT (RM)', 'LIMIT RM', 'LIMIT'],
+  area: ['AREA', 'ROUTE', 'AREA CODE', 'ASSIGNED ROUTE', 'ROUTE / AREA'],
+  branch: ['BRANCH', 'DEPOT', 'DEPOT CODE', 'CAWANGAN'],
+  costCenter: ['COST CENTER', 'COSTCENTER', 'COST CENTRE'],
+  brand: ['BRAND'],
+  logoDate: ['LOGO DATE'],
+  advertisement: ['ADVERTISEMENT'],
+  yearOfMade: ['YEAR OF MADE', 'YEAR'],
+  model: ['MODEL'],
+  engineNo: ['ENGINE NO', 'ENGINENO'],
+  chassisNo: ['CHASIS NO', 'CHASSIS NO', 'CHASSISNO'],
+  registrationDate: ['REGISTRATION DATE'],
+  tonnage: ['TONNAGE'],
+  capacity: ['CAPACITY'],
+  permit: ['PERMIT'],
+  tyreSize: ['TYRE SIZE', 'TYRESIZE'],
+  batteryType: ['BATTERY TYPE', 'BATTERY'],
+  qrToken: ['QR TOKEN', 'QRTOKEN', 'TOKEN'],
+};
+const NUMBER_FIELDS = ['litre', 'limitRm', 'yearOfMade', 'tonnage', 'capacity'];
+const CAPITAL_FIELDS = ['area', 'branch', 'qrToken'];
+/** Columns of our own export that an import leaves alone */
+const NEVER_IMPORTED = ['NO', '#', 'BIL', 'AGES', 'STATUS', 'LAST INSPECTION'];
+
+export interface VehicleCsvResult {
+  vehicles: Partial<Vehicle>[];
+  /** Problems that stop the import (nothing is saved while there is one) */
+  errors: string[];
+  /** Things that were left out or ignored */
+  warnings: string[];
+}
+
+/**
+ * Reads the truck list by column NAME only. A row holds just what its cells say: an empty cell or a
+ * missing column leaves that field of an existing truck as it is.
+ */
+export function parseVehicleCsv(csvText: string): VehicleCsvResult {
+  const vehicles: Partial<Vehicle>[] = [];
+  const errors: string[] = [];
+  const warnings: string[] = [];
+  const lines = linesOf(csvText);
+  if (lines.length < 2) return { vehicles, errors: ['The file needs a header row and at least one vehicle row.'], warnings };
+
+  const { at, unknown } = findColumns(lines[0], VEHICLE_CSV_COLUMNS);
+  if (at.vehicleNo === undefined) {
+    return { vehicles, errors: ['Missing column: Vehicle No. Use the headers of the template in the first row.'], warnings };
+  }
+  const ignored = unknown.filter((h) => !NEVER_IMPORTED.includes(h));
+  if (ignored.length) warnings.push(`These columns are not used and were ignored: ${ignored.join(', ')}.`);
+
+  const seen = new Set<string>();
+  for (let i = 1; i < lines.length; i++) {
+    const values = splitCsvLine(lines[i]);
+    if (!values.some((v) => v)) continue;
+    const vehicle: Record<string, string | number> = {};
+    const plate = String(values[at.vehicleNo] ?? '').replace(/['"\s]/g, '').toUpperCase();
+    if (!plate) {
+      errors.push(`Row ${i + 1}: no Vehicle No.`);
+      continue;
+    }
+    const who = `Row ${i + 1} (${plate})`;
+    if (seen.has(plate)) warnings.push(`${who}: this plate is in the file more than once; the last row counts.`);
+    seen.add(plate);
+
+    for (const [field, index] of Object.entries(at)) {
+      const text = String(values[index!] ?? '').trim();
+      if (!text || text === '****') continue; // '****' = hidden from the person who exported the file
+      if (NUMBER_FIELDS.includes(field)) {
+        const number = parseFloat(text.replace(/,/g, ''));
+        if (Number.isFinite(number)) vehicle[field] = number;
+        else warnings.push(`${who}: "${text}" is not a number and was left out.`);
+      } else {
+        vehicle[field] = CAPITAL_FIELDS.includes(field) ? text.toUpperCase() : text;
+      }
+    }
+    vehicles.push({ ...vehicle, vehicleNo: plate, ...(vehicle.area ? { assignedRoute: vehicle.area } : {}) } as Partial<Vehicle>);
+  }
+  return { vehicles, errors, warnings };
 }
 
 export interface DriverCsvResult {
@@ -146,16 +139,10 @@ export interface DriverCsvResult {
 export function parseDriverCsv(csvText: string): DriverCsvResult {
   const errors: string[] = [];
   const warnings: string[] = [];
-  const lines = csvText.replace(/^﻿/, '').split(/\r?\n/).filter(line => line.trim().length > 0);
+  const lines = linesOf(csvText);
   if (lines.length < 2) return { drivers: [], errors: ['The file needs a header row and at least one driver row.'], warnings };
 
-  const headers = splitCsvLine(lines[0]).map(h => h.trim().toUpperCase().replace(/\s+/g, ' '));
-  const col: Partial<Record<keyof typeof DRIVER_CSV_COLUMNS, number>> = {};
-  for (const [field, names] of Object.entries(DRIVER_CSV_COLUMNS)) {
-    const idx = headers.findIndex(h => names.includes(h));
-    if (idx >= 0) (col as any)[field] = idx;
-  }
-  const unknown = headers.filter((h, i) => h && !Object.values(col).includes(i));
+  const { at: col, unknown } = findColumns(lines[0], DRIVER_CSV_COLUMNS);
   if (unknown.length) warnings.push(`These columns are not used and were ignored: ${unknown.join(', ')}.`);
 
   const missing: string[] = [];
@@ -211,7 +198,7 @@ export function parseDriverCsv(csvText: string): DriverCsvResult {
     const name = get('name').toUpperCase();
     if (!name) errors.push(`${who}: Name is empty.`);
 
-    const rawStatus = (get('status') || 'A').toUpperCase();
+    const rawStatus = get('status').toUpperCase();
     const status: 'A' | 'I' = (rawStatus === 'I' || rawStatus.startsWith('INACT')) ? 'I' : 'A';
     const parsedNo = parseInt(get('no'), 10);
 
@@ -219,16 +206,16 @@ export function parseDriverCsv(csvText: string): DriverCsvResult {
       ...(Number.isNaN(parsedNo) ? {} : { no: parsedNo }),
       employeeId: employeeId || loginId,
       loginId,
-      // Empty password: a new driver gets the default, an existing one keeps theirs
+      // An empty cell changes nothing on a driver who is in the list already
       ...(get('password') ? { password: get('password') } : {}),
       name,
       designation,
       depot,
       ...(givenDepotName && !isBadDepotName(givenDepotName) ? { depotName: givenDepotName } : {}),
       ...(depotCodes.length > 1 ? { depots: depotCodes.join(',') } : {}),
-      licenseType: get('licenseType') || 'GDL Heavy',
-      phone: get('phone') || '+60 12-000 0000',
-      status,
+      ...(get('licenseType') ? { licenseType: get('licenseType') } : {}),
+      ...(get('phone') ? { phone: get('phone') } : {}),
+      ...(rawStatus ? { status } : {}),
       // No dateCreated: the server sets it for new drivers only, so an import never rewrites it
     });
   }
@@ -260,265 +247,28 @@ export function exportVehiclesToCsv(vehicles: Vehicle[]): string {
     'Status',
     'Last Inspection',
   ];
-
-  const rows = vehicles.map((v, i) => [
+  const rows = vehicles.map((v, i) => csvRow([
     i + 1,
-    `"${v.cardNo || ''}"`,
-    `"${v.vehicleNo}"`,
-    `"${v.pinNo || ''}"`,
-    v.litre || 24,
-    v.limitRm || 107,
-    `"${v.area || ''}"`,
-    `"${v.branch || ''}"`,
-    `"${v.costCenter || ''}"`,
-    `"${v.brand || ''}"`,
-    `"${v.model || ''}"`,
-    v.yearOfMade || '',
-    `"${v.engineNo || ''}"`,
-    `"${v.chassisNo || ''}"`,
-    v.tonnage || 1,
-    v.capacity || '',
-    `"${v.tyreSize || ''}"`,
-    `"${v.batteryType || ''}"`,
-    `"${v.qrToken || ''}"`,
-    `"${v.currentStatus}"`,
-    `"${v.lastInspectionDate || 'N/A'}"`,
-  ]);
-
-  return [headers.join(','), ...rows.map(r => r.join(','))].join('\n');
-}
-
-function parseCheckStatus(val?: string): CheckStatus {
-  if (!val) return 'Pass';
-  const clean = val.toLowerCase().trim();
-  if (clean.includes('fail') || clean.includes('defect') || clean.includes('issue') || clean.includes('bad') || clean.includes('no')) {
-    return 'Fail';
-  }
-  if (clean.includes('n/a') || clean.includes('na') || clean.includes('not applicable')) {
-    return 'NA';
-  }
-  return 'Pass';
-}
-
-function parseFuelLevel(val?: string): number {
-  if (!val) return 100;
-  const clean = val.toLowerCase().trim();
-  if (clean.includes('100') || clean.includes('full')) return 100;
-  if (clean.includes('75') || clean.includes('3/4')) return 75;
-  if (clean.includes('50') || clean.includes('1/2')) return 50;
-  if (clean.includes('25') || clean.includes('1/4')) return 25;
-  if (clean.includes('empty') || clean.includes('reserve') || clean.includes('15') || clean.includes('0')) return 15;
-  const num = parseInt(clean.replace(/[^\d]/g, ''), 10);
-  return isNaN(num) ? 100 : Math.min(100, Math.max(0, num));
-}
-
-export function parseInspectionCsv(csvText: string): Partial<InspectionRecord>[] {
-  const lines = csvText.split(/\r?\n/).filter(line => line.trim().length > 0);
-  if (lines.length < 2) return [];
-
-  // Split headers respecting quotes
-  const rawHeaderLine = lines[0];
-  const headers: string[] = [];
-  let inQ = false;
-  let curr = '';
-  for (let c = 0; c < rawHeaderLine.length; c++) {
-    const ch = rawHeaderLine[c];
-    if (ch === '"' || ch === "'") inQ = !inQ;
-    else if (ch === ',' && !inQ) {
-      headers.push(curr.trim());
-      curr = '';
-    } else curr += ch;
-  }
-  headers.push(curr.trim());
-
-  const results: Partial<InspectionRecord>[] = [];
-
-  const default10Def = [
-    { id: 'tires_wheels', code: 1, category: 'Chassis & Rolling Gear', title: 'Tires & Wheels (5 Photos)', subtext: 'Tires & Spare Tyre Pressure' },
-    { id: 'brake_system', code: 2, category: 'Control & Stopping', title: 'Brake System', subtext: 'Brake System, Brake Fluid & Air Pressure' },
-    { id: 'lights_indicators', code: 3, category: 'Visibility & Signals', title: 'Lights & Indicators', subtext: 'Lights, Turn Signals & Hazard' },
-    { id: 'steering_handling', code: 4, category: 'Control & Stopping', title: 'Steering & Handling', subtext: 'Steering & Suspension' },
-    { id: 'radiator_coolant', code: 5, category: 'Engine & Cooling', title: 'Radiator & Coolant Level', subtext: 'Radiator Tank, Cap & Coolant' },
-    { id: 'dashboard_warnings', code: 6, category: 'Instruments & Electronics', title: 'Dashboard & Warnings', subtext: 'Dashboard Cluster & Warnings' },
-    { id: 'emergency_equipment', code: 7, category: 'Safety & Emergency', title: 'Emergency Equipment', subtext: 'Safety Equipment & Fire Extinguisher' },
-    { id: 'body_passenger_doors', code: 8, category: 'Body & Access', title: 'Cargo & Body (4 Sides)', subtext: 'Cargo Box & Body Integrity' },
-    { id: 'diesel_fuel_cap', code: 9, category: 'Fuel & Security', title: 'Diesel Fuel Tank & Cap', subtext: 'Diesel Filler Cap & Tank' },
-    { id: 'fluids_powertrain', code: 10, category: 'Engine & Fluids', title: 'Fluids & Powertrain', subtext: 'Engine Oil, Transmission & Battery' },
-  ];
-
-  for (let i = 1; i < lines.length; i++) {
-    const rawLine = lines[i];
-    const values: string[] = [];
-    let insideQuote = false;
-    let currentVal = '';
-
-    for (let c = 0; c < rawLine.length; c++) {
-      const char = rawLine[c];
-      if (char === '"' || char === "'") {
-        insideQuote = !insideQuote;
-      } else if (char === ',' && !insideQuote) {
-        values.push(currentVal.trim());
-        currentVal = '';
-      } else {
-        currentVal += char;
-      }
-    }
-    values.push(currentVal.trim());
-
-    if (values.length === 0 || !values.some(v => v.length > 0)) continue;
-
-    const rowObj: Record<string, string> = {};
-    headers.forEach((h, idx) => {
-      rowObj[h] = values[idx] || '';
-      rowObj[h.toUpperCase()] = values[idx] || '';
-    });
-
-    // Helper to find value from possible key patterns
-    const findVal = (patterns: string[]): string => {
-      for (const p of patterns) {
-        if (rowObj[p] !== undefined && rowObj[p] !== '') return rowObj[p];
-        if (rowObj[p.toUpperCase()] !== undefined && rowObj[p.toUpperCase()] !== '') return rowObj[p.toUpperCase()];
-        for (const [k, v] of Object.entries(rowObj)) {
-          if (k.toLowerCase().includes(p.toLowerCase()) && v) {
-            return v;
-          }
-        }
-      }
-      return '';
-    };
-
-    // Find Vehicle Plate
-    let vehicleNo = findVal([
-      'Vehicle Plate No.',
-      'Vehicle Plate',
-      'Vehicle Plate No',
-      'Vehicle No',
-      'VEHICLE NO.',
-      'PLATE',
-      'Vehicle No.',
-      'Plate Number',
-    ]).replace(/['"\s]/g, '').toUpperCase();
-
-    if (!vehicleNo) {
-      // Check column 1 or 3
-      if (values[1] && /^[A-Z0-9]{3,10}$/i.test(values[1].replace(/\s/g, ''))) {
-        vehicleNo = values[1].replace(/['"\s]/g, '').toUpperCase();
-      } else if (values[3] && /^[A-Z0-9]{3,10}$/i.test(values[3].replace(/\s/g, ''))) {
-        vehicleNo = values[3].replace(/['"\s]/g, '').toUpperCase();
-      }
-    }
-
-    if (!vehicleNo || vehicleNo === 'VEHICLENO' || vehicleNo === 'VEHICLEPLATE') continue;
-
-    // Driver Name & ID
-    const driverName = findVal(['Driver Name', 'Driver / Inspector', 'Inspector', 'Driver']) || 'Driver';
-    const driverId = (findVal(['Driver Employee ID', 'Login ID', 'Driver ID', 'Employee ID', 'Driver Badge']) || 'SF7620').toUpperCase();
-    const depot = (findVal(['Depot Branch', 'Branch', 'Depot', 'Station']) || 'BL').trim().toUpperCase();
-    const route = (findVal(['Route', 'Area', 'Assigned Route', 'Area Code', 'Route / Area']) || `${depot}01`).trim().toUpperCase();
-
-    // Odometer
-    const rawOdo = findVal(['Current Odometer', 'Odometer (KM)', 'Odometer KM', 'Odometer']);
-    const odometer = parseInt((rawOdo || '').replace(/[^\d]/g, ''), 10) || 50000;
-
-    // Fuel Level
-    const rawFuel = findVal(['Fuel Gauge Level', 'Fuel Level (%)', 'Fuel Level %', 'Fuel']);
-    const fuelLevel = parseFuelLevel(rawFuel);
-
-    // Defect Notes
-    const defectNotes = findVal(['Defect Notes', 'Defect Summary', 'Defect Details', 'Defects', 'Remarks']);
-
-    // Check items status
-    const itemStatuses: CheckStatus[] = [
-      parseCheckStatus(findVal(['Tires & Wheels', 'Tires & Pressure', 'Tires', 'Tires Condition'])),
-      parseCheckStatus(findVal(['Brake System', 'Brakes', 'Braking Efficiency'])),
-      parseCheckStatus(findVal(['Lights, Turn Signals', 'Lights & Indicators', 'Lights', 'Turn Signals'])),
-      parseCheckStatus(findVal(['Steering & Handling', 'Steering & Suspension', 'Steering', 'Handling'])),
-      parseCheckStatus(findVal(['Radiator & Coolant Level', 'Radiator', 'Coolant Level', 'Coolant', 'Mirrors & Windshield', 'Mirrors & Wipers'])),
-      parseCheckStatus(findVal(['Dashboard Warnings', 'Dashboard & Warnings', 'Dashboard', 'Instrument Cluster'])),
-      parseCheckStatus(findVal(['Safety Equipment', 'Emergency Equipment', 'Emergency', 'Fire Extinguisher'])),
-      parseCheckStatus(findVal(['Cargo & Body', 'Cargo Box, Doors', 'Cargo Doors & Seals', 'Body & Cargo Doors', 'Cargo Doors', 'Doors'])),
-      parseCheckStatus(findVal(['Diesel Fuel Tank & Cap', 'Diesel Fuel Cap', 'Diesel Cap', 'Fuel Cap', 'HVAC', 'Cabin Ventilation'])),
-      parseCheckStatus(findVal(['Fluids & Powertrain', 'Engine Oil', 'Battery', 'Engine Oil & Coolant', 'Fluids'])),
-    ];
-
-    const items: InspectionCheckItem[] = default10Def.map((def, idx) => ({
-      ...def,
-      status: itemStatuses[idx] || 'Pass',
-      defectNote: itemStatuses[idx] === 'Fail' ? defectNotes : undefined,
-    }));
-
-    const defectCount = items.filter(it => it.status === 'Fail').length;
-    const rawResult = findVal(['Overall Result', 'Result', 'Status']);
-    const overallResult: 'Pass' | 'Fail' = rawResult.toLowerCase().includes('pass')
-      ? 'Pass'
-      : rawResult.toLowerCase().includes('fail')
-      ? 'Fail'
-      : (defectCount > 0 ? 'Fail' : 'Pass');
-
-    // Timestamp & Certificate ID
-    const rawTimestamp = findVal(['Timestamp', 'Date & Time', 'Date', 'Time']);
-    const validDate = rawTimestamp ? new Date(rawTimestamp) : new Date();
-    const formattedDate = klDateTimeSeconds(!isNaN(validDate.getTime()) ? validDate : new Date());
-    const certificateId = findVal(['Certificate ID', 'Cert ID', 'ID']) || undefined;
-
-    results.push({
-      id: certificateId,
-      timestamp: !isNaN(validDate.getTime()) ? validDate.toISOString() : new Date().toISOString(),
-      formattedDate,
-      driverId,
-      driverName,
-      driverDesignation: 'SALESMAN',
-      driverDepot: depot,
-      vehicleNo,
-      vehicleBranch: depot,
-      route,
-      odometer,
-      fuelLevel,
-      healthDeclaration: true,
-      overallResult,
-      items,
-      defectCount,
-      defectSummary: defectNotes || (defectCount > 0 ? items.filter(it => it.status === 'Fail').map(it => it.title).join(', ') : undefined),
-    });
-  }
-
-  return results;
-}
-
-export function exportInspectionsToCsv(inspections: InspectionRecord[]): string {
-  const headers = [
-    'No',
-    'Certificate ID',
-    'Date & Time',
-    'Vehicle Plate',
-    'Brand & Model',
-    'Branch',
-    'Route',
-    'Driver ID',
-    'Driver Name',
-    'Odometer KM',
-    'Fuel Level %',
-    'Result',
-    'Defects',
-    'Defect Details',
-  ];
-
-  const rows = inspections.map((r, idx) => [
-    idx + 1,
-    `"${r.id}"`,
-    `"${r.formattedDate}"`,
-    `"${r.vehicleNo}"`,
-    `"${(r.vehicleBrand || '') + ' ' + (r.vehicleModel || '')}"`,
-    `"${r.vehicleBranch || r.driverDepot || ''}"`,
-    `"${r.route || ''}"`,
-    `"${r.driverId}"`,
-    `"${r.driverName}"`,
-    r.odometer,
-    r.fuelLevel,
-    `"${r.overallResult}"`,
-    r.defectCount,
-    `"${(r.defectSummary || '').replace(/"/g, '""')}"`,
-  ]);
-
-  return [headers.join(','), ...rows.map(e => e.join(','))].join('\n');
+    v.cardNo,
+    v.vehicleNo,
+    v.pinNo,
+    v.litre,
+    v.limitRm,
+    v.area,
+    v.branch,
+    v.costCenter,
+    v.brand,
+    v.model,
+    v.yearOfMade,
+    v.engineNo,
+    v.chassisNo,
+    v.tonnage,
+    v.capacity,
+    v.tyreSize,
+    v.batteryType,
+    v.qrToken,
+    v.currentStatus,
+    v.lastInspectionDate || 'N/A',
+  ]));
+  return [headers.join(','), ...rows].join('\n');
 }

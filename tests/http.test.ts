@@ -75,7 +75,7 @@ test('regular driver: one inspection per day, repeat is 409', async () => {
   const dt = await addDriver('T200');
   assert.equal((await submit(dt, 'TST1001')).status, 200);
   assert.equal((await submit(dt, 'TST1002')).status, 409);
-  const status = await api(srv.base, 'GET', '/api/drivers/daily-check/T200');
+  const status = await api(srv.base, 'GET', '/api/drivers/daily-check/T200', { token: dt });
   assert.equal(status.json.hasInspectedToday, true);
   assert.equal(status.json.hasReachedLimit, true);
 });

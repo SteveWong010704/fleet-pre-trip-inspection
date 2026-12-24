@@ -120,12 +120,18 @@ const KL_DATE_PARTS_FORMATTER = new Intl.DateTimeFormat('en-CA', {
   day: '2-digit',
 });
 
+// A DD/MM/YYYY date is read from the first 10 characters only, and thousands of records share them
+const dayByStart = new Map<string, string>();
+
 export function getInspectionDateKey(inspection: InspectionRecord | any): string {
   if (!inspection) return '';
 
   // 1. Follow Inspection Audit Date & Time (formattedDate)
   const formatted = String(inspection.formattedDate || inspection.FormattedDate || '').trim();
   if (formatted) {
+    const start = formatted.slice(0, 10);
+    const known = dayByStart.get(start);
+    if (known) return known;
     // Production FormattedDate is generated with en-GB in storage.ts:
     // "02/11/2026, 08:30:00" = DD/MM/YYYY, HH:mm:ss.
     // Inspection Audit and storage date helpers also interpret this as DD/MM/YYYY.
@@ -142,7 +148,10 @@ export function getInspectionDateKey(inspection: InspectionRecord | any): string
       const year = Number(slashDate[3]);
       const check = new Date(Date.UTC(year, month - 1, day));
       if (month >= 1 && month <= 12 && day >= 1 && check.getUTCFullYear() === year && check.getUTCMonth() === month - 1 && check.getUTCDate() === day) {
-        return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+        const key = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+        if (dayByStart.size > 5000) dayByStart.clear();
+        dayByStart.set(start, key);
+        return key;
       }
     }
 
@@ -564,22 +573,6 @@ export function calculateExecutiveAnalytics(
     if (v.vehicleNo) vehicleMap[v.vehicleNo.replace(/\s+/g, '').toUpperCase()] = v;
   });
 
-  const normalizedInspections = inspections.map(insp => {
-    const cleanPlate = (insp.vehicleNo || '').replace(/\s+/g, '').toUpperCase();
-    const vehicle = vehicleMap[cleanPlate];
-    const resolvedBranch = (insp.vehicleBranch || vehicle?.branch || 'BL').trim().toUpperCase();
-    const resolvedRoute = (insp.route && insp.route !== 'General Route' && !insp.route.startsWith('Route-'))
-      ? insp.route.trim().toUpperCase()
-      : (vehicle?.area || vehicle?.assignedRoute || `${resolvedBranch}01`).trim().toUpperCase();
-
-    return {
-      ...insp,
-      vehicleBranch: resolvedBranch,
-      route: resolvedRoute,
-      truckCategory: insp.truckCategory || vehicle?.truckCategory || 'Small Truck',
-    };
-  });
-
   // Map routes by depot
   const depotRoutesMap: Record<string, Set<string>> = {};
   routes.forEach(r => {
@@ -673,14 +666,25 @@ export function calculateExecutiveAnalytics(
   /** (done / routes that could be done), or 100 when no route could be done */
   const rateOf = (done: number, expected: number) => (expected > 0 ? Number(Math.min(100, (done / expected) * 100).toFixed(1)) : 100);
 
-  // Filter inspections in date range and vehicle scope
-  const scopedInspections = normalizedInspections.filter(insp => {
-    const inspectionDateKey = getInspectionDateKey(insp);
-    if (!inspectionDateKey || inspectionDateKey < startDateKey || inspectionDateKey > endDateKey) return false;
-    if (branchFilter && (insp.vehicleBranch || '').trim().toUpperCase() !== branchFilter) return false;
-    if (categoryFilter && (insp.truckCategory || 'Small Truck') !== categoryFilter) return false;
-    return true;
-  });
+  // Inspections in the date range and vehicle scope. The day comes first: it leaves most of them out,
+  // and it is kept because the day of every record is needed again below.
+  const dayOf = new Map<InspectionRecord, string>();
+  const scopedInspections: InspectionRecord[] = [];
+  for (const insp of inspections) {
+    const day = getInspectionDateKey(insp);
+    if (!day || day < startDateKey || day > endDateKey) continue;
+    const vehicle = vehicleMap[(insp.vehicleNo || '').replace(/\s+/g, '').toUpperCase()];
+    const vehicleBranch = (insp.vehicleBranch || vehicle?.branch || 'BL').trim().toUpperCase();
+    const truckCategory = insp.truckCategory || vehicle?.truckCategory || 'Small Truck';
+    if (branchFilter && vehicleBranch !== branchFilter) continue;
+    if (categoryFilter && truckCategory !== categoryFilter) continue;
+    const ownRoute = insp.route && insp.route !== 'General Route' && !insp.route.startsWith('Route-') ? insp.route : '';
+    const route = (ownRoute || vehicle?.area || vehicle?.assignedRoute || `${vehicleBranch}01`).trim().toUpperCase()
+      || (vehicle?.assignedRoute || vehicle?.area || '').trim().toUpperCase();
+    const record = { ...insp, vehicleBranch, route, truckCategory };
+    scopedInspections.push(record);
+    dayOf.set(record, day);
+  }
 
   // 1. Summary KPIs
   const totalInspections = scopedInspections.length;
@@ -690,9 +694,7 @@ export function calculateExecutiveAnalytics(
   // Track completed routes from inspections
   const inspectedRoutesSet = new Set<string>();
   scopedInspections.forEach(insp => {
-    const v = vehicleMap[insp.vehicleNo?.replace(/\s+/g, '').toUpperCase()];
-    const r = (insp.route || v?.assignedRoute || v?.area || '').trim().toUpperCase();
-    if (r) inspectedRoutesSet.add(r);
+    if (insp.route) inspectedRoutesSet.add(insp.route);
   });
   const completedRoutesCount = inspectedRoutesSet.size;
 
@@ -749,8 +751,7 @@ export function calculateExecutiveAnalytics(
   }
 
   scopedInspections.forEach(insp => {
-    const key = getInspectionDateKey(insp);
-    if (!key) return;
+    const key = dayOf.get(insp)!;
     if (!trendMap[key]) {
       trendMap[key] = { inspected: 0, passed: 0, defects: 0, routes: new Set() };
     }
@@ -760,9 +761,7 @@ export function calculateExecutiveAnalytics(
     } else {
       trendMap[key].defects++;
     }
-    const v = vehicleMap[insp.vehicleNo?.replace(/\s+/g, '').toUpperCase()];
-    const r = (insp.route || v?.assignedRoute || v?.area || '').trim().toUpperCase();
-    if (r) trendMap[key].routes.add(r);
+    if (insp.route) trendMap[key].routes.add(insp.route);
   });
 
   const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -834,9 +833,7 @@ export function calculateExecutiveAnalytics(
     } else {
       depotInspMap[dep].defects++;
     }
-    const v = vehicleMap[insp.vehicleNo?.replace(/\s+/g, '').toUpperCase()];
-    const r = (insp.route || v?.assignedRoute || v?.area || '').trim().toUpperCase();
-    if (r) depotInspMap[dep].inspectedRoutes.add(r);
+    if (insp.route) depotInspMap[dep].inspectedRoutes.add(insp.route);
   });
 
   const depotRankings: DepotRankingItem[] = Object.keys(depotInspMap)
@@ -901,7 +898,7 @@ export function calculateExecutiveAnalytics(
   // re-filtering every scoped inspection for every date x depot pair.
   const inspectionsByDateDepot = new Map<string, InspectionRecord[]>();
   scopedInspections.forEach(insp => {
-    const key = `${getInspectionDateKey(insp)}|${(insp.vehicleBranch || 'BL').toUpperCase()}`;
+    const key = `${dayOf.get(insp)}|${insp.vehicleBranch || 'BL'}`;
     const bucket = inspectionsByDateDepot.get(key);
     if (bucket) bucket.push(insp);
     else inspectionsByDateDepot.set(key, [insp]);
@@ -926,9 +923,7 @@ export function calculateExecutiveAnalytics(
       dayInspections.forEach(insp => {
         if (insp.overallResult === 'Pass') passed++;
         else defects++;
-        const v = vehicleMap[insp.vehicleNo?.replace(/\s+/g, '').toUpperCase()];
-        const r = (insp.route || v?.assignedRoute || v?.area || '').trim().toUpperCase();
-        if (r) dayInspectedRoutes.add(r);
+        if (insp.route) dayInspectedRoutes.add(insp.route);
       });
 
       const assigned = dr.assignedVehicles || 0;
@@ -994,24 +989,26 @@ export function calculateExecutiveAnalytics(
     // date|depot|route -> inspections
     const byDateRoute = new Map<string, InspectionRecord[]>();
     scopedInspections.forEach(insp => {
-      const v = vehicleMap[insp.vehicleNo?.replace(/\s+/g, '').toUpperCase()];
-      const r = (insp.route || v?.assignedRoute || v?.area || '').trim().toUpperCase();
+      const r = insp.route;
       if (!r) return;
-      const dep = (insp.vehicleBranch || v?.branch || 'OTHER').trim().toUpperCase();
+      const dep = insp.vehicleBranch
+        || (vehicleMap[insp.vehicleNo?.replace(/\s+/g, '').toUpperCase()]?.branch || 'OTHER').trim().toUpperCase();
       routeKeys.add(`${dep}|${r}`);
-      const k = `${getInspectionDateKey(insp)}|${dep}|${r}`;
+      const k = `${dayOf.get(insp)}|${dep}|${r}`;
       const bucket = byDateRoute.get(k);
       if (bucket) bucket.push(insp);
       else byDateRoute.set(k, [insp]);
     });
-    const sortedRoutes = Array.from(routeKeys).sort((a, b) => a.localeCompare(b));
+    const sortedRoutes = Array.from(routeKeys).sort((a, b) => a.localeCompare(b)).map(key => {
+      const [dep, route] = key.split('|');
+      return { key, dep, route, assignedVehicles: Array.from(routeVehicles.get(key) || []).sort() };
+    });
     sortedDatesDesc.forEach(dateKey => {
       const d = new Date(dateKey + 'T00:00:00Z');
       const hasAny = trendMap[dateKey].inspected > 0;
       // A Sunday nobody worked would only add "not inspected" noise for every route
       if (d.getUTCDay() === 0 && !hasAny) return;
-      sortedRoutes.forEach(key => {
-        const [dep, route] = key.split('|');
+      sortedRoutes.forEach(({ key, dep, route, assignedVehicles }) => {
         const list = byDateRoute.get(`${dateKey}|${key}`) || [];
         const plates = Array.from(new Set(list.map(i => i.vehicleNo))).sort();
         const drivers = Array.from(new Set(list.map(i => i.driverName).filter(Boolean))).sort();
@@ -1021,7 +1018,7 @@ export function calculateExecutiveAnalytics(
           date: dateKey,
           depot: dep,
           route,
-          assignedVehicles: Array.from(routeVehicles.get(key) || []).sort(),
+          assignedVehicles,
           status: list.length > 0 ? 'Inspected' : out === 'OFF_DAY' ? 'Off day' : out ? OFF_ROAD_LABELS[out] as RouteDailyMetric['status'] : 'Not inspected',
           totalInspections: list.length,
           passedCount: list.length - defects,

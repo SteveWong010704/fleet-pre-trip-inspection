@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { UninspectedDriversReportResult, UninspectedDriverItem, parseAssignedDepots, getDriverDepots } from '../../types';
 import { fetchUninspectedDriversReportApi, fetchDrivers, fetchDepots } from '../../lib/api';
+import { csvRow } from '../../lib/csvCell';
 import {
   AlertTriangle,
   Calendar,
@@ -302,21 +303,21 @@ export const UninspectedDriversAudit: React.FC<UninspectedDriversAuditProps> = (
 
     const csvRows = [
       headers.join(','),
-      ...displayedDrivers.map((d, idx) => [
+      ...displayedDrivers.map((d, idx) => csvRow([
         idx + 1,
-        `"${d.employeeId}"`,
-        `"${d.loginId}"`,
-        `"${d.name.replace(/"/g, '""')}"`,
-        `"${d.depot}"`,
-        `"${d.designation}"`,
-        `"${d.phone}"`,
+        d.employeeId,
+        d.loginId,
+        d.name,
+        d.depot,
+        d.designation,
+        d.phone,
         d.totalDays,
         d.missedCount,
         d.inspectedCount,
-        `"${d.complianceRate}%"`,
-        `"${d.complianceStatus}"`,
-        `"${d.missedDates.map(formatDisplayDate).join('; ')}"`,
-      ].join(',')),
+        `${d.complianceRate}%`,
+        d.complianceStatus,
+        d.missedDates.map(formatDisplayDate).join('; '),
+      ])),
     ];
 
     const blob = new Blob(['\uFEFF' + csvRows.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
@@ -480,6 +481,8 @@ export const UninspectedDriversAudit: React.FC<UninspectedDriversAuditProps> = (
             <p className="text-xs text-slate-500 mt-1">
               Audit and track drivers who did not perform pre-trip inspections for any specific date or custom date range, grouped by depot.
             </p>
+            {errorMsg && <p role="alert" className="text-xs font-bold text-rose-700 mt-1">{errorMsg}</p>}
+            {!errorMsg && reportData?.summary.note && <p className="text-xs font-bold text-amber-700 mt-1">{reportData.summary.note}</p>}
           </div>
 
           {/* Report Extraction Actions */}
@@ -693,7 +696,7 @@ export const UninspectedDriversAudit: React.FC<UninspectedDriversAuditProps> = (
               <Search className="w-4 h-4 absolute left-3 top-2.5 text-slate-400" />
               <input
                 type="text"
-                placeholder="Name, SF7620, 7620, Phone..."
+                placeholder="Name, SF9001, 9001, Phone..."
                 value={search}
                 onChange={e => setSearch(e.target.value)}
                 className="w-full bg-slate-50 border border-slate-200 rounded-xl pl-9 pr-3 py-2 text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500"

@@ -39,9 +39,9 @@ export interface Vehicle {
 
 export interface Driver {
   no: number;
-  employeeId: string; // e.g. SF7620
-  loginId: string;    // e.g. 7620
-  password: string;    // e.g. 762001
+  employeeId: string; // e.g. SF9001
+  loginId: string;    // e.g. 9001
+  password: string;
   name: string;
   designation: string; // SALESMAN, FEEDER, SPV ... (DRIVER_DESIGNATIONS)
   depot: string;      // BL, KL, KJ, etc.
@@ -93,7 +93,7 @@ export const ADMIN_FEATURES: RbacFeature[] = [
   { id: 'bulk', label: 'Bulk Upload & Auto-QR', category: 'Fleet & Assets', description: 'Spreadsheet import batch processor and automatic QR code generation' },
   { id: 'qr', label: 'QR Label Generator', category: 'Fleet & Assets', description: 'Physical high-entropy QR windshield decals and printable label sheets' },
   { id: 'logs', label: 'Security Audit Logs', category: 'Audits & Security', description: 'Forensic tamper-evident audit trails, operator logins, and IP tracking' },
-  { id: 'backup', label: 'Daily Backup (C:\\ Drive)', category: 'System', description: 'Local offline database backups, automated snapshots, and retention manager' },
+  { id: 'backup', label: 'Daily Backup', category: 'System', description: 'Local offline database backups, automated snapshots, and retention manager' },
   { id: 'checklist', label: 'Checklist Manager (View)', category: 'Checklist CMS', description: 'View inspection checkpoints, photo slots, sample photos, texts and published versions' },
   { id: 'checklist_edit', label: 'Checklist Manager (Edit Draft)', category: 'Checklist CMS', description: 'Edit the checklist draft and upload sample photos (needs View). Drivers are not affected until published' },
   { id: 'checklist_publish', label: 'Checklist Manager (Publish)', category: 'Checklist CMS', description: 'Publish the checklist draft to all drivers (needs View). Every publish is versioned and logged' },
@@ -252,6 +252,10 @@ export interface InspectionPhoto {
     address?: string;
   };
   qaAudit?: PhotoQaAudit;
+  /** Phone only: which photo this is while it is being sent (see src/lib/photoUploads.ts) */
+  key?: string;
+  /** Phone only: the server already has this photo under this id */
+  uploadId?: string;
 }
 
 export interface InspectionRecord {
@@ -268,8 +272,10 @@ export interface InspectionRecord {
   vehicleBranch: string;
   truckCategory?: TruckCategory;
   route?: string;
-  odometer: number;
-  fuelLevel: number; // 0 to 100%
+  /** KM the driver typed; null when nothing was filled in */
+  odometer: number | null;
+  /** 0 to 100 (%); null when nothing was filled in */
+  fuelLevel: number | null;
   healthDeclaration: boolean;
   overallResult: 'Pass' | 'Fail';
   items: InspectionCheckItem[];
@@ -301,6 +307,8 @@ export interface InspectionRecord {
   signature?: string;
   /** Checklist Manager version the driver's cards came from (0 = built-in) */
   checklistVersion?: number;
+  /** Made by the phone once per inspection, so sending it twice never stores it twice */
+  submissionId?: string;
 }
 
 export interface AuditLog {
@@ -880,6 +888,8 @@ export interface UninspectedDriversReportResult {
     dateTo: string;
     depot: string;
     totalDays: number;
+    /** Shown when the asked days are not all in the system any more */
+    note?: string;
   };
   drivers: UninspectedDriverItem[];
   dailyRoster: {

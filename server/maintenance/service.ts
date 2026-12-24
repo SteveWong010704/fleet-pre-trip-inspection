@@ -15,6 +15,8 @@ import { getRbacUsers } from '../rbacService';
 import { isPublicHoliday, sendSystemMail } from '../emailReportService';
 import { malaysiaNow } from '../malaysiaTime';
 import type { InspectionRecord } from '../../src/types';
+import { knownOdometer } from '../../src/lib/readings';
+import { truckKey } from '../../src/lib/truckStatusModel';
 import {
   emptyData, defaultSetup, plateKey, idKey, startSteps, finishStep, activeStepIndex, allStepsDone,
   missingApprovals, isRejected, rolesOfUser, slotsFor, bookingEnd, fits, stockLevels, stockOf, averageCost,
@@ -108,12 +110,11 @@ function vehicleInfo(plate: string) {
   return { v: v!, depot, region: String(v!.region || depotRegion(depot) || '').toUpperCase(), route: String(v!.assignedRoute || v!.area || '') };
 }
 
+/** The highest reading of the truck itself and of its newest inspection that has one */
 function latestOdometer(plate: string): number | null {
-  const v: any = getVehicleByPlate(plate);
-  const fromVehicle = Number(v?.currentOdometer);
-  const insp = getInspections({ vehicleNo: plate }).find((i) => Number(i.odometer) > 0);
-  const fromInsp = insp ? Number(insp.odometer) : NaN;
-  const best = Math.max(Number.isFinite(fromVehicle) ? fromVehicle : 0, Number.isFinite(fromInsp) ? fromInsp : 0);
+  const fromInspection = getInspections({ vehicleNo: plate })
+    .find((i) => truckKey(i.vehicleNo) === truckKey(plate) && knownOdometer(i.odometer) !== null);
+  const best = Math.max(knownOdometer(getVehicleByPlate(plate)?.currentOdometer) ?? 0, knownOdometer(fromInspection?.odometer) ?? 0);
   return best > 0 ? best : null;
 }
 

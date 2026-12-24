@@ -25,6 +25,8 @@ function freePort(): Promise<number> {
 
 export interface TestServer {
   base: string;
+  /** The throw-away folder it runs in (data/, uploads/) */
+  cwd: string;
   stop: () => Promise<void>;
 }
 
@@ -71,6 +73,7 @@ export async function startServer(extraEnv: Record<string, string> = {}): Promis
 
   return {
     base,
+    cwd,
     stop: async () => {
       child.kill();
       await new Promise((r) => setTimeout(r, 500));

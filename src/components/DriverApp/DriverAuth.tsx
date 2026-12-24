@@ -1,16 +1,20 @@
 import React, { useState, useEffect } from 'react';
 import { Driver, Vehicle, InspectionRecord } from '../../types';
-import { loginDriver, checkDriverDailyInspection, checkVehicleDailyInspection } from '../../lib/api';
-import { UserCheck, ShieldAlert, KeyRound, User, ArrowRight, RefreshCw, AlertCircle, Truck, ShieldCheck, CheckCircle2 } from 'lucide-react';
+import { loginDriver, checkVehicleDailyInspection, type DriverDailyCheckResponse } from '../../lib/api';
+import { UserCheck, ShieldAlert, KeyRound, User, ArrowRight, RefreshCw, AlertCircle, Truck, ShieldCheck } from 'lucide-react';
 
 interface DriverAuthProps {
-  onAuthenticated: (driver: Driver) => void;
-  activeDriver: Driver | null;
+  onAuthenticated: (driver: Driver, daily: DriverDailyCheckResponse) => void;
   boundVehicle?: Vehicle | null;
+  /** Plate and sticker code in the scanned link: known before the vehicle itself has loaded */
+  link: { plate: string; token: string };
+  /** Why the driver has to sign in again */
+  notice?: string;
   onViewCertificate?: (record: InspectionRecord) => void;
 }
 
-export const DriverAuth: React.FC<DriverAuthProps> = ({ onAuthenticated, activeDriver, boundVehicle, onViewCertificate }) => {
+export const DriverAuth: React.FC<DriverAuthProps> = ({ onAuthenticated, boundVehicle, link, notice, onViewCertificate }) => {
+  const plate = boundVehicle?.vehicleNo || link.plate;
   const [loginId, setLoginId] = useState<string>('');
   const [password, setPassword] = useState<string>('');
   const [errorMsg, setErrorMsg] = useState<string>('');
@@ -18,6 +22,8 @@ export const DriverAuth: React.FC<DriverAuthProps> = ({ onAuthenticated, activeD
   const [alreadyInspectedRecord, setAlreadyInspectedRecord] = useState<InspectionRecord | null>(null);
   const [dailyMax, setDailyMax] = useState<number>(1);
   const [vehicleInspectedRecord, setVehicleInspectedRecord] = useState<InspectionRecord | null>(null);
+  // Whether that record is the whole inspection, or only says who did it
+  const [canShowPass, setCanShowPass] = useState<boolean>(false);
   const [checkingVehicle, setCheckingVehicle] = useState<boolean>(false);
   const [driverCount, setDriverCount] = useState<number | null>(null);
 
@@ -26,30 +32,25 @@ export const DriverAuth: React.FC<DriverAuthProps> = ({ onAuthenticated, activeD
       .then((res) => res.json())
       .then((data) => {
         if (data && Array.isArray(data.drivers)) {
-          setDriverCount(data.drivers.length);
+          // Before signing in only the number is sent, not the list
+          setDriverCount(typeof data.count === 'number' ? data.count : data.drivers.length);
         }
       })
       .catch(() => {});
   }, []);
 
-  // When a vehicle is bound (e.g. from QR scan), check whether this truck has already been inspected today
+  // Was the scanned truck already inspected today?
   useEffect(() => {
-    if (boundVehicle?.vehicleNo) {
-      setCheckingVehicle(true);
-      checkVehicleDailyInspection(boundVehicle.vehicleNo)
-        .then((res) => {
-          if (res.hasInspectedToday && res.inspection) {
-            setVehicleInspectedRecord(res.inspection);
-          } else {
-            setVehicleInspectedRecord(null);
-          }
-        })
-        .catch(() => {})
-        .finally(() => setCheckingVehicle(false));
-    } else {
-      setVehicleInspectedRecord(null);
-    }
-  }, [boundVehicle?.vehicleNo]);
+    if (!plate) return setVehicleInspectedRecord(null);
+    setCheckingVehicle(true);
+    checkVehicleDailyInspection(plate, link.token)
+      .then((res) => {
+        setVehicleInspectedRecord((res.hasInspectedToday && res.inspection) || null);
+        setCanShowPass(Boolean(res.full));
+      })
+      .catch(() => {})
+      .finally(() => setCheckingVehicle(false));
+  }, [plate]);
 
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -63,37 +64,31 @@ export const DriverAuth: React.FC<DriverAuthProps> = ({ onAuthenticated, activeD
 
     setIsAuthenticating(true);
     try {
-      const res = await loginDriver(loginId.trim(), password.trim());
-      if (res.success && res.driver) {
-        // The limit and the re-inspect right come from the server (Inspection Limits setup)
-        const dailyCheck = await checkDriverDailyInspection(res.driver.loginId);
-
-        // If bound truck has already been inspected today:
-        // only a position that may re-inspect (SPV by default) can go on
-        if (boundVehicle?.vehicleNo && !dailyCheck.canRecheck) {
-          const vCheck = await checkVehicleDailyInspection(boundVehicle.vehicleNo);
-          if (vCheck.hasInspectedToday && vCheck.inspection) {
-            setVehicleInspectedRecord(vCheck.inspection);
-            setErrorMsg(`Inspection Blocked: Truck ${boundVehicle.vehicleNo} has already completed daily inspection today (${vCheck.inspection.id}) by driver ${vCheck.inspection.driverName}. Please scan another truck.`);
-            setIsAuthenticating(false);
-            return;
-          }
-        }
-
-        if (dailyCheck.hasReachedLimit && dailyCheck.inspection) {
-          setAlreadyInspectedRecord(dailyCheck.inspection);
-          setDailyMax(dailyCheck.maxAllowed || 1);
-          setErrorMsg(`Daily Inspection Limit Reached: ${res.driver.name} has done ${dailyCheck.inspectionCount} of ${dailyCheck.maxAllowed} inspections allowed today.`);
-          setIsAuthenticating(false);
-          return;
-        }
-
-        onAuthenticated(res.driver);
-      } else {
-        setErrorMsg(res.message || 'Authentication failed. Please verify your Driver ID and Password.');
+      const { success, driver, daily, truck, message, error } = await loginDriver(loginId.trim(), password.trim(), plate || undefined);
+      if (!success || !driver || !daily) {
+        setErrorMsg(message || error || 'Authentication failed. Please verify your Driver ID and Password.');
+        return;
       }
-    } catch (err: any) {
-      setErrorMsg(err.message || 'Server connection failed. Please check your network.');
+
+      // The limit and the re-inspect right come from the server (Inspection Limits setup). A truck
+      // that was already inspected: only a position that may re-inspect (SPV by default) can go on
+      if (truck?.hasInspectedToday && truck.inspection && !daily.canRecheck) {
+        setVehicleInspectedRecord(truck.inspection);
+        setCanShowPass(true);
+        setErrorMsg(`Inspection Blocked: Truck ${plate} has already completed daily inspection today (${truck.inspection.id}) by driver ${truck.inspection.driverName}. Please scan another truck.`);
+        return;
+      }
+
+      if (daily.hasReachedLimit && daily.inspection) {
+        setAlreadyInspectedRecord(daily.inspection);
+        setDailyMax(daily.maxAllowed || 1);
+        setErrorMsg(`Daily Inspection Limit Reached: ${driver.name} has done ${daily.inspectionCount} of ${daily.maxAllowed} inspections allowed today.`);
+        return;
+      }
+
+      onAuthenticated(driver, daily);
+    } catch {
+      setErrorMsg('Server connection failed. Please check your network and try again.');
     } finally {
       setIsAuthenticating(false);
     }
@@ -101,6 +96,13 @@ export const DriverAuth: React.FC<DriverAuthProps> = ({ onAuthenticated, activeD
 
   return (
     <div className="max-w-md mx-auto py-6 space-y-6">
+      {notice && (
+        <div className="p-4 bg-amber-50 border border-amber-300 rounded-2xl text-amber-950 text-xs font-semibold flex items-start space-x-2.5">
+          <AlertCircle className="w-5 h-5 text-amber-600 flex-shrink-0" />
+          <span>{notice}</span>
+        </div>
+      )}
+
       {/* Zero-Preset Database Notification */}
       {driverCount === 0 && (
         <div className="bg-amber-50 border border-amber-300/80 rounded-2xl p-4 text-amber-950 shadow-xs space-y-2.5">
@@ -151,7 +153,7 @@ export const DriverAuth: React.FC<DriverAuthProps> = ({ onAuthenticated, activeD
                 Inspection Blocked • Truck Already Inspected Today
               </div>
               <div className="font-bold text-sm text-rose-950">
-                Truck {boundVehicle?.vehicleNo} has already completed daily inspection
+                Truck {plate} has already completed daily inspection
               </div>
               <p className="text-xs text-rose-800 leading-relaxed">
                 This vehicle was already inspected today by driver <strong>{vehicleInspectedRecord.driverName}</strong> ({vehicleInspectedRecord.driverId}).
@@ -162,7 +164,7 @@ export const DriverAuth: React.FC<DriverAuthProps> = ({ onAuthenticated, activeD
             </div>
           </div>
 
-          {onViewCertificate && (
+          {onViewCertificate && canShowPass && (
             <button
               type="button"
               onClick={() => onViewCertificate(vehicleInspectedRecord)}
@@ -212,7 +214,7 @@ export const DriverAuth: React.FC<DriverAuthProps> = ({ onAuthenticated, activeD
           <h2 className="text-xl font-bold tracking-tight text-slate-900">Driver Sign-In</h2>
           <p className="text-xs text-slate-500">
             {vehicleInspectedRecord
-              ? 'This truck has already completed its daily pre-trip check today.'
+              ? 'This truck has already completed its daily pre-trip check today. Only a position that may inspect it again (for example SPV) can go on.'
               : boundVehicle
               ? 'Sign in with your Driver ID to proceed directly to the 10-point inspection.'
               : 'Sign in with your Driver ID to perform your daily pre-trip inspection.'}
@@ -240,8 +242,7 @@ export const DriverAuth: React.FC<DriverAuthProps> = ({ onAuthenticated, activeD
                 onChange={(e) => setLoginId(e.target.value)}
                 placeholder="Enter Driver ID"
                 autoComplete="username"
-                disabled={!!vehicleInspectedRecord}
-                className="w-full bg-slate-50 border border-slate-300 rounded-xl pl-10 pr-4 py-2.5 text-xs text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 font-mono shadow-sm disabled:opacity-50 disabled:bg-slate-100"
+                className="w-full bg-slate-50 border border-slate-300 rounded-xl pl-10 pr-4 py-2.5 text-xs text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 font-mono shadow-sm"
               />
             </div>
           </div>
@@ -258,26 +259,20 @@ export const DriverAuth: React.FC<DriverAuthProps> = ({ onAuthenticated, activeD
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="Enter Password / PIN"
                 autoComplete="current-password"
-                disabled={!!vehicleInspectedRecord}
-                className="w-full bg-slate-50 border border-slate-300 rounded-xl pl-10 pr-4 py-2.5 text-xs text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 shadow-sm disabled:opacity-50 disabled:bg-slate-100"
+                className="w-full bg-slate-50 border border-slate-300 rounded-xl pl-10 pr-4 py-2.5 text-xs text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 shadow-sm"
               />
             </div>
           </div>
 
           <button
             type="submit"
-            disabled={isAuthenticating || !!vehicleInspectedRecord}
+            disabled={isAuthenticating}
             className="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-3 px-4 rounded-xl text-xs flex items-center justify-center space-x-2 shadow-md shadow-blue-500/25 transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
           >
             {isAuthenticating ? (
               <>
                 <RefreshCw className="w-4 h-4 animate-spin" />
                 <span>Verifying Driver...</span>
-              </>
-            ) : vehicleInspectedRecord ? (
-              <>
-                <CheckCircle2 className="w-4 h-4 text-emerald-300" />
-                <span>Truck Already Inspected Today</span>
               </>
             ) : (
               <>

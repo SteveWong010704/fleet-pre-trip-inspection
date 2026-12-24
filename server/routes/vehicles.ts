@@ -1,25 +1,42 @@
 import express from 'express';
 import {
   getVehicles, getVehicleByPlate, updateVehicle, createVehicle, deleteVehicle,
-  regenerateVehicleQrToken, bulkImportVehicles,
+  regenerateVehicleQrToken, bulkImportVehicles, RuleError,
 } from '../storage';
-import { requireAdmin, requireSecurityPassword, tryGetAuthUser } from '../http/security';
+import { requireAdmin, requireAnyPermission, requirePermission, requireSecurityPassword, tryGetAuthUser } from '../http/security';
+import { getStaffAccess } from '../rbacService';
+import type { Vehicle } from '../../src/types';
+
+const canEdit = requirePermission('fleet');
+
+/** A staff account sees the fuel card PIN and the QR code of a truck only when its work needs them. */
+function forStaff(username: string): (v: Vehicle) => Vehicle {
+  const permissions = getStaffAccess(username)?.permissions || [];
+  const pin = permissions.includes('fleet');
+  const qr = pin || permissions.includes('qr') || permissions.includes('bulk');
+  return (v) => (pin ? v : { ...v, pinNo: '****', ...(qr ? {} : { qrToken: '****' }) });
+}
+
+/** What the driver app needs to know about a truck, and nothing else */
+function forDriver(v: Vehicle, tokenMatches: boolean) {
+  return {
+    no: v.no, vehicleNo: v.vehicleNo, branch: v.branch, area: v.area, assignedRoute: v.assignedRoute, region: v.region,
+    brand: v.brand, model: v.model, truckCategory: v.truckCategory, tonnage: v.tonnage,
+    currentStatus: v.currentStatus, currentOdometer: v.currentOdometer,
+    qrToken: tokenMatches ? v.qrToken : '****',
+  };
+}
 
 export function registerVehicleRoutes(app: express.Express) {
-  // Vehicles list with filters (Mask sensitive fuel PIN and QR security token for non-admins)
-  app.get('/api/vehicles', (req, res) => {
+  // Vehicles list with filters (staff only)
+  app.get('/api/vehicles', requireAdmin, (req, res) => {
     try {
-      const authUser = tryGetAuthUser(req);
-      const isAdmin = authUser?.role === 'admin';
       const { branch, status, search } = req.query;
-      const rawVehicles = getVehicles({
+      const vehicles = getVehicles({
         branch: branch as string,
         status: status as string,
         search: search as string,
-      });
-      const vehicles = isAdmin
-        ? rawVehicles
-        : rawVehicles.map((v) => ({ ...v, pinNo: '****' }));
+      }).map(forStaff((req as any).user.sub));
       res.json({ success: true, count: vehicles.length, vehicles });
     } catch (err: any) {
       res.status(500).json({ success: false, error: err.message });
@@ -63,15 +80,10 @@ export function registerVehicleRoutes(app: express.Express) {
         });
       }
 
-      const safeVehicle = {
-        ...vehicle,
-        pinNo: '****',
-      };
-
       return res.json({
         success: true,
         valid: true,
-        vehicle: safeVehicle,
+        vehicle: forDriver(vehicle, true),
       });
     } catch (err: any) {
       res.status(500).json({ success: false, error: err.message });
@@ -82,7 +94,6 @@ export function registerVehicleRoutes(app: express.Express) {
   app.get('/api/vehicles/:plate', (req, res) => {
     try {
       const authUser = tryGetAuthUser(req);
-      const isAdmin = authUser?.role === 'admin';
       const vehicle = getVehicleByPlate(req.params.plate);
       if (!vehicle) {
         return res.status(404).json({ success: false, message: 'Vehicle not found' });
@@ -99,19 +110,13 @@ export function registerVehicleRoutes(app: express.Express) {
         vehicle.qrToken && queryToken && vehicle.qrToken.toUpperCase() === queryToken
       );
 
-      if (isAdmin) {
-        return res.json({ success: true, vehicle, qrVerified: true });
+      if (authUser?.role === 'admin') {
+        return res.json({ success: true, vehicle: forStaff(authUser.sub)(vehicle), qrVerified: true });
       }
-
-      const safeVehicle = {
-        ...vehicle,
-        pinNo: '****',
-        qrToken: isTokenMatched ? vehicle.qrToken : '****',
-      };
 
       res.json({
         success: true,
-        vehicle: safeVehicle,
+        vehicle: forDriver(vehicle, isTokenMatched),
         qrVerified: isTokenMatched,
       });
     } catch (err: any) {
@@ -120,7 +125,7 @@ export function registerVehicleRoutes(app: express.Express) {
   });
 
   // Regenerate static QR token for vehicle (Admin & Master Password protected)
-  app.post('/api/vehicles/:plate/regenerate-qr-token', requireAdmin, requireSecurityPassword, (req, res) => {
+  app.post('/api/vehicles/:plate/regenerate-qr-token', requireAnyPermission('fleet', 'qr'), requireSecurityPassword, (req, res) => {
     try {
       const updated = regenerateVehicleQrToken(req.params.plate);
       if (!updated) {
@@ -133,7 +138,7 @@ export function registerVehicleRoutes(app: express.Express) {
   });
 
   // Create single vehicle (Admin only)
-  app.post('/api/vehicles/create', requireAdmin, (req, res) => {
+  app.post('/api/vehicles/create', canEdit, (req, res) => {
     try {
       const vehicleData = req.body;
       if (!vehicleData.vehicleNo) {
@@ -142,29 +147,29 @@ export function registerVehicleRoutes(app: express.Express) {
       const created = createVehicle(vehicleData);
       res.json({ success: true, vehicle: created });
     } catch (err: any) {
-      res.status(500).json({ success: false, error: err.message });
+      res.status(err instanceof RuleError ? 400 : 500).json({ success: false, message: err.message, error: err.message });
     }
   });
 
   // Update vehicle (Admin only)
-  app.post('/api/vehicles/update', requireAdmin, (req, res) => {
+  app.post('/api/vehicles/update', canEdit, (req, res) => {
     try {
       const { vehicleNo, updates } = req.body;
       if (!vehicleNo) {
         return res.status(400).json({ success: false, message: 'Vehicle plate is required' });
       }
-      const updated = updateVehicle(vehicleNo, updates);
+      const updated = updateVehicle(vehicleNo, updates || {});
       if (!updated) {
         return res.status(404).json({ success: false, message: 'Vehicle not found' });
       }
       res.json({ success: true, vehicle: updated });
     } catch (err: any) {
-      res.status(500).json({ success: false, error: err.message });
+      res.status(err instanceof RuleError ? 400 : 500).json({ success: false, message: err.message, error: err.message });
     }
   });
 
   // Delete vehicle (Admin only)
-  app.delete('/api/vehicles/:plate', requireAdmin, (req, res) => {
+  app.delete('/api/vehicles/:plate', canEdit, (req, res) => {
     try {
       const deleted = deleteVehicle(req.params.plate);
       if (!deleted) {
@@ -177,7 +182,7 @@ export function registerVehicleRoutes(app: express.Express) {
   });
 
   // Bulk import vehicles (Admin only)
-  app.post('/api/vehicles/bulk', requireAdmin, async (req, res) => {
+  app.post('/api/vehicles/bulk', requirePermission('bulk'), async (req, res) => {
     try {
       const { vehicles } = req.body;
       if (!Array.isArray(vehicles) || vehicles.length === 0) {
@@ -186,7 +191,7 @@ export function registerVehicleRoutes(app: express.Express) {
       const result = await bulkImportVehicles(vehicles);
       res.json({ success: true, ...result, message: `Successfully updated ${result.updated} and added ${result.added} vehicles.` });
     } catch (err: any) {
-      res.status(500).json({ success: false, error: err.message });
+      res.status(err instanceof RuleError ? 400 : 500).json({ success: false, message: err.message, error: err.message });
     }
   });
 }

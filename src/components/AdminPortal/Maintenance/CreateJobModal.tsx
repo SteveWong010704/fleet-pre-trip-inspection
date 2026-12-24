@@ -35,7 +35,7 @@ export function CreateJobModal({ plate: initialPlate = '', issues = [], jobTypeI
       <div className="space-y-3">
         {error && <Notice>{error}</Notice>}
         <Field label="Lorry" hint={lorry ? `${lorry.depot} · ${lorry.model || ''} · route ${lorry.route || '-'}${lorry.held ? ' · already in maintenance' : ''}` : 'Type or pick the plate'}>
-          <input list="maint-lorries" value={plate} onChange={(e) => setPlate(e.target.value.toUpperCase())} disabled={issues.length > 0} className={inputCls} placeholder="e.g. VFH2715" />
+          <input list="maint-lorries" value={plate} onChange={(e) => setPlate(e.target.value.toUpperCase())} disabled={issues.length > 0} className={inputCls} placeholder="e.g. XAA1001" />
           <datalist id="maint-lorries">{lorries.map((l) => <option key={l.plate} value={l.plate}>{l.depot} {l.model}</option>)}</datalist>
         </Field>
         {issues.length > 0 && (

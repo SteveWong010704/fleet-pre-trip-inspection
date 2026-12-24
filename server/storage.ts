@@ -63,6 +63,12 @@ import {
   deleteRbacUser,
 } from './rbacService';
 import { DATA_DIR, UPLOADS_DIR } from './paths';
+import { takePhoto } from './photoInbox';
+import { numberOrNull, MAX_ODOMETER, type NewInspection } from './submission';
+import { SqlBacklog, type SqlKind } from './sqlBacklog';
+import { mergeFromSql } from './sqlMerge';
+import { knownPosition, positionText } from '../src/lib/position';
+import { knownOdometer } from '../src/lib/readings';
 import { getDailyLimitFor } from './dailyLimitStore';
 import { getOffRoadLookup } from './truckStatusStore';
 import {
@@ -72,19 +78,14 @@ import {
   dbLoadVehicles,
   dbSaveVehicle,
   dbDeleteVehicle,
-  dbBulkSaveVehicles,
   dbLoadDrivers,
   dbSaveDriver,
   dbDeleteDriver,
-  dbBulkSaveDrivers,
   dbLoadInspections,
   dbSaveInspection,
-  dbDeleteInspection,
   dbLoadAuditLogs,
   dbSaveAuditLog,
-  dbClearDrivers,
-  dbClearVehicles,
-  dbClearInspections,
+  dbClear,
 } from './mssql';
 
 
@@ -107,7 +108,15 @@ interface StoreState {
   auditLogs: AuditLog[];
   settings?: {
     publicBaseUrl?: string;
+    /** Demo data was removed on purpose: never fill it in again */
+    demoPurged?: boolean;
+    /** This system has worked with SQL Server: everything in it is real */
+    productionDbActive?: boolean;
+    /** The inspections were made up (demo) */
+    demoInspections?: boolean;
   };
+  /** Changes SQL Server does not have yet (see SqlBacklog) */
+  waitingForSql?: string[];
 }
 
 let memoryStore: StoreState = {
@@ -199,7 +208,9 @@ export function initStore() {
         console.log(`[Storage] Configured Public QR Base URL: ${memoryStore.settings.publicBaseUrl}`);
       }
 
-      if (memoryStore.vehicles.length === 0 && memoryStore.drivers.length === 0) {
+      // The system in real use never gets demo records, however empty it is
+      const isLive = Boolean(memoryStore.settings.productionDbActive);
+      if (!isLive && memoryStore.vehicles.length === 0 && memoryStore.drivers.length === 0) {
         memoryStore.vehicles = [...INITIAL_VEHICLES];
         memoryStore.drivers = [...INITIAL_DRIVERS];
         memoryStore.vehicles.forEach((v) => {
@@ -228,7 +239,7 @@ export function initStore() {
       pruneOldInspections(45);
 
       // Seed initial sample inspections and QA audits if store is empty
-      if (memoryStore.inspections.length === 0) {
+      if (!isLive && memoryStore.inspections.length === 0) {
         seedHistoricalInspections(20);
         seedSampleDriverQaAudits();
         console.log(`[Storage] Auto-seeded initial inspections with driver QA audits.`);
@@ -250,6 +261,7 @@ export function initStore() {
     }
 
     if (renameDriverDesignations().length > 0) saveStore();
+    forgetFilledInPhones();
 
     // Initialize Master Operations Hierarchy (Regions, Depots, Routes)
     initOperationsStore(memoryStore.vehicles);
@@ -260,138 +272,153 @@ export function initStore() {
     // Checklist Manager (published checklist, drafts and versions)
     initChecklistStore();
 
-    // Connect to Microsoft SQL Server (SSMS) and synchronize data
-    if (process.env.DB_TYPE !== 'json') {
-      connectMssql().then(async (connected) => {
-        if (connected) {
-          try {
-            const [dbV, dbD, dbI, dbA] = await Promise.all([
-              dbLoadVehicles(),
-              dbLoadDrivers(),
-              dbLoadInspections(),
-              dbLoadAuditLogs(),
-            ]);
-            // When connected to production SQL Server:
-            // 1. Never push mock/seed data to the production database!
-            // 2. Mark demoPurged = true so local demo seed data is permanently disabled.
-            if (!memoryStore.settings) memoryStore.settings = {};
-            (memoryStore.settings as any).demoPurged = true;
-            (memoryStore.settings as any).productionDbActive = true;
-
-            if (dbV.length > 0) {
-              memoryStore.vehicles = dbV;
-              let mssqlTokenMigrated = 0;
-              for (const v of memoryStore.vehicles) {
-                if (!v.qrToken || typeof v.qrToken !== 'string' || !v.qrToken.trim()) {
-                  v.qrToken = generateVehicleQrToken();
-                  dbSaveVehicle(v).catch((e) => console.error(`[MSSQL] Failed to save generated token for ${v.vehicleNo}:`, e));
-                  mssqlTokenMigrated++;
-                }
-              }
-              if (mssqlTokenMigrated > 0) {
-                console.log(`[Storage] Auto-generated static QR security tokens for ${mssqlTokenMigrated} vehicles in SQL Server.`);
-              }
-            } else {
-              // Production DB connected but Vehicles table is empty: do not auto-push demo data!
-              console.log(`[MSSQL Production Safe Sync] SQL Server Vehicles table is empty. Keeping clean 0 vehicles in production; discarded local mock vehicles.`);
-              memoryStore.vehicles = [];
-            }
-
-            if (dbD.length > 0) {
-              memoryStore.drivers = dbD;
-            } else {
-              console.log(`[MSSQL Production Safe Sync] SQL Server Drivers table is empty. Discarded local mock drivers.`);
-              memoryStore.drivers = [];
-            }
-
-            if (dbI.length > 0) {
-              // Intelligent Merge: Retain QA audits, photo mistake audits, and non-overwritten fields
-              const localMap = new Map<string, InspectionRecord>();
-              for (const loc of memoryStore.inspections) {
-                if (loc && loc.id) localMap.set(loc.id, loc);
-              }
-
-              const mergedList: InspectionRecord[] = [];
-              const seenIds = new Set<string>();
-
-              for (const dbRec of dbI) {
-                seenIds.add(dbRec.id);
-                const localRec = localMap.get(dbRec.id);
-                if (localRec) {
-                  // If local record has QA audit decisions, preserve them!
-                  const hasLocalQa = localRec.qaAudits && Object.keys(localRec.qaAudits).length > 0;
-                  const hasDbQa = dbRec.qaAudits && Object.keys(dbRec.qaAudits).length > 0;
-
-                  const mergedQaAudits = hasDbQa ? { ...localRec.qaAudits, ...dbRec.qaAudits } : (localRec.qaAudits || dbRec.qaAudits);
-                  const mergedQaAuditedAt = dbRec.qaAuditedAt || localRec.qaAuditedAt;
-                  const mergedQaAuditedBy = dbRec.qaAuditedBy || localRec.qaAuditedBy;
-
-                  // Merge photos: keep local photos if DB photos array is empty
-                  let mergedPhotos = (dbRec.photos && dbRec.photos.length > 0) ? dbRec.photos : (localRec.photos || []);
-                  if (localRec.photos && localRec.photos.length > 0 && mergedPhotos.length > 0) {
-                    mergedPhotos = mergedPhotos.map(p => {
-                      const lp = localRec.photos.find(x => x.url === p.url || x.slotName === p.slotName || x.itemId === p.itemId);
-                      return {
-                        ...p,
-                        qaAudit: p.qaAudit || lp?.qaAudit,
-                      };
-                    });
-                  }
-
-                  mergedList.push({
-                    ...dbRec,
-                    qaAudits: mergedQaAudits,
-                    qaAuditedAt: mergedQaAuditedAt,
-                    qaAuditedBy: mergedQaAuditedBy,
-                    photos: mergedPhotos,
-                    items: (dbRec.items && dbRec.items.length > 0) ? dbRec.items : (localRec.items || []),
-                  });
-                } else {
-                  mergedList.push(dbRec);
-                }
-              }
-
-              // Preserve any locally created inspections not yet in DB
-              for (const [id, localRec] of localMap.entries()) {
-                if (!seenIds.has(id)) {
-                  mergedList.push(localRec);
-                }
-              }
-
-              memoryStore.inspections = mergedList;
-            } else {
-              // If SQL Server Inspections table is empty, do NOT discard local inspections with audits!
-              if (memoryStore.inspections.length > 0) {
-                console.log(`[MSSQL Safe Sync] SQL Server Inspections table has 0 rows. Preserving ${memoryStore.inspections.length} local inspection records with QA audits.`);
-              }
-            }
-
-            if (dbA.length > 0) {
-              memoryStore.auditLogs = dbA;
-            } else {
-              memoryStore.auditLogs = [];
-            }
-
-            const renamed = renameDriverDesignations();
-            if (renamed.length > 0) {
-              await dbBulkSaveDrivers(renamed).catch((e) => console.error('[MSSQL Error] rename DRIVER to FEEDER:', e));
-            }
-
-            console.log(`[MSSQL Sync] Successfully synchronized with SQL Server: ${memoryStore.vehicles.length} Vehicles, ${memoryStore.drivers.length} Drivers, ${memoryStore.inspections.length} Inspections.`);
-            saveStore(true);
-            invalidateFleetStatsCache();
-          } catch (syncErr) {
-            console.error('[MSSQL Sync Error] Failed to populate cache from SQL Server:', syncErr);
-          }
-        }
-      }).catch(err => {
-        console.warn('[MSSQL Connection Warning] Startup connection failed, running on local cache:', err);
-      }).finally(() => {
-        startupSyncFinished = true;
-      });
-    }
+    if (USES_SQL) keepInStepWithSql();
   } catch (err) {
     console.error('[Storage Error]', err);
+  }
+}
+
+// ----------------- SQL SERVER -----------------
+// The system answers from memory (with a copy in fleet_store.json); SQL Server holds the same data
+// for good. Every change is written to it in the background.
+
+const USES_SQL = process.env.DB_TYPE !== 'json';
+const SQL_RETRY_MS = 60_000;
+
+const sqlBacklog = new SqlBacklog({
+  connected: isMssqlConnected,
+  write: writeToSql,
+  remember: (keys) => {
+    memoryStore.waitingForSql = keys;
+    saveStore();
+  },
+});
+
+/** Makes SQL Server equal to what the system has for this record now. */
+async function writeToSql(kind: SqlKind, id: string): Promise<boolean> {
+  if (kind === 'vehicle') {
+    const vehicle = memoryStore.vehicles.find((v) => normalizePlate(v.vehicleNo) === id);
+    return vehicle ? dbSaveVehicle(vehicle) : dbDeleteVehicle(id);
+  }
+  if (kind === 'driver') {
+    const driver = memoryStore.drivers.find((d) => normalizeId(d.employeeId) === id);
+    return driver ? dbSaveDriver(driver) : dbDeleteDriver(id);
+  }
+  const record = memoryStore.inspections.find((i) => i.id === id);
+  // Not in the system any more (older than 45 days): whatever SQL Server has stays there
+  return record ? dbSaveInspection(record, getDriverByLogin(record.driverId)) : true;
+}
+
+/** Only real data goes to SQL Server: never the demo data of a system that has not worked with it. */
+const writesToSql = () => USES_SQL && Boolean(memoryStore.settings?.productionDbActive);
+
+function vehicleToSql(vehicle: Pick<Vehicle, 'vehicleNo'>): void {
+  if (writesToSql()) void sqlBacklog.push('vehicle', normalizePlate(vehicle.vehicleNo));
+}
+function driverToSql(driver: Pick<Driver, 'employeeId'>): void {
+  if (writesToSql()) void sqlBacklog.push('driver', normalizeId(driver.employeeId));
+}
+function inspectionToSql(record: InspectionRecord): void {
+  if (writesToSql()) void sqlBacklog.push('inspection', record.id);
+}
+/** Writes many records; the number SQL Server has afterwards. */
+const manyToSql = (kind: SqlKind, ids: string[]): Promise<number> =>
+  writesToSql() ? sqlBacklog.pushAll(kind, ids) : Promise.resolve(0);
+
+/** Empties tables in SQL Server first: when that is not possible nothing is cleared at all. */
+async function clearInSql(...tables: Parameters<typeof dbClear>): Promise<void> {
+  if (writesToSql()) await dbClear(...tables);
+}
+
+let sqlLoaded = false;
+
+/** Connects, loads the data once, and from then on repeats the writes that did not work. */
+function keepInStepWithSql(): void {
+  sqlBacklog.restore(memoryStore.waitingForSql);
+  let busy = false;
+  let tries = 0;
+  const run = async () => {
+    if (busy) return;
+    busy = true;
+    try {
+      if (!sqlLoaded && (await connectMssql(tries++ > 0))) {
+        // What was changed here while SQL Server was away goes first
+        if (writesToSql()) await sqlBacklog.flush();
+        sqlLoaded = await loadFromSql();
+      } else if (sqlLoaded) {
+        await sqlBacklog.flush();
+      }
+    } catch (err) {
+      logger.error('SQL', 'Could not synchronise with SQL Server (next try in a minute):', err);
+    } finally {
+      busy = false;
+      startupSyncFinished = true;
+    }
+  };
+  void run();
+  setInterval(run, SQL_RETRY_MS).unref();
+}
+
+/** Takes over what SQL Server has. False when it could not be read: then nothing changes here. */
+async function loadFromSql(): Promise<boolean> {
+  const { changed, stop } = sqlBacklog.watch();
+  try {
+    const [vehicles, drivers, inspections, auditLogs] = await Promise.all([
+      dbLoadVehicles(),
+      dbLoadDrivers(),
+      dbLoadInspections(),
+      dbLoadAuditLogs(MAX_AUDIT_LOGS),
+    ]);
+    if (!vehicles || !drivers || !inspections || !auditLogs) return false;
+
+    // From here on this is a system in real use: demo data is never filled in or written to SQL
+    // Server again, and an empty table means empty.
+    const wasLive = Boolean(memoryStore.settings?.productionDbActive);
+    memoryStore.settings = { ...memoryStore.settings, demoPurged: true, productionDbActive: true };
+    const isDemo = !wasLive && memoryStore.settings.demoInspections;
+    delete memoryStore.settings.demoInspections;
+    const own = { ...memoryStore, auditLogs: wasLive ? memoryStore.auditLogs : [], inspections: isDemo ? [] : memoryStore.inspections };
+    const known = new Set(auditLogs.map((l) => l.id));
+    Object.assign(memoryStore, mergeFromSql(own, { vehicles, drivers, inspections, auditLogs }, changed));
+
+    // Log lines written while SQL Server was away
+    const oldest = auditLogs[auditLogs.length - 1]?.timestamp || '';
+    const missing = memoryStore.auditLogs.filter((l) => !known.has(l.id) && l.timestamp > oldest);
+    void (async () => { for (const log of missing) await dbSaveAuditLog(log); })();
+    memoryStore.auditLogs.length = Math.min(memoryStore.auditLogs.length, MAX_AUDIT_LOGS);
+
+    for (const v of memoryStore.vehicles) {
+      if (typeof v.qrToken === 'string' && v.qrToken.trim()) continue;
+      v.qrToken = generateVehicleQrToken();
+      vehicleToSql(v);
+    }
+    renameDriverDesignations().forEach(driverToSql);
+    forgetFilledInPhones();
+    fillLastInspectionDates();
+
+    logger.info('SQL', `Loaded from SQL Server: ${memoryStore.vehicles.length} vehicles, ${memoryStore.drivers.length} drivers, ${memoryStore.inspections.length} inspections`);
+    pruneOldInspections(45);
+    saveStore(true);
+    invalidateFleetStatsCache();
+    return true;
+  } finally {
+    stop();
+  }
+}
+
+/** SQL Server knows which inspection of a truck was the last one, but not when it was. */
+function fillLastInspectionDates(): void {
+  const newest = new Map<string, InspectionRecord>();
+  for (const i of memoryStore.inspections) {
+    const plate = normalizePlate(i.vehicleNo);
+    if (!newest.has(plate)) newest.set(plate, i);
+  }
+  for (const v of memoryStore.vehicles) {
+    const last = v.lastInspectionDate ? undefined : newest.get(normalizePlate(v.vehicleNo));
+    if (!last) continue;
+    v.lastInspectionDate = last.formattedDate;
+    v.lastInspectionCode = last.id;
+    v.lastDriverName = last.driverName;
   }
 }
 
@@ -413,6 +440,12 @@ function renameDriverDesignations(): Driver[] {
   return changed;
 }
 
+/** The number that an import or a new account got until December 2026 when nobody filled one in */
+const isFilledInPhone = (phone?: string | null) => (phone || '').replace(/[\s-]/g, '') === '+60120000000';
+function forgetFilledInPhones(): void {
+  for (const d of memoryStore.drivers) if (isFilledInPhone(d.phone)) d.phone = '';
+}
+
 // False while the start-up sync with SQL Server is still running. Scheduled emails wait for it,
 // so a report is never built from half-loaded data.
 let startupSyncFinished = process.env.DB_TYPE === 'json';
@@ -427,6 +460,47 @@ let pendingSave = false;
 let lastSaveStartedAt = 0;
 const SAVE_DEBOUNCE_MS = 250;
 const MIN_SAVE_INTERVAL_MS = 2000;
+// SQL Server already has every inspection the moment it is submitted; the file is its copy
+const MIN_SAVE_INTERVAL_WITH_SQL_MS = 5000;
+const SAVE_SLICE_RECORDS = 50;
+
+/**
+ * The store as JSON, a few records at a time. Turning all of it into text in one go kept every
+ * driver waiting for as long as that took (longer with every day of history).
+ */
+async function* storeAsJson(): AsyncGenerator<string> {
+  // Copies of the lists: records may be added or removed while this runs
+  const sections = Object.entries(memoryStore).map(([key, value]) => [key, Array.isArray(value) ? [...value] : value] as const);
+  let separator = '{';
+  for (const [key, value] of sections) {
+    if (value === undefined) continue;
+    yield `${separator}${JSON.stringify(key)}:`;
+    separator = ',';
+    if (!Array.isArray(value)) {
+      yield JSON.stringify(value) ?? 'null';
+      continue;
+    }
+    yield '[';
+    for (let i = 0; i < value.length; i += SAVE_SLICE_RECORDS) {
+      const slice = JSON.stringify(value.slice(i, i + SAVE_SLICE_RECORDS));
+      yield (i > 0 ? ',' : '') + slice.slice(1, -1);
+    }
+    yield ']';
+  }
+  yield separator === '{' ? '{}' : '}';
+}
+
+/** On Windows a file that something else is reading (backup, virus scanner) cannot be replaced for a moment. */
+async function renameWithRetry(from: string, to: string): Promise<void> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await fs.promises.rename(from, to);
+    } catch (err) {
+      if (attempt >= 10) throw err;
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+  }
+}
 
 async function performAtomicSaveAsync() {
   if (isSaving) {
@@ -438,11 +512,15 @@ async function performAtomicSaveAsync() {
   lastSaveStartedAt = Date.now();
 
   try {
-    // Compact JSON serialization: ~60% faster stringify, 60% less heap allocation & disk I/O
-    const serialized = JSON.stringify(memoryStore);
-    // 1. Non-blocking async atomic write: write to temp file then rename
-    await fs.promises.writeFile(STORE_TMP_FILE, serialized, 'utf-8');
-    await fs.promises.rename(STORE_TMP_FILE, STORE_FILE);
+    // 1. Non-blocking atomic write: write to a temp file (other requests run between the
+    //    slices), then rename
+    const file = await fs.promises.open(STORE_TMP_FILE, 'w');
+    try {
+      for await (const piece of storeAsJson()) await file.write(piece);
+    } finally {
+      await file.close();
+    }
+    await renameWithRetry(STORE_TMP_FILE, STORE_FILE);
 
     // 2. Refresh backup copy every 3 saves or on clean startup
     saveCounter++;
@@ -458,14 +536,11 @@ async function performAtomicSaveAsync() {
     // Trigger automated rolling backup asynchronously
     scheduleDebouncedBackup();
   } catch (err) {
-    logger.error('STORAGE', 'Failed to asynchronously save fleet store:', err);
+    logger.error('STORAGE', 'Failed to asynchronously save fleet store (it is still in memory; next try in 30 s):', err);
+    setTimeout(() => saveStore(), 30_000).unref();
   } finally {
     isSaving = false;
-    if (pendingSave) {
-      setImmediate(() => {
-        performAtomicSaveAsync();
-      });
-    }
+    if (pendingSave) saveStore();
   }
 }
 
@@ -480,11 +555,12 @@ export function saveStore(immediate: boolean = false) {
   }
 
   if (saveDebounceTimer) return;
-  // The whole store is rewritten on every save (100MB+ once history builds up), so under
-  // load saves are spaced at least MIN_SAVE_INTERVAL_MS apart. Shutdown still flushes via
-  // saveStoreSync(), and explicit saveStore(true) calls are unaffected.
-  const sinceLast = Date.now() - lastSaveStartedAt;
-  const delay = Math.max(SAVE_DEBOUNCE_MS, MIN_SAVE_INTERVAL_MS - sinceLast);
+  // The whole store is rewritten on every save, so under load saves are spaced apart. Shutdown
+  // still flushes via saveStoreSync(), and explicit saveStore(true) calls are unaffected.
+  // Never negative: when the computer's clock is set back, saving must not wait until it caught up
+  const sinceLast = Math.max(0, Date.now() - lastSaveStartedAt);
+  const interval = isMssqlConnected() ? MIN_SAVE_INTERVAL_WITH_SQL_MS : MIN_SAVE_INTERVAL_MS;
+  const delay = Math.max(SAVE_DEBOUNCE_MS, interval - sinceLast);
   saveDebounceTimer = setTimeout(() => {
     saveDebounceTimer = null;
     performAtomicSaveAsync();
@@ -501,7 +577,15 @@ export function saveStoreSync() {
     // Its own temp file: an asynchronous save may be writing the other one right now
     const tmp = `${STORE_FILE}.sync.tmp`;
     fs.writeFileSync(tmp, serialized, 'utf-8');
-    fs.renameSync(tmp, STORE_FILE);
+    for (let attempt = 1; ; attempt++) {
+      try {
+        fs.renameSync(tmp, STORE_FILE);
+        break;
+      } catch (err) {
+        if (attempt >= 10) throw err;
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100); // see renameWithRetry
+      }
+    }
     try {
       fs.copyFileSync(STORE_FILE, STORE_BACKUP_FILE);
     } catch {}
@@ -526,7 +610,7 @@ function cachedNormalize(cache: Map<string, string>, value: string, fn: (v: stri
 }
 const plateCache = new Map<string, string>();
 const idCache = new Map<string, string>();
-/** 'wxt 3948 ' -> 'WXT3948' (all whitespace removed, upper case) */
+/** 'xaa 1001 ' -> 'XAA1001' (all whitespace removed, upper case) */
 const normalizePlate = (plate: string) =>
   cachedNormalize(plateCache, plate || '', (v) => v.replace(/\s+/g, '').toUpperCase());
 /** ' el0001 ' -> 'EL0001' */
@@ -539,8 +623,9 @@ const normalizeId = (id: string) => cachedNormalize(idCache, id || '', (v) => v.
  */
 function indexInspectionsForDay(targetDate: Date | string): Map<string, InspectionRecord> {
   const index = new Map<string, InspectionRecord>();
+  const day = getCalendarDateString(targetDate);
   for (const i of memoryStore.inspections) {
-    if (!isSameDay(i.timestamp, targetDate)) continue;
+    if (getCalendarDateString(i.timestamp) !== day) continue;
     const plate = normalizePlate(i.vehicleNo);
     if (!index.has(plate)) index.set(plate, i);
   }
@@ -646,10 +731,16 @@ export function getVehicleByPlate(plate: string): Vehicle | undefined {
   };
 }
 
+/** Something the user asked for is not allowed: the API answers 400 and the screen shows why. */
+export class RuleError extends Error {}
+
 export function updateVehicle(vehicleNo: string, updates: Partial<Vehicle>, isInspectionSystem: boolean = false): Vehicle | null {
   const cleanPlate = vehicleNo.replace(/\s+/g, '').toUpperCase();
   const index = memoryStore.vehicles.findIndex(v => v.vehicleNo.replace(/\s+/g, '').toUpperCase() === cleanPlate);
   if (index === -1) return null;
+  if (updates.vehicleNo && normalizePlate(updates.vehicleNo) !== normalizePlate(vehicleNo)) {
+    throw new RuleError(`The plate of ${cleanPlate} cannot be changed, because its inspections belong to it. Add the new plate as a new vehicle.`);
+  }
 
   const currentStatus = memoryStore.vehicles[index].currentStatus;
   const newStatus = updates.currentStatus;
@@ -658,13 +749,13 @@ export function updateVehicle(vehicleNo: string, updates: Partial<Vehicle>, isIn
     // Admin Rule 1: Admin CANNOT manually set a vehicle to 'Ready'
     // Ready can ONLY be achieved when a driver completes and passes a verified pre-trip inspection
     if (newStatus === 'Ready') {
-      throw new Error(`Data Integrity Rule: Direct manual change to 'Ready' is prohibited. A vehicle can only achieve 'Ready' certification when a driver conducts and passes today's pre-trip inspection.`);
+      throw new RuleError(`Data Integrity Rule: Direct manual change to 'Ready' is prohibited. A vehicle can only achieve 'Ready' certification when a driver conducts and passes today's pre-trip inspection.`);
     }
 
     // Admin Rule 2: Admin CANNOT manually change a 'Ready' vehicle to 'Pending Inspection'
     // If a Ready vehicle has an issue, Admin must ground it instead
     if (currentStatus === 'Ready' && newStatus === 'Pending Inspection') {
-      throw new Error(`Data Integrity Rule: Admin cannot change 'Ready' to 'Pending Inspection'. If maintenance or repair is required, change it to 'Grounded'.`);
+      throw new RuleError(`Data Integrity Rule: Admin cannot change 'Ready' to 'Pending Inspection'. If maintenance or repair is required, change it to 'Grounded'.`);
     }
 
     // Admin Rule 3: Allowed transitions for Admin:
@@ -676,52 +767,57 @@ export function updateVehicle(vehicleNo: string, updates: Partial<Vehicle>, isIn
   memoryStore.vehicles[index] = {
     ...memoryStore.vehicles[index],
     ...updates,
-    vehicleNo: updates.vehicleNo ? updates.vehicleNo.replace(/\s+/g, '').toUpperCase() : memoryStore.vehicles[index].vehicleNo,
+    vehicleNo: memoryStore.vehicles[index].vehicleNo,
   };
   linkVehicleToOperations(memoryStore.vehicles[index]);
   invalidateFleetStatsCache();
   saveStore();
-  dbSaveVehicle(memoryStore.vehicles[index]).catch(e => console.error('[MSSQL Error] saveVehicle:', e));
+  vehicleToSql(memoryStore.vehicles[index]);
   return memoryStore.vehicles[index];
 }
 
+/** A truck that was not in the list yet. What nobody filled in about it (year, tyres...) stays empty. */
+function newTruck(plate: string, data: Partial<Vehicle>): Vehicle {
+  const branch = (data.branch || 'BL').trim().toUpperCase();
+  return {
+    no: memoryStore.vehicles.length + 1,
+    vehicleNo: plate,
+    qrToken: data.qrToken || generateVehicleQrToken(),
+    cardNo: data.cardNo || '',
+    pinNo: data.pinNo || '',
+    litre: data.litre || 24,
+    limitRm: data.limitRm || 107,
+    area: data.area || data.assignedRoute || `${branch}01`,
+    branch,
+    costCenter: data.costCenter || 'K11200',
+    brand: data.brand || 'HINO',
+    logoDate: data.logoDate || '',
+    advertisement: data.advertisement || '',
+    yearOfMade: data.yearOfMade || '',
+    model: data.model || 'Commercial Truck',
+    engineNo: data.engineNo || '',
+    chassisNo: data.chassisNo || '',
+    registrationDate: data.registrationDate || '',
+    truckCategory: data.truckCategory || (String(data.model || '').toLowerCase().includes('feeder') ? 'Feeder' : 'Small Truck'),
+    tonnage: data.tonnage || 1,
+    capacity: data.capacity || 2750,
+    permit: data.permit || 'JPJ',
+    tyreSize: data.tyreSize || '',
+    batteryType: data.batteryType || '',
+    currentStatus: data.currentStatus || 'Pending Inspection',
+    currentOdometer: knownOdometer(data.currentOdometer) ?? 0,
+    assignedRoute: data.assignedRoute || data.area || `${branch}01`,
+  };
+}
+
 export function createVehicle(vehicleData: Partial<Vehicle>): Vehicle {
-  const cleanPlate = (vehicleData.vehicleNo || `W${Math.floor(1000 + Math.random() * 9000)}X`).replace(/\s+/g, '').toUpperCase();
-  
-  // If already exists, update
-  const existing = memoryStore.vehicles.find(v => v.vehicleNo.replace(/\s+/g, '').toUpperCase() === cleanPlate);
-  if (existing) {
-    return updateVehicle(cleanPlate, vehicleData)!;
+  const plate = normalizePlate(vehicleData.vehicleNo);
+  if (!plate) throw new RuleError('The vehicle plate number is missing.');
+  if (memoryStore.vehicles.some((v) => normalizePlate(v.vehicleNo) === plate)) {
+    throw new RuleError(`Vehicle ${plate} is already in the list. Open it there to change it. Nothing was saved.`);
   }
 
-  const newVehicle: Vehicle = {
-    no: memoryStore.vehicles.length + 1,
-    vehicleNo: cleanPlate,
-    qrToken: vehicleData.qrToken || generateVehicleQrToken(),
-    cardNo: vehicleData.cardNo || `7002841-500092-${Math.floor(100000 + Math.random() * 900000)}`,
-    pinNo: vehicleData.pinNo || String(Math.floor(1000 + Math.random() * 9000)),
-    litre: vehicleData.litre || 24,
-    limitRm: vehicleData.limitRm || 107,
-    area: vehicleData.area || vehicleData.assignedRoute || `${vehicleData.branch || 'BL'}01`,
-    branch: vehicleData.branch || 'BL',
-    costCenter: vehicleData.costCenter || 'K11200',
-    brand: vehicleData.brand || 'HINO',
-    model: vehicleData.model || 'Commercial Truck',
-    yearOfMade: vehicleData.yearOfMade || 2024,
-    engineNo: vehicleData.engineNo || `ENG-${Math.floor(100000 + Math.random() * 900000)}`,
-    chassisNo: vehicleData.chassisNo || `CHS-${Math.floor(100000 + Math.random() * 900000)}`,
-    registrationDate: vehicleData.registrationDate || klDayMonthYear(new Date()),
-    truckCategory: vehicleData.truckCategory || (String(vehicleData.model || '').toLowerCase().includes('feeder') ? 'Feeder' : 'Small Truck'),
-    tonnage: vehicleData.tonnage || 1,
-    capacity: vehicleData.capacity || 2750,
-    permit: vehicleData.permit || 'JPJ',
-    tyreSize: vehicleData.tyreSize || '195/75R15',
-    batteryType: vehicleData.batteryType || '95D31L',
-    currentStatus: vehicleData.currentStatus || 'Pending Inspection',
-    currentOdometer: vehicleData.currentOdometer || 50000,
-    assignedRoute: vehicleData.assignedRoute || vehicleData.area || `${vehicleData.branch || 'BL'}01`,
-  };
-
+  const newVehicle = newTruck(plate, vehicleData);
   linkVehicleToOperations(newVehicle);
   memoryStore.vehicles.push(newVehicle);
   addAuditLog({
@@ -733,7 +829,7 @@ export function createVehicle(vehicleData: Partial<Vehicle>): Vehicle {
   });
 
   saveStore();
-  dbSaveVehicle(newVehicle).catch(e => console.error('[MSSQL Error] createVehicle:', e));
+  vehicleToSql(newVehicle);
   return newVehicle;
 }
 
@@ -750,62 +846,63 @@ export function deleteVehicle(vehicleNo: string): boolean {
       severity: 'warning',
     });
     saveStore();
-    dbDeleteVehicle(cleanPlate).catch(e => console.error('[MSSQL Error] deleteVehicle:', e));
+    vehicleToSql({ vehicleNo: cleanPlate });
     return true;
   }
   return false;
 }
 
-export async function bulkImportVehicles(vehiclesList: Partial<Vehicle>[]): Promise<{ added: number; updated: number; dbSaved?: number }> {
+/** What a truck list may change on a truck. Its status and odometer come from the inspections only. */
+const TRUCK_LIST_FIELDS = [
+  'qrToken', 'cardNo', 'pinNo', 'litre', 'limitRm', 'area', 'assignedRoute', 'branch', 'costCenter', 'brand', 'logoDate',
+  'advertisement', 'yearOfMade', 'model', 'engineNo', 'chassisNo', 'registrationDate', 'truckCategory', 'tonnage', 'capacity',
+  'permit', 'tyreSize', 'batteryType',
+] as const;
+
+/** The cells of a row that hold something: an empty one, or '****' (a hidden value), changes nothing. */
+function filledInFields(row: Partial<Vehicle>): Partial<Vehicle> {
+  const fields: Record<string, unknown> = {};
+  for (const field of TRUCK_LIST_FIELDS) {
+    const value = row[field];
+    if (value !== undefined && value !== null && value !== '' && value !== '****') fields[field] = value;
+  }
+  return fields;
+}
+
+const listOf = (problems: string[]) =>
+  `Nothing was imported. ${problems.slice(0, 10).join('; ')}${problems.length > 10 ? `; and ${problems.length - 10} more` : ''}.`;
+
+export async function bulkImportVehicles(vehiclesList: Partial<Vehicle>[]): Promise<{
+  added: number;
+  updated: number;
+  dbSaved?: number;
+  /** The code on the QR sticker of every truck in the list */
+  vehicles: Pick<Vehicle, 'vehicleNo' | 'qrToken'>[];
+}> {
+  const rows = vehiclesList
+    .map((item) => ({ plate: normalizePlate(item?.vehicleNo), given: filledInFields(item || {}) }))
+    .filter((row) => row.plate);
+  const byPlate = new Map(memoryStore.vehicles.map((v) => [normalizePlate(v.vehicleNo), v]));
+  const noBranch = rows.filter((row) => !byPlate.has(row.plate) && !row.given.branch);
+  if (noBranch.length) throw new RuleError(listOf(noBranch.map((row) => `${row.plate} is new and needs a Branch (depot)`)));
+
   let added = 0;
-  let updated = 0;
-
-  vehiclesList.forEach(item => {
-    if (!item.vehicleNo) return;
-    const cleanPlate = item.vehicleNo.replace(/\s+/g, '').toUpperCase();
-    const existingIndex = memoryStore.vehicles.findIndex(v => v.vehicleNo.replace(/\s+/g, '').toUpperCase() === cleanPlate);
-
-    if (existingIndex >= 0) {
-      const existingVehicle = memoryStore.vehicles[existingIndex];
-      memoryStore.vehicles[existingIndex] = {
-        ...existingVehicle,
-        ...item,
-        vehicleNo: cleanPlate,
-        qrToken: item.qrToken || existingVehicle.qrToken || generateVehicleQrToken(),
-      };
-      updated++;
+  const touched = new Set<Vehicle>();
+  for (const { plate, given } of rows) {
+    let vehicle = byPlate.get(plate);
+    if (vehicle) {
+      Object.assign(vehicle, given);
     } else {
-      const newVehicle: Vehicle = {
-        no: memoryStore.vehicles.length + 1,
-        vehicleNo: cleanPlate,
-        qrToken: item.qrToken || generateVehicleQrToken(),
-        cardNo: item.cardNo || `7002841-500092-${Math.floor(100000 + Math.random() * 900000)}`,
-        pinNo: item.pinNo || String(Math.floor(1000 + Math.random() * 9000)),
-        litre: item.litre || 24,
-        limitRm: item.limitRm || 107,
-        area: item.area || item.assignedRoute || `${item.branch || 'BL'}01`,
-        branch: item.branch || 'BL',
-        costCenter: item.costCenter || 'K11200',
-        brand: item.brand || 'HINO',
-        model: item.model || 'Commercial Truck',
-        yearOfMade: item.yearOfMade || 2024,
-        engineNo: item.engineNo || `ENG-${Math.floor(100000 + Math.random() * 900000)}`,
-        chassisNo: item.chassisNo || `CHS-${Math.floor(100000 + Math.random() * 900000)}`,
-        registrationDate: item.registrationDate || klDayMonthYear(new Date()),
-        truckCategory: item.truckCategory || (String(item.model || '').toLowerCase().includes('feeder') ? 'Feeder' : 'Small Truck'),
-        tonnage: item.tonnage || 1,
-        capacity: item.capacity || 2750,
-        permit: item.permit || 'JPJ',
-        tyreSize: item.tyreSize || '195/75R15',
-        batteryType: item.batteryType || '95D31L',
-        currentStatus: item.currentStatus || 'Pending Inspection',
-        currentOdometer: item.currentOdometer || 50000,
-        assignedRoute: item.assignedRoute || item.area || `${item.branch || 'BL'}01`,
-      };
-      memoryStore.vehicles.push(newVehicle);
+      vehicle = newTruck(plate, given);
+      memoryStore.vehicles.push(vehicle);
+      byPlate.set(plate, vehicle);
       added++;
     }
-  });
+    touched.add(vehicle);
+  }
+  const updated = touched.size - added;
+  linkAllVehiclesToOperations([...touched]);
+  invalidateFleetStatsCache();
 
   addAuditLog({
     eventType: 'BULK_VEHICLE_UPDATE',
@@ -817,23 +914,8 @@ export async function bulkImportVehicles(vehiclesList: Partial<Vehicle>[]): Prom
 
   saveStore();
 
-  const vehiclesToSave: Vehicle[] = [];
-  vehiclesList.forEach(v => {
-    if (v.vehicleNo) {
-      const fullV = getVehicleByPlate(v.vehicleNo);
-      if (fullV && !vehiclesToSave.some(x => x.vehicleNo === fullV.vehicleNo)) {
-        vehiclesToSave.push(fullV);
-      }
-    }
-  });
-
-  let dbSaved = 0;
-  if (vehiclesToSave.length > 0) {
-    const res = await dbBulkSaveVehicles(vehiclesToSave);
-    dbSaved = res.saved;
-  }
-
-  return { added, updated, dbSaved };
+  const dbSaved = await manyToSql('vehicle', [...touched].map((v) => normalizePlate(v.vehicleNo)));
+  return { added, updated, dbSaved, vehicles: [...touched].map((v) => ({ vehicleNo: v.vehicleNo, qrToken: v.qrToken })) };
 }
 
 export function regenerateVehicleQrToken(vehicleNo: string): Vehicle | null {
@@ -856,7 +938,7 @@ export function regenerateVehicleQrToken(vehicleNo: string): Vehicle | null {
   });
 
   saveStore();
-  dbSaveVehicle(memoryStore.vehicles[index]).catch(e => console.error('[MSSQL Error] regenerateVehicleQrToken:', e));
+  vehicleToSql(memoryStore.vehicles[index]);
   return memoryStore.vehicles[index];
 }
 
@@ -896,10 +978,16 @@ export function getDriverByLogin(loginId: string): Driver | undefined {
   });
 }
 
+/** The account exists and is not marked inactive ('I') */
+export const isActiveDriver = (driver: Driver | undefined): boolean => Boolean(driver) && !/^i/i.test(driver!.status || 'A');
+
 export async function verifyDriverLogin(loginId: string, passwordAttempt: string): Promise<{ success: boolean; driver?: Driver; locked?: boolean; remainingAttempts?: number; message?: string }> {
   const driver = getDriverByLogin(loginId);
   if (!driver) {
     return { success: false, message: 'Driver ID not recognized in fleet directory.' };
+  }
+  if (!isActiveDriver(driver)) {
+    return { success: false, message: 'This driver account is not active. Please contact your administrator.' };
   }
 
   // Check lockout
@@ -935,7 +1023,7 @@ export async function verifyDriverLogin(loginId: string, passwordAttempt: string
     if (legacyPlaintext && isHashingEnabled()) {
       try {
         driver.password = await hashPassword(cleanPass);
-        dbSaveDriver(driver).catch(e => console.error('[MSSQL Error] saveDriverPasswordHash:', e));
+        driverToSql(driver);
       } catch (e) {
         logger.error('AUTH', 'Failed to upgrade driver password hash:', e);
       }
@@ -966,7 +1054,7 @@ export async function verifyDriverLogin(loginId: string, passwordAttempt: string
         severity: 'danger',
       });
       saveStore();
-      dbSaveDriver(driver).catch(e => console.error('[MSSQL Error] saveDriverLockout:', e));
+      driverToSql(driver);
       return { success: false, locked: true, message: 'Account locked: 30 consecutive invalid password attempts reached. Please contact dispatch administrator to unlock your account.' };
     }
 
@@ -975,21 +1063,33 @@ export async function verifyDriverLogin(loginId: string, passwordAttempt: string
   }
 }
 
+/** Where a driver is in the list, by login ID and by employee ID (the first one in the list counts) */
+function driverIndex(): Map<string, number> {
+  const index = new Map<string, number>();
+  memoryStore.drivers.forEach((d, i) => {
+    for (const id of [normalizeId(d.loginId), normalizeId(d.employeeId)]) if (id && !index.has(id)) index.set(id, i);
+  });
+  return index;
+}
+
 export async function bulkImportDrivers(driversList: Partial<Driver>[]): Promise<{ added: number; updated: number; dbSaved?: number }> {
   let added = 0;
   let updated = 0;
+  const loginOf = (item: Partial<Driver>) => normalizeId(item.loginId || item.employeeId);
+  const index = driverIndex();
 
-  // Every row must have a real designation; one bad row stops the whole import before anything is saved
+  // One bad row stops the whole import before anything is saved: a designation must be a real one,
+  // and a new driver needs a password of their own
   const problems: string[] = [];
   driversList = driversList.map((item, i) => {
+    const who = `Row ${i + 1} (${item.employeeId || item.loginId || '?'})`;
+    if (loginOf(item) && !index.has(loginOf(item)) && !item.password) problems.push(`${who}: a new driver needs a Password`);
     if (item.designation === undefined) return item;
     const clean = normalizeDesignation(item.designation);
-    if (!clean) problems.push(`Row ${i + 1} (${item.employeeId || item.loginId || '?'}): Designation "${item.designation}" is not allowed`);
+    if (!clean) problems.push(`${who}: Designation "${item.designation}" is not allowed (use ${DRIVER_DESIGNATIONS.join(', ')})`);
     return { ...item, designation: clean || item.designation };
   });
-  if (problems.length) {
-    throw new Error(`Nothing was imported. ${problems.slice(0, 10).join('; ')}${problems.length > 10 ? `; and ${problems.length - 10} more` : ''}. Allowed: ${DRIVER_DESIGNATIONS.join(', ')}.`);
-  }
+  if (problems.length) throw new RuleError(listOf(problems));
   const depots = depotList();
 
   // Hash imported passwords off the event loop (no-op unless HASH_PASSWORDS=true)
@@ -1002,16 +1102,15 @@ export async function bulkImportDrivers(driversList: Partial<Driver>[]): Promise
   }
 
   driversList.forEach(item => {
-    if (!item.loginId && !item.employeeId) return;
-    const loginKey = (item.loginId || item.employeeId || '').toUpperCase().trim();
-    const existingIndex = memoryStore.drivers.findIndex(d =>
-      d.loginId.toUpperCase() === loginKey || 
-      d.employeeId.toUpperCase() === loginKey
-    );
+    const loginKey = loginOf(item);
+    if (!loginKey) return;
+    const existingIndex = index.get(loginKey) ?? -1;
 
     if (existingIndex >= 0) {
       // The creation date of an existing driver never changes on import
       const { password: importedPassword, dateCreated: _keepCreated, ...itemWithoutPassword } = item;
+      // An old page fills in this phone number when the file has none
+      if (isFilledInPhone(itemWithoutPassword.phone)) delete itemWithoutPassword.phone;
       memoryStore.drivers[existingIndex] = {
         ...memoryStore.drivers[existingIndex],
         ...itemWithoutPassword,
@@ -1029,15 +1128,15 @@ export async function bulkImportDrivers(driversList: Partial<Driver>[]): Promise
     } else {
       const newDriver: Driver = {
         no: memoryStore.drivers.length + 1,
-        employeeId: item.employeeId || `SF${Math.floor(7000 + Math.random() * 1000)}`,
-        loginId: item.loginId || item.employeeId || String(Math.floor(7000 + Math.random() * 1000)),
-        password: item.password || 'password',
+        employeeId: item.employeeId || item.loginId!,
+        loginId: item.loginId || item.employeeId!,
+        password: item.password!,
         name: item.name || 'NEW DRIVER',
         designation: item.designation || 'SALESMAN',
         depot: item.depot || 'BL',
         depotName: item.depotName || '',
-        licenseType: item.licenseType || 'GDL Heavy / Class E',
-        phone: item.phone || '+60 12-000 0000',
+        licenseType: item.licenseType || '',
+        phone: isFilledInPhone(item.phone) ? '' : item.phone || '',
         dateCreated: item.dateCreated || klDayMonthYear(new Date()),
         status: (item.status as 'A' | 'I') || 'A',
         failedAttempts: 0,
@@ -1045,7 +1144,8 @@ export async function bulkImportDrivers(driversList: Partial<Driver>[]): Promise
       };
       applyDriverDepots(newDriver, item);
       newDriver.depotName = resolveDepotName(newDriver.depot, newDriver.depotName, depots);
-      memoryStore.drivers.push(newDriver);
+      const at = memoryStore.drivers.push(newDriver) - 1;
+      for (const id of [normalizeId(newDriver.loginId), normalizeId(newDriver.employeeId)]) if (!index.has(id)) index.set(id, at);
       added++;
     }
   });
@@ -1060,23 +1160,8 @@ export async function bulkImportDrivers(driversList: Partial<Driver>[]): Promise
 
   saveStore();
 
-  const driversToSave: Driver[] = [];
-  driversList.forEach(item => {
-    const key = (item.loginId || item.employeeId || '').toUpperCase().trim();
-    if (key) {
-      const fullD = getDriverByLogin(key);
-      if (fullD && !driversToSave.some(x => x.employeeId === fullD.employeeId)) {
-        driversToSave.push(fullD);
-      }
-    }
-  });
-
-  let dbSaved = 0;
-  if (driversToSave.length > 0) {
-    const res = await dbBulkSaveDrivers(driversToSave);
-    dbSaved = res.saved;
-  }
-
+  const touched = driversList.map((d) => getDriverByLogin(d.loginId || d.employeeId || '')?.employeeId).filter(Boolean) as string[];
+  const dbSaved = await manyToSql('driver', touched.map(normalizeId));
   return { added, updated, dbSaved };
 }
 
@@ -1090,7 +1175,7 @@ const depotList = (): DepotLike[] => opGetDepots([]);
 function checkedDesignation(raw: unknown, who: string): string {
   const clean = normalizeDesignation(raw);
   if (!clean) {
-    throw new Error(`${who}: Designation "${String(raw ?? '').trim() || '(empty)'}" is not allowed. Use one of: ${DRIVER_DESIGNATIONS.join(', ')}.`);
+    throw new RuleError(`${who}: Designation "${String(raw ?? '').trim() || '(empty)'}" is not allowed. Use one of: ${DRIVER_DESIGNATIONS.join(', ')}.`);
   }
   return clean;
 }
@@ -1139,29 +1224,27 @@ export function updateDriver(
   const cleanNewEmp = String(updates.employeeId || '').trim().toUpperCase();
   const cleanNewLogin = String(updates.loginId || '').trim().toUpperCase();
 
-  const index = memoryStore.drivers.findIndex(d => {
-    const dLogin = String(d.loginId || '').trim().toUpperCase();
-    const dEmp = String(d.employeeId || '').trim().toUpperCase();
-
-    // 1. Match original identifier
-    if (cleanKey && (dLogin === cleanKey || dEmp === cleanKey)) return true;
-    // 2. Match original employee ID if provided
-    if (cleanOrigEmp && dEmp === cleanOrigEmp) return true;
-    // 3. Match original login ID if provided
-    if (cleanOrigLogin && dLogin === cleanOrigLogin) return true;
-    // 4. Match fallback identifier
-    if (cleanFallback && (dLogin === cleanFallback || dEmp === cleanFallback)) return true;
-    // 5. Match by driver number if provided
-    if (typeof updates.no === 'number' && typeof d.no === 'number' && d.no === updates.no) return true;
-    // 6. Match by new employee ID if already matching
-    if (cleanNewEmp && dEmp === cleanNewEmp) return true;
-    // 7. Match by new login ID if already matching
-    if (cleanNewLogin && dLogin === cleanNewLogin) return true;
-
-    return false;
-  });
-
+  const loginOf = (d: Driver) => String(d.loginId || '').trim().toUpperCase();
+  const employeeOf = (d: Driver) => String(d.employeeId || '').trim().toUpperCase();
+  // The surest match in the whole list wins; the next rule only counts when nobody fits the one
+  // before. The row number is no identity: two drivers can have the same one.
+  const rules: [string, (d: Driver, key: string) => boolean][] = [
+    [cleanOrigEmp, (d, key) => employeeOf(d) === key],
+    [cleanOrigLogin, (d, key) => loginOf(d) === key],
+    [cleanKey, (d, key) => employeeOf(d) === key || loginOf(d) === key],
+    [cleanFallback, (d, key) => employeeOf(d) === key || loginOf(d) === key],
+    [cleanNewEmp, (d, key) => employeeOf(d) === key],
+    [cleanNewLogin, (d, key) => loginOf(d) === key],
+  ];
+  let index = -1;
+  for (const [key, matches] of rules) {
+    if (index === -1 && key) index = memoryStore.drivers.findIndex((d) => matches(d, key));
+  }
   if (index === -1) return null;
+
+  const taken = memoryStore.drivers.find((d, i) => i !== index
+    && ((cleanNewEmp && employeeOf(d) === cleanNewEmp) || (cleanNewLogin && loginOf(d) === cleanNewLogin)));
+  if (taken) throw new RuleError(`Employee ID / Login ID already belongs to another driver (${taken.employeeId}). Nothing was changed.`);
 
   const originalDriver = { ...memoryStore.drivers[index] };
 
@@ -1196,12 +1279,20 @@ export function updateDriver(
   });
 
   saveStore();
-  dbSaveDriver(memoryStore.drivers[index], {
-    origEmployeeId: originalDriver.employeeId,
-    origLoginId: originalDriver.loginId,
-  }).catch(e => console.error('[MSSQL Error] updateDriver:', e));
+  const now = memoryStore.drivers[index];
+  if (normalizeId(now.employeeId) === normalizeId(originalDriver.employeeId)) {
+    driverToSql(now);
+  } else if (writesToSql()) {
+    // A new Employee ID: the row SQL Server has under the old one is renamed, so the driver's
+    // inspections stay with it. When that does not work both go on the list.
+    void dbSaveDriver(now, { origEmployeeId: originalDriver.employeeId, origLoginId: originalDriver.loginId }).then((saved) => {
+      if (saved) return;
+      driverToSql(originalDriver);
+      driverToSql(now);
+    });
+  }
 
-  return memoryStore.drivers[index];
+  return now;
 }
 
 export function unlockDriver(identifier: string): { success: boolean; message: string; driver?: Driver } {
@@ -1227,7 +1318,7 @@ export function unlockDriver(identifier: string): { success: boolean; message: s
   });
 
   saveStore();
-  dbSaveDriver(memoryStore.drivers[index]).catch(e => console.error('[MSSQL Error] unlockDriver:', e));
+  driverToSql(memoryStore.drivers[index]);
   return {
     success: true,
     message: `Driver ${memoryStore.drivers[index].name} (${memoryStore.drivers[index].employeeId}) unlocked successfully. Attempts reset to 0.`,
@@ -1236,32 +1327,28 @@ export function unlockDriver(identifier: string): { success: boolean; message: s
 }
 
 export function createDriver(driverData: Partial<Driver>): Driver {
-  const loginKey = (driverData.loginId || driverData.employeeId || '').toUpperCase().trim();
-  if (loginKey) {
-    const existing = memoryStore.drivers.find(d => 
-      d.loginId.toUpperCase() === loginKey || 
-      d.employeeId.toUpperCase() === loginKey
-    );
-    if (existing) {
-      return updateDriver(loginKey, driverData)!;
-    }
+  const empId = String(driverData.employeeId || driverData.loginId || '').trim();
+  const logId = String(driverData.loginId || empId.replace(/^SF/i, '')).trim();
+  if (!empId || !logId) throw new RuleError('A new driver needs an Employee ID and a Login ID.');
+  const index = driverIndex();
+  const taken = index.get(normalizeId(logId)) ?? index.get(normalizeId(empId));
+  if (taken !== undefined) {
+    throw new RuleError(`Employee ID / Login ID already belongs to another driver (${memoryStore.drivers[taken].employeeId}). Nothing was saved.`);
   }
-
-  const empId = driverData.employeeId || `SF${Math.floor(7000 + Math.random() * 1000)}`;
-  const logId = driverData.loginId || empId.replace(/^SF/i, '') || String(Math.floor(7000 + Math.random() * 1000));
+  if (!driverData.password) throw new RuleError('A new driver needs a password.');
   const designation = driverData.designation ? checkedDesignation(driverData.designation, empId) : 'SALESMAN';
 
   const newDriver: Driver = {
     no: memoryStore.drivers.length + 1,
     employeeId: empId,
     loginId: logId,
-    password: driverData.password || `${logId}01`,
+    password: driverData.password,
     name: driverData.name || 'NEW DRIVER',
     designation,
     depot: driverData.depot || 'BL',
     depotName: driverData.depotName || '',
-    licenseType: driverData.licenseType ?? 'GDL Heavy / Class E',
-    phone: driverData.phone ?? '+60 12-000 0000',
+    licenseType: driverData.licenseType ?? '',
+    phone: driverData.phone ?? '',
     dateCreated: driverData.dateCreated || klDayMonthYear(new Date()),
     status: (driverData.status as 'A' | 'I') || 'A',
     failedAttempts: 0,
@@ -1280,7 +1367,7 @@ export function createDriver(driverData: Partial<Driver>): Driver {
   });
 
   saveStore();
-  dbSaveDriver(newDriver).catch(e => console.error('[MSSQL Error] createDriver:', e));
+  driverToSql(newDriver);
   return newDriver;
 }
 
@@ -1366,8 +1453,7 @@ export async function applyDriverRepair(designationForInvalid: string | undefine
       severity: 'info',
     });
     saveStore();
-    const list = memoryStore.drivers.filter(d => touched.has(d.employeeId));
-    await dbBulkSaveDrivers(list).catch(e => console.error('[MSSQL Error] applyDriverRepair:', e));
+    await manyToSql('driver', [...touched].map(normalizeId));
   }
   return { ...plan, driversChanged: touched.size };
 }
@@ -1375,13 +1461,9 @@ export async function applyDriverRepair(designationForInvalid: string | undefine
 export function deleteDriver(identifier: string): boolean {
   const cleanKey = String(identifier || '').trim().toUpperCase();
   if (!cleanKey) return false;
-  const prevLen = memoryStore.drivers.length;
-  memoryStore.drivers = memoryStore.drivers.filter(d => {
-    const dLogin = String(d.loginId || '').trim().toUpperCase();
-    const dEmp = String(d.employeeId || '').trim().toUpperCase();
-    return dLogin !== cleanKey && dEmp !== cleanKey;
-  });
-  if (memoryStore.drivers.length < prevLen) {
+  const removed = memoryStore.drivers.filter(d => normalizeId(d.loginId) === cleanKey || normalizeId(d.employeeId) === cleanKey);
+  if (removed.length > 0) {
+    memoryStore.drivers = memoryStore.drivers.filter(d => !removed.includes(d));
     addAuditLog({
       eventType: 'DRIVER_DELETED',
       operator: 'Admin',
@@ -1390,7 +1472,7 @@ export function deleteDriver(identifier: string): boolean {
       severity: 'warning',
     });
     saveStore();
-    dbDeleteDriver(cleanKey).catch(e => console.error('[MSSQL Error] deleteDriver:', e));
+    removed.forEach(driverToSql);
     return true;
   }
   return false;
@@ -1587,12 +1669,56 @@ export function getVehicleDailyInspection(vehicleNo: string): InspectionRecord |
   return existing || null;
 }
 
+/** Plates of all trucks that were already inspected today */
+export function getPlatesInspectedToday(): Set<string> {
+  const now = new Date();
+  return new Set(memoryStore.inspections.filter((i) => isSameDay(i, now)).map((i) => normalizePlate(i.vehicleNo || '')));
+}
+
 export function dailyLimitMessage(name: string, designation: string, done: number, max: number): string {
   return `Daily Inspection Limit Reached: ${name}${designation ? ` (${designation})` : ''} has already done ${done} of ${max} inspection${max === 1 ? '' : 's'} allowed today.`;
 }
 
+/** The inspection this phone already sent, when the first answer got lost on the way to it. */
+export function findSubmission(driverId: string, submissionId?: string): InspectionRecord | undefined {
+  if (!submissionId) return undefined;
+  const id = normalizeId(driverId);
+  return memoryStore.inspections.find((i) => i.submissionId === submissionId && normalizeId(i.driverId) === id);
+}
+
+/** Audit number and name of the built-in check points; they name the photo files */
+const BUILT_IN_CHECKPOINTS: Record<string, { code: number; title: string }> = {
+  tires_wheels: { code: 1, title: 'Tires_Wheels' },
+  brake_system: { code: 2, title: 'Brake_System' },
+  lights_indicators: { code: 3, title: 'Lights_Indicators' },
+  steering_handling: { code: 4, title: 'Steering_Handling' },
+  radiator_coolant: { code: 5, title: 'Radiator_Coolant' },
+  mirrors_wipers: { code: 5, title: 'Radiator_Coolant' }, // Legacy alias
+  dashboard_warnings: { code: 6, title: 'Dashboard_Warnings' },
+  emergency_equipment: { code: 7, title: 'Emergency_Equipment' },
+  body_passenger_doors: { code: 8, title: 'Cargo_Body' },
+  diesel_fuel_cap: { code: 9, title: 'Diesel_Fuel_Cap' },
+  hvac_ventilation: { code: 9, title: 'Diesel_Fuel_Cap' }, // Legacy alias
+  fluids_powertrain: { code: 10, title: 'Fluids_Powertrain' },
+  puspakum_roadtax: { code: 11, title: 'Puspakom_RoadTax' }, // Saturday only
+};
+
+function checkpointFileName(code: number, title: string, slotIndex?: number, slotName?: string): string {
+  const name = (slotName || title)
+    .replace(/^[0-9]+\.\s*/, '')
+    .replace(/[^a-zA-Z0-9]/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^_|_$/g, '');
+  const slot = slotIndex !== undefined ? `_slot${slotIndex + 1}` : '';
+  return `${String(code).padStart(2, '0')}_${name || `Item_${code}`}${slot}.jpg`;
+}
+
 // Inspection APIs
-export function addInspection(inspectionData: Omit<InspectionRecord, 'id' | 'timestamp' | 'formattedDate'>): InspectionRecord {
+/**
+ * Stores a submitted inspection. `uploads` holds the photos the phone sent beforehand
+ * (upload id -> waiting file); other photos carry their data themselves.
+ */
+export function addInspection(inspectionData: NewInspection, uploads: Map<string, string> = new Map()): InspectionRecord {
   const todayStr = getCalendarDateString(new Date());
 
   const driver = getDriverByLogin(inspectionData.driverId);
@@ -1616,180 +1742,63 @@ export function addInspection(inspectionData: Omit<InspectionRecord, 'id' | 'tim
   const dateObj = new Date();
   const timestamp = dateObj.toISOString(); // Store absolute timestamp in UTC; convert for business dates/display.
   const dateStr = getCalendarDateString(dateObj);
-  const yyyymmdd = dateStr.replace(/-/g, '');
-  // Sequence is based on the record count, but must never collide with an existing id
-  // (counts shift after pruning, restoring or syncing from SQL Server)
-  const existingIds = new Set(memoryStore.inspections.map((i) => i.id));
-  let seqNum = memoryStore.inspections.length + 1;
-  while (existingIds.has(`INSP-${yyyymmdd}-${String(seqNum).padStart(4, '0')}`)) seqNum++;
-  const seq = String(seqNum).padStart(4, '0');
-  const id = `INSP-${yyyymmdd}-${seq}`;
+  const id = nextInspectionId(dateStr);
   const formattedDate = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kuala_Lumpur', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).format(dateObj);
 
-  // Standard 10 inspection checkpoints mapping
-  const standardCheckpoints: Record<string, { code: number; title: string }> = {
-    tires_wheels: { code: 1, title: 'Tires_Wheels' },
-    brake_system: { code: 2, title: 'Brake_System' },
-    lights_indicators: { code: 3, title: 'Lights_Indicators' },
-    steering_handling: { code: 4, title: 'Steering_Handling' },
-    radiator_coolant: { code: 5, title: 'Radiator_Coolant' },
-    mirrors_wipers: { code: 5, title: 'Radiator_Coolant' }, // Legacy alias
-    dashboard_warnings: { code: 6, title: 'Dashboard_Warnings' },
-    emergency_equipment: { code: 7, title: 'Emergency_Equipment' },
-    body_passenger_doors: { code: 8, title: 'Cargo_Body' },
-    diesel_fuel_cap: { code: 9, title: 'Diesel_Fuel_Cap' },
-    hvac_ventilation: { code: 9, title: 'Diesel_Fuel_Cap' }, // Legacy alias
-    fluids_powertrain: { code: 10, title: 'Fluids_Powertrain' },
-    puspakum_roadtax: { code: 11, title: 'Puspakom_RoadTax' }, // Saturday only
-  };
   // Checkpoints added in the Checklist Manager: named after their audit number and audit name
+  const checkpoints = { ...BUILT_IN_CHECKPOINTS };
   for (const cp of getPublishedChecklist().config.checkpoints) {
-    if (!standardCheckpoints[cp.id]) standardCheckpoints[cp.id] = { code: cp.code, title: cp.auditName || cp.title };
+    if (!checkpoints[cp.id]) checkpoints[cp.id] = { code: cp.code, title: cp.auditName || cp.title };
   }
 
-  const getCheckpointFilename = (code: number, title?: string, fallbackId?: string, slotIndex?: number, slotName?: string) => {
-    const cleanTitle = (slotName || title || fallbackId || `Item_${code}`)
-      .replace(/^[0-9]+\.\s*/, '')
-      .replace(/[^a-zA-Z0-9]/g, '_')
-      .replace(/_+/g, '_')
-      .replace(/^_|_$/g, '');
-    const slotSuffix = slotIndex !== undefined ? `_slot${slotIndex + 1}` : '';
-    return `${String(code).padStart(2, '0')}_${cleanTitle || `Item_${code}`}${slotSuffix}.jpg`;
-  };
-
-  // 1. Offload photos from Base64 into structured hierarchy: /uploads/YYYY-MM-DD/CAR_PLATE/01_Tires_Wheels.jpg
-  // Photos are written in the background (see queuePhotoWrite) after the daily-limit checks
-  // above have passed, so a rejected submission never writes anything.
+  // Photos go to /uploads/YYYY-MM-DD/CAR_PLATE/01_Tires_Wheels.jpg. They are written in the
+  // background (see queuePhotoWrite) after the daily-limit checks above have passed, so a
+  // rejected submission never writes anything.
   const photoWrites: Promise<void>[] = [];
   const failedPhotoWrites = new Map<string, string>();
-  const savePhoto = (data: string, meta: SavePhotoMetadata) => queuePhotoWrite(data, meta, photoWrites, failedPhotoWrites);
+  // The second inspection of a truck on one day gets its own file names (..._r2.jpg), so it does
+  // not replace the photos of the first one
+  const nth = memoryStore.inspections.filter((i) => normalizePlate(i.vehicleNo) === normalizePlate(inspectionData.vehicleNo) && isSameDay(i, dateObj)).length + 1;
+  const usedNames = new Map<string, number>();
+  const savePhoto = (source: PhotoSource, fileName: string): string => {
+    const same = (usedNames.get(fileName) || 0) + 1;
+    usedNames.set(fileName, same);
+    const suffix = `${same > 1 ? `_${same}` : ''}${nth > 1 ? `_r${nth}` : ''}`;
+    const ownName = suffix ? fileName.replace(/(\.\w+)$/, `${suffix}$1`) : fileName;
+    return queuePhotoWrite(source, { vehicleNo: inspectionData.vehicleNo, dateStr, fileName: ownName }, photoWrites, failedPhotoWrites);
+  };
 
-  let cleanPhotos = inspectionData.photos;
-  if (Array.isArray(cleanPhotos)) {
-    cleanPhotos = cleanPhotos.map((ph, idx) => {
-      if (ph.url && ph.url.startsWith('data:')) {
-        const itemInfo = ph.itemId ? standardCheckpoints[ph.itemId] : undefined;
-        const code = itemInfo?.code || (idx + 1);
-        const title = itemInfo?.title || ph.itemTitle || `Checkpoint_${code}`;
-        const fileName = getCheckpointFilename(code, title, ph.itemId, (ph as any).slotIndex, (ph as any).slotName);
+  const photos = (inspectionData.photos || []).map(({ uploadId, ...ph }, idx) => {
+    const known = ph.itemId ? checkpoints[ph.itemId] : undefined;
+    const code = known?.code || idx + 1;
+    const fileName = checkpointFileName(code, known?.title || ph.itemTitle || `Checkpoint_${code}`, ph.slotIndex, ph.slotName);
+    const waiting = uploadId ? uploads.get(uploadId) : undefined;
+    if (waiting) return { ...ph, url: savePhoto({ file: waiting }, fileName) };
+    return ph.url?.startsWith('data:') ? { ...ph, url: savePhoto(ph.url, fileName) } : ph;
+  });
 
-        const diskPath = savePhoto(ph.url, {
-          vehicleNo: inspectionData.vehicleNo,
-          driverName: inspectionData.driverName,
-          dateStr,
-          fileName,
-          itemCode: code,
-          itemTitle: title,
-          itemId: ph.itemId,
-        });
-        return { ...ph, url: diskPath };
-      }
-      return ph;
-    });
-  }
+  const items = (inspectionData.items || []).map((it, idx) => {
+    if (it.photoUrl?.startsWith('data:')) {
+      const known = checkpoints[it.id];
+      const code = it.code || known?.code || idx + 1;
+      return { ...it, photoUrl: savePhoto(it.photoUrl, checkpointFileName(code, known?.title || it.title || `Item_${code}`)) };
+    }
+    const own = it.photoUrl ? undefined : photos.find((p) => p.itemId === it.id && p.url);
+    return own ? { ...it, photoUrl: own.url } : it;
+  });
 
-  // 2. Offload checklist item photos
-  let cleanItems = inspectionData.items;
-  if (Array.isArray(cleanItems)) {
-    cleanItems = cleanItems.map((it, idx) => {
-      if (it.photoUrl && it.photoUrl.startsWith('data:')) {
-        const itemInfo = it.id ? standardCheckpoints[it.id] : undefined;
-        const code = it.code || itemInfo?.code || (idx + 1);
-        const title = itemInfo?.title || it.title || `Item_${code}`;
-        const fileName = getCheckpointFilename(code, title, it.id);
-
-        const diskPath = savePhoto(it.photoUrl, {
-          vehicleNo: inspectionData.vehicleNo,
-          driverName: inspectionData.driverName,
-          dateStr,
-          fileName,
-          itemCode: code,
-          itemTitle: title,
-          itemId: it.id,
-        });
-        return { ...it, photoUrl: diskPath };
-      } else if (!it.photoUrl && cleanPhotos) {
-        const matched = cleanPhotos.find(p => p.itemId === it.id);
-        if (matched && matched.url) {
-          return { ...it, photoUrl: matched.url };
-        }
-      }
-      return it;
-    });
-  }
-
-  // 3. Offload checkpoints array
-  let cleanCheckpoints = inspectionData.checkpoints;
-  if (Array.isArray(cleanCheckpoints)) {
-    cleanCheckpoints = cleanCheckpoints.map((cp, idx) => {
-      if (cp.photoUrl && cp.photoUrl.startsWith('data:')) {
-        const itemInfo = cp.id ? standardCheckpoints[cp.id] : undefined;
-        const code = cp.code || itemInfo?.code || (idx + 1);
-        const title = itemInfo?.title || cp.title || `CP_${code}`;
-        const fileName = getCheckpointFilename(code, title, cp.id);
-
-        const diskPath = savePhoto(cp.photoUrl, {
-          vehicleNo: inspectionData.vehicleNo,
-          driverName: inspectionData.driverName,
-          dateStr,
-          fileName,
-          itemCode: code,
-          itemTitle: title,
-          itemId: cp.id,
-        });
-        return { ...cp, photoUrl: diskPath };
-      }
-      return cp;
-    });
-  }
-
-  // 4. Offload defect photos
-  let cleanDefects = inspectionData.defects;
-  if (Array.isArray(cleanDefects)) {
-    cleanDefects = cleanDefects.map((def, idx) => {
-      if (def.photoUrl && def.photoUrl.startsWith('data:')) {
-        const fileName = `defect_${idx + 1}.jpg`;
-        const diskPath = savePhoto(def.photoUrl, {
-          vehicleNo: inspectionData.vehicleNo,
-          driverName: inspectionData.driverName,
-          dateStr,
-          isDefect: true,
-          defectIndex: idx + 1,
-          fileName,
-        });
-        return { ...def, photoUrl: diskPath };
-      }
-      return def;
-    });
-  }
-
-  // 5. Offload driver signature
-  let cleanSignature = inspectionData.signature;
-  if (cleanSignature && cleanSignature.startsWith('data:')) {
-    cleanSignature = savePhoto(cleanSignature, {
-      vehicleNo: inspectionData.vehicleNo,
-      driverName: inspectionData.driverName,
-      dateStr,
-      isSignature: true,
-      fileName: 'signature.png',
-    });
-  }
-
+  const signature = inspectionData.signature?.startsWith('data:') ? savePhoto(inspectionData.signature, 'signature.png') : inspectionData.signature;
   const vehicleObj = getVehicleByPlate(inspectionData.vehicleNo);
-  const primaryPhotoUrl = cleanPhotos?.[0]?.url || cleanItems?.find(i => i.photoUrl)?.photoUrl || '';
-  const photoCount = cleanPhotos?.length || 0;
 
   const record: InspectionRecord = {
     ...inspectionData,
     vehicleBranch: inspectionData.vehicleBranch || vehicleObj?.branch || 'KL',
     route: inspectionData.route || vehicleObj?.assignedRoute || (vehicleObj as any)?.route || 'Default Route',
-    items: cleanItems || [],
-    photos: cleanPhotos || [],
-    primaryPhotoUrl,
-    photoCount,
-    checkpoints: cleanCheckpoints,
-    defects: cleanDefects,
-    signature: cleanSignature,
+    items,
+    photos,
+    primaryPhotoUrl: photos[0]?.url || items.find((i) => i.photoUrl)?.photoUrl || '',
+    photoCount: photos.length,
+    signature,
     id,
     timestamp,
     formattedDate,
@@ -1804,24 +1813,26 @@ export function addInspection(inspectionData: Omit<InspectionRecord, 'id' | 'tim
     lastInspectionDate: formattedDate,
     lastInspectionCode: id,
     lastDriverName: record.driverName,
-    currentOdometer: record.odometer,
+    // Nothing typed: the truck keeps the last known reading
+    ...(record.odometer ? { currentOdometer: record.odometer } : {}),
   }, true);
 
   // Add audit log
-  const locNote = record.gpsLocation?.address ? ` [Location: ${record.gpsLocation.address}]` : '';
+  const place = positionText(record.gpsLocation);
+  const locNote = place ? ` [Location: ${record.gpsLocation?.address || place}]` : '';
   addAuditLog({
     eventType: record.overallResult === 'Pass' ? 'INSPECTION_SUBMITTED' : 'VEHICLE_GROUNDED',
     operator: `${record.driverId} (${record.driverName})`,
-    ip: '192.168.1.88',
-    details: record.overallResult === 'Pass' 
-      ? `Vehicle ${record.vehicleNo} PASSED 10-point inspection. Issued pass ${id}.${locNote}`
+    ip: '',
+    details: record.overallResult === 'Pass'
+      ? `Vehicle ${record.vehicleNo} PASSED ${items.length}-point inspection. Issued pass ${id}.${locNote}`
       : `Vehicle ${record.vehicleNo} GROUNDED: ${record.defectCount} defect(s) reported (${record.defectSummary || 'Safety faults'}).${locNote}`,
     severity: record.overallResult === 'Pass' ? 'success' : 'danger',
   });
 
   saveStore();
   invalidateFleetStatsCache();
-  dbSaveInspection(record).catch(e => console.error('[MSSQL Error] saveInspection:', e));
+  inspectionToSql(record);
 
   if (photoWrites.length > 0) {
     pendingInspectionPhotos.set(
@@ -1830,17 +1841,27 @@ export function addInspection(inspectionData: Omit<InspectionRecord, 'id' | 'tim
         if (failedPhotoWrites.size === 0) return;
         // Same fallback as the synchronous writer: keep the photo data in the record itself
         const fix = (url?: string) => (url && failedPhotoWrites.has(url) ? failedPhotoWrites.get(url)! : url);
-        record.photos = (record.photos || []).map((ph) => ({ ...ph, url: fix(ph.url)! }));
-        record.items = (record.items || []).map((it) => ({ ...it, photoUrl: fix(it.photoUrl) }));
-        if (record.checkpoints) record.checkpoints = record.checkpoints.map((cp: any) => ({ ...cp, photoUrl: fix(cp.photoUrl) }));
-        if (record.defects) record.defects = record.defects.map((d: any) => ({ ...d, photoUrl: fix(d.photoUrl) }));
+        record.photos = record.photos.map((ph) => ({ ...ph, url: fix(ph.url)! }));
+        record.items = record.items.map((it) => ({ ...it, photoUrl: fix(it.photoUrl) }));
         record.signature = fix(record.signature);
         record.primaryPhotoUrl = fix(record.primaryPhotoUrl) || '';
         saveStore();
+        inspectionToSql(record);
       })
     );
   }
   return record;
+}
+
+/** The next free INSP-YYYYMMDD-NNNN of a day */
+function nextInspectionId(day: string, taken?: Set<string>): string {
+  // The number follows the record count, but must never collide with an existing id (counts
+  // shift after pruning, restoring or syncing from SQL Server)
+  const ids = taken || new Set(memoryStore.inspections.map((i) => i.id));
+  const prefix = `INSP-${day.replace(/-/g, '')}-`;
+  let n = memoryStore.inspections.length + 1;
+  while (ids.has(`${prefix}${String(n).padStart(4, '0')}`)) n++;
+  return `${prefix}${String(n).padStart(4, '0')}`;
 }
 
 export function getInspections(filters?: {
@@ -1853,6 +1874,20 @@ export function getInspections(filters?: {
   dateFrom?: string;
   dateTo?: string;
 }): InspectionRecord[] {
+  // 'BL,KL' -> ['bl', 'kl']; null = no filter
+  const choices = (value?: string): string[] | null => {
+    const list = (value || '').split(',').map((x) => x.trim().toLowerCase()).filter(Boolean);
+    return list.length === 0 || list.includes('all') ? null : list;
+  };
+  const branches = choices(filters?.branch);
+  const routes = choices(filters?.route);
+  const results = choices(filters?.result);
+  const plate = filters?.vehicleNo?.toLowerCase().trim();
+  const who = filters?.driverId?.toLowerCase().trim();
+  const day = filters?.date?.trim();
+  const from = filters?.dateFrom?.trim() || '';
+  const to = filters?.dateTo?.trim() || (from ? '9999-12-31' : '');
+
   // Ensure vehicle branch and route (area, e.g. BL01) are populated from vehicle catalog.
   // Plate lookup map built once (first vehicle wins, same as getVehicleByPlate) instead of
   // a full vehicle + today's-status lookup for every record.
@@ -1861,82 +1896,28 @@ export function getInspections(filters?: {
     const key = normalizePlate(veh.vehicleNo);
     if (!vehicleByPlate.has(key)) vehicleByPlate.set(key, veh);
   }
-  let list = memoryStore.inspections.map(r => {
+
+  // The date goes first: most questions are about one day out of 45
+  const list: InspectionRecord[] = [];
+  for (const r of memoryStore.inspections) {
+    if (day || to) {
+      const recordDay = getCalendarDateString(r);
+      if (day && recordDay !== day) continue;
+      if (to && (!recordDay || recordDay < from || recordDay > to)) continue;
+    }
+    if (plate && !(r.vehicleNo || '').toLowerCase().includes(plate)) continue;
+    if (who && !(r.driverId || '').toLowerCase().includes(who) && !(r.driverName || '').toLowerCase().includes(who)) continue;
+    if (results && !results.includes(r.overallResult.toLowerCase())) continue;
+
     const v = vehicleByPlate.get(normalizePlate(r.vehicleNo));
-    const resolvedBranch = (r.vehicleBranch || v?.branch || 'BL').trim().toUpperCase();
-    const resolvedRoute = (r.route && r.route !== 'General Route' && !r.route.startsWith('Route-'))
+    const vehicleBranch = (r.vehicleBranch || v?.branch || 'BL').trim().toUpperCase();
+    if (branches && !branches.includes(vehicleBranch.toLowerCase())) continue;
+    const route = (r.route && r.route !== 'General Route' && !r.route.startsWith('Route-'))
       ? r.route.trim().toUpperCase()
-      : (v?.area || v?.assignedRoute || `${resolvedBranch}01`).trim().toUpperCase();
-
-    return {
-      ...r,
-      vehicleBranch: resolvedBranch,
-      route: resolvedRoute,
-    };
-  });
-
-  if (filters?.vehicleNo) {
-    const q = filters.vehicleNo.toLowerCase().trim();
-    list = list.filter(r => (r.vehicleNo || '').toLowerCase().includes(q));
+      : (v?.area || v?.assignedRoute || `${vehicleBranch}01`).trim().toUpperCase();
+    if (routes && !routes.some((rt) => route.toLowerCase().includes(rt))) continue;
+    list.push({ ...r, vehicleBranch, route });
   }
-
-  // Branch filter: Strictly match vehicle's branch
-  if (filters?.branch && filters.branch !== 'ALL') {
-    const selectedBranches = filters.branch
-      .split(',')
-      .map(b => b.trim().toLowerCase())
-      .filter(Boolean);
-    if (selectedBranches.length > 0 && !selectedBranches.includes('all')) {
-      list = list.filter(r => {
-        const vBranch = (r.vehicleBranch || '').toLowerCase().trim();
-        return selectedBranches.includes(vBranch);
-      });
-    }
-  }
-
-  // Route / Area filter: (e.g. BL01, KL01)
-  if (filters?.route && filters.route !== 'ALL') {
-    const selectedRoutes = filters.route
-      .split(',')
-      .map(rt => rt.trim().toLowerCase())
-      .filter(Boolean);
-    if (selectedRoutes.length > 0 && !selectedRoutes.includes('all')) {
-      list = list.filter(r => {
-        const rRoute = (r.route || '').toLowerCase().trim();
-        return selectedRoutes.some(rt => rRoute.includes(rt));
-      });
-    }
-  }
-
-  if (filters?.driverId) {
-    const q = filters.driverId.toLowerCase().trim();
-    list = list.filter(r => (r.driverId || '').toLowerCase().includes(q) || (r.driverName || '').toLowerCase().includes(q));
-  }
-
-  if (filters?.result && filters.result !== 'ALL') {
-    const selectedResults = filters.result
-      .split(',')
-      .map(res => res.trim().toLowerCase())
-      .filter(Boolean);
-    if (selectedResults.length > 0 && !selectedResults.includes('all')) {
-      list = list.filter(r => selectedResults.includes(r.overallResult.toLowerCase()));
-    }
-  }
-
-  if (filters?.date) {
-    const d = filters.date.trim();
-    list = list.filter(r => getCalendarDateString(r) === d);
-  }
-
-  if (filters?.dateFrom || filters?.dateTo) {
-    const fromKey = filters?.dateFrom?.trim() || '';
-    const toKey = filters?.dateTo?.trim() || '9999-12-31';
-    list = list.filter(r => {
-      const localDateKey = getCalendarDateString(r);
-      return Boolean(localDateKey) && localDateKey >= fromKey && localDateKey <= toKey;
-    });
-  }
-
   return list;
 }
 
@@ -1955,7 +1936,6 @@ export function updateInspectionPhotoQa(
 
   const isResetClean = qaAudit.photoQuality === 'correct' && qaAudit.accuracyType === 'accurate' && !qaAudit.adminNote?.trim();
 
-  let matched = false;
   for (const photo of record.photos) {
     if (
       photo.url === photoUrlOrSlot ||
@@ -1974,29 +1954,11 @@ export function updateInspectionPhotoQa(
           auditedAt: qaAudit.auditedAt || new Date().toISOString(),
         };
       }
-      matched = true;
       break;
     }
   }
 
-  // If not matched directly on existing photo object and a mistake was flagged, push it
-  if (!matched && !isResetClean) {
-    record.photos.push({
-      url: photoUrlOrSlot.startsWith('http') || photoUrlOrSlot.startsWith('/') || photoUrlOrSlot.startsWith('data:') ? photoUrlOrSlot : '/sample-photos/front_left_tyre.jpg',
-      slotName: photoUrlOrSlot,
-      itemId: photoUrlOrSlot,
-      itemTitle: photoUrlOrSlot,
-      timestamp: record.timestamp,
-      qaAudit: {
-        photoQuality: qaAudit.photoQuality,
-        accuracyType: qaAudit.accuracyType,
-        adminNote: qaAudit.adminNote?.trim() || '',
-        auditedBy: qaAudit.auditedBy || 'Admin',
-        auditedAt: qaAudit.auditedAt || new Date().toISOString(),
-      },
-    });
-  }
-
+  // A review of something without a photo of its own is kept in qaAudits only
   if (!record.qaAudits) record.qaAudits = {};
   if (isResetClean) {
     delete record.qaAudits[photoUrlOrSlot];
@@ -2016,7 +1978,7 @@ export function updateInspectionPhotoQa(
   // every other request (drivers submitting) for 1-3 seconds on each QA click.
   saveStore();
   scheduleDebouncedBackup();
-  dbSaveInspection(record).catch(e => console.error('[MSSQL Error] Saving QA audit to SQL Server:', e));
+  inspectionToSql(record);
 
   addAuditLog({
     eventType: 'PHOTO_QA_AUDIT',
@@ -2045,13 +2007,20 @@ export function getDriverQaPatternReport(filters?: {
   // Group by depot then driver
   const depotMap = new Map<string, Map<string, { driver: Driver | null; inspections: InspectionRecord[] }>>();
 
+  // Place in the driver list by ID and by name (the first driver that fits counts)
+  const placeById = new Map<string, number>();
+  const placeByName = new Map<string, number>();
+  const remember = (map: Map<string, number>, key: string, place: number) => { if (key && !map.has(key)) map.set(key, place); };
+  memoryStore.drivers.forEach((d, place) => {
+    remember(placeById, normalizeId(d.employeeId), place);
+    remember(placeById, normalizeId(d.loginId), place);
+    remember(placeByName, normalizeId(d.name), place);
+  });
+
   for (const insp of inspections) {
-    const drvId = (insp.driverId || 'UNKNOWN').trim().toUpperCase();
-    const drvObj = memoryStore.drivers.find(d => 
-      (d.employeeId && d.employeeId.trim().toUpperCase() === drvId) ||
-      (d.loginId && d.loginId.trim().toUpperCase() === drvId) ||
-      (d.name && d.name.trim().toLowerCase() === (insp.driverName || '').trim().toLowerCase())
-    ) || null;
+    const drvId = normalizeId(insp.driverId || 'UNKNOWN');
+    const place = Math.min(placeById.get(drvId) ?? Infinity, placeByName.get(normalizeId(insp.driverName)) ?? Infinity);
+    const drvObj = memoryStore.drivers[place] || null;
 
     const depotCode = (drvObj?.depot || insp.driverDepot || insp.vehicleBranch || 'BL').trim().toUpperCase();
     if (!depotMap.has(depotCode)) {
@@ -2120,7 +2089,7 @@ export function getDriverQaPatternReport(filters?: {
               const matchedItem = insp.items?.find(i => i.id === key);
               photoList.push({
                 photo: {
-                  url: key.startsWith('http') || key.startsWith('/') ? key : '/sample-photos/front_left_tyre.jpg',
+                  url: key.startsWith('http') || key.startsWith('/') ? key : '',
                   slotName: key,
                   itemId: key,
                   itemTitle: matchedItem?.title || key,
@@ -2357,20 +2326,20 @@ export function seedSampleDriverQaAudits(): { seededInspections: number; audited
 
     // Assign realistic QA audits based on driver to show clear mistake patterns
     const drvName = (insp.driverName || '').toUpperCase();
-    const isAzimul = drvName.includes('AZIMUL');
-    const isNizai = drvName.includes('NIZAI');
-    const isKhairil = drvName.includes('KHAIRIL');
+    const takesGoodPhotos = drvName === 'DEMO DRIVER 01';
+    const raisesFalseAlarms = drvName === 'DEMO DRIVER 02';
+    const missesDefects = drvName === 'DEMO DRIVER 03';
 
     insp.photos.forEach((photo, pIdx) => {
       auditedPhotosCount++;
-      if (isAzimul) {
+      if (takesGoodPhotos) {
         // High quality: 5 correct, 1 wrong position
         if (pIdx === 2) {
           photo.qaAudit = {
             photoQuality: 'wrong_position',
             accuracyType: 'accurate',
             adminNote: 'Radiator photo taken too far; cannot see reservoir level clearly. Please retake closer.',
-            auditedBy: 'Steve Wong (Admin)',
+            auditedBy: 'Demo Admin',
             auditedAt: new Date(Date.now() - 3600000 * (pIdx + 1)).toISOString(),
           };
         } else {
@@ -2378,18 +2347,18 @@ export function seedSampleDriverQaAudits(): { seededInspections: number; audited
             photoQuality: 'correct',
             accuracyType: 'accurate',
             adminNote: 'Clear component angle, tread depth and markings legible.',
-            auditedBy: 'Steve Wong (Admin)',
+            auditedBy: 'Demo Admin',
             auditedAt: new Date(Date.now() - 3600000 * (pIdx + 1)).toISOString(),
           };
         }
-      } else if (isNizai) {
-        // Driver Nizai: False alarms (False Positives) and 1 wrong part
+      } else if (raisesFalseAlarms) {
+        // False alarms (False Positives) and 1 wrong part
         if (pIdx === 0) {
           photo.qaAudit = {
             photoQuality: 'wrong_part',
             accuracyType: 'accurate',
             adminNote: 'Wrong spare part photographed: driver snapped mudguard instead of brake rotor / tyre tread.',
-            auditedBy: 'Steve Wong (Admin)',
+            auditedBy: 'Demo Admin',
             auditedAt: new Date(Date.now() - 7200000).toISOString(),
           };
         } else if (pIdx === 1) {
@@ -2397,7 +2366,7 @@ export function seedSampleDriverQaAudits(): { seededInspections: number; audited
             photoQuality: 'correct',
             accuracyType: 'false_positive',
             adminNote: 'Driver reported low tyre tread defect, but photo and workshop gauge verify 3.2mm tread depth. Spare part has NO issue.',
-            auditedBy: 'Steve Wong (Admin)',
+            auditedBy: 'Demo Admin',
             auditedAt: new Date(Date.now() - 7200000).toISOString(),
           };
         } else if (pIdx === 4) {
@@ -2405,7 +2374,7 @@ export function seedSampleDriverQaAudits(): { seededInspections: number; audited
             photoQuality: 'correct',
             accuracyType: 'false_positive',
             adminNote: 'Driver claimed diesel fuel cap gasket missing; photo clearly shows gasket intact and tight.',
-            auditedBy: 'Steve Wong (Admin)',
+            auditedBy: 'Demo Admin',
             auditedAt: new Date(Date.now() - 7200000).toISOString(),
           };
         } else {
@@ -2413,18 +2382,18 @@ export function seedSampleDriverQaAudits(): { seededInspections: number; audited
             photoQuality: 'correct',
             accuracyType: 'accurate',
             adminNote: 'Verified compliant.',
-            auditedBy: 'Steve Wong (Admin)',
+            auditedBy: 'Demo Admin',
             auditedAt: new Date(Date.now() - 7200000).toISOString(),
           };
         }
-      } else if (isKhairil) {
-        // Driver Khairil: 1 False Negative (CRITICAL MISSED DEFECT) and 1 wrong angle
+      } else if (missesDefects) {
+        // 1 False Negative (CRITICAL MISSED DEFECT) and 1 wrong angle
         if (pIdx === 0) {
           photo.qaAudit = {
             photoQuality: 'correct',
             accuracyType: 'false_negative',
             adminNote: 'CRITICAL: Driver marked PASS, but photo clearly shows severe sidewall cut and low inflation! Vehicle must be checked immediately.',
-            auditedBy: 'Steve Wong (Admin)',
+            auditedBy: 'Demo Admin',
             auditedAt: new Date(Date.now() - 10800000).toISOString(),
           };
         } else if (pIdx === 3) {
@@ -2432,7 +2401,7 @@ export function seedSampleDriverQaAudits(): { seededInspections: number; audited
             photoQuality: 'wrong_position',
             accuracyType: 'accurate',
             adminNote: 'Engine dipstick photo severely blurred with camera glare; level unreadable.',
-            auditedBy: 'Steve Wong (Admin)',
+            auditedBy: 'Demo Admin',
             auditedAt: new Date(Date.now() - 10800000).toISOString(),
           };
         } else {
@@ -2440,7 +2409,7 @@ export function seedSampleDriverQaAudits(): { seededInspections: number; audited
             photoQuality: 'correct',
             accuracyType: 'accurate',
             adminNote: 'Checked and compliant.',
-            auditedBy: 'Steve Wong (Admin)',
+            auditedBy: 'Demo Admin',
             auditedAt: new Date(Date.now() - 10800000).toISOString(),
           };
         }
@@ -2451,7 +2420,7 @@ export function seedSampleDriverQaAudits(): { seededInspections: number; audited
             photoQuality: 'wrong_part',
             accuracyType: 'accurate',
             adminNote: 'Wrong part captured; photographed wheel rim surface instead of tire tread depth.',
-            auditedBy: 'Steve Wong (Admin)',
+            auditedBy: 'Demo Admin',
             auditedAt: new Date(Date.now() - 14400000).toISOString(),
           };
         } else if (pIdx === 1 && inspIndex % 4 === 0) {
@@ -2459,7 +2428,7 @@ export function seedSampleDriverQaAudits(): { seededInspections: number; audited
             photoQuality: 'correct',
             accuracyType: 'false_positive',
             adminNote: 'False alarm: driver reported fluid leak, but confirmed to be water dripping from A/C condenser drain pipe.',
-            auditedBy: 'Steve Wong (Admin)',
+            auditedBy: 'Demo Admin',
             auditedAt: new Date(Date.now() - 14400000).toISOString(),
           };
         } else {
@@ -2467,7 +2436,7 @@ export function seedSampleDriverQaAudits(): { seededInspections: number; audited
             photoQuality: 'correct',
             accuracyType: 'accurate',
             adminNote: 'Verified compliant photo and part condition.',
-            auditedBy: 'Steve Wong (Admin)',
+            auditedBy: 'Demo Admin',
             auditedAt: new Date(Date.now() - 14400000).toISOString(),
           };
         }
@@ -2475,7 +2444,7 @@ export function seedSampleDriverQaAudits(): { seededInspections: number; audited
     });
 
     insp.qaAuditedAt = new Date().toISOString();
-    insp.qaAuditedBy = 'Steve Wong (Admin)';
+    insp.qaAuditedBy = 'Demo Admin';
   });
 
   saveStore(true);
@@ -2526,6 +2495,8 @@ export interface UninspectedDriversReportResult {
     dateTo: string;
     depot: string;
     totalDays: number;
+    /** Shown when the asked days are not all in the system any more */
+    note?: string;
   };
   drivers: UninspectedDriverItem[];
   dailyRoster: {
@@ -2584,19 +2555,27 @@ export function getUninspectedDriversReport(filters?: {
     toStr = temp;
   }
 
-  // Cap at 60 days to prevent excessive loops
+  // Only days the system still has: before them and after today every driver would look missing
+  const firstDay = getCalendarDateString(new Date(Date.now() - RETENTION_DAYS * 86_400_000));
+  const askedFrom = fromStr;
+  const askedTo = toStr;
+  if (toStr > todayStr) toStr = todayStr;
+  if (fromStr < firstDay) fromStr = firstDay;
+  if (fromStr > toStr) fromStr = toStr = askedTo < firstDay ? firstDay : todayStr;
+  const note = fromStr !== askedFrom || toStr !== askedTo
+    ? `Showing ${fromStr} to ${toStr}: the system keeps ${RETENTION_DAYS} days of inspections. Older days are in the daily backups.`
+    : undefined;
+
   const dateList: string[] = [];
   const cur = new Date(fromStr + 'T00:00:00Z');
   const end = new Date(toStr + 'T00:00:00Z');
 
-  let loopLimit = 60;
-  while (cur <= end && loopLimit > 0) {
+  while (cur <= end) {
     const y = cur.getUTCFullYear();
     const m = String(cur.getUTCMonth() + 1).padStart(2, '0');
     const d = String(cur.getUTCDate()).padStart(2, '0');
     dateList.push(`${y}-${m}-${d}`);
     cur.setUTCDate(cur.getUTCDate() + 1);
-    loopLimit--;
   }
 
   if (dateList.length === 0) {
@@ -2797,15 +2776,29 @@ export function getUninspectedDriversReport(filters?: {
       dateTo: toStr,
       depot: filterDepots.size > 0 ? Array.from(filterDepots).join(',') : 'ALL',
       totalDays: dateList.length,
+      ...(note ? { note } : {}),
     },
     drivers: driverResults,
     dailyRoster,
   };
 }
 
-export function clearAllInspections(): void {
+/** Who cleared what stays in the audit log: that is the one thing clearing never removes. */
+function logCleared(what: string): void {
+  addAuditLog({
+    eventType: 'DATA_CLEARED',
+    operator: 'Admin',
+    ip: '',
+    details: `${what} cleared from the system (confirmed with the master password).`,
+    severity: 'danger',
+  });
+  invalidateFleetStatsCache();
+}
+
+export async function clearAllInspections(): Promise<void> {
+  await clearInSql('Inspections');
+  const count = memoryStore.inspections.length;
   memoryStore.inspections = [];
-  memoryStore.auditLogs = [];
   memoryStore.vehicles = memoryStore.vehicles.map(v => ({
     ...v,
     currentStatus: 'Pending Inspection' as VehicleStatus,
@@ -2813,48 +2806,47 @@ export function clearAllInspections(): void {
     lastDriverName: undefined,
     lastInspectionCode: undefined,
   }));
+  void manyToSql('vehicle', memoryStore.vehicles.map((v) => normalizePlate(v.vehicleNo)));
+  logCleared(`All ${count} inspections were`);
   saveStore();
-  dbClearInspections().catch(e => console.error('[MSSQL Error] clearInspections:', e));
 }
 
 // Full fleet database wipe - resets to 100% clean state
-export function clearAllFleetData(): { success: boolean; message: string } {
+export async function clearAllFleetData(): Promise<{ success: boolean; message: string }> {
+  await clearInSql('Inspections', 'Vehicles', 'Drivers');
+  const { vehicles, drivers, inspections } = memoryStore;
   memoryStore.vehicles = [];
   memoryStore.drivers = [];
   memoryStore.inspections = [];
-  memoryStore.auditLogs = [];
-  if (!memoryStore.settings) {
-    memoryStore.settings = {};
-  }
-  (memoryStore.settings as any).demoPurged = true;
+  memoryStore.settings = { ...memoryStore.settings, demoPurged: true };
+  logCleared(`All ${vehicles.length} vehicles, ${drivers.length} drivers and ${inspections.length} inspections were`);
   saveStoreSync();
-  dbClearVehicles().catch(e => console.error('[MSSQL Error] clearVehicles:', e));
-  dbClearDrivers().catch(e => console.error('[MSSQL Error] clearDrivers:', e));
-  dbClearInspections().catch(e => console.error('[MSSQL Error] clearInspections:', e));
   return { success: true, message: 'All fleet vehicles, drivers, and inspection logs successfully cleared. Ready for your own data upload.' };
 }
 
-export function clearAllVehicles(): { success: boolean; message: string } {
+export async function clearAllVehicles(): Promise<{ success: boolean; message: string }> {
+  await clearInSql('Inspections', 'Vehicles');
+  const { vehicles, inspections } = memoryStore;
   memoryStore.vehicles = [];
   memoryStore.inspections = [];
-  if (!memoryStore.settings) {
-    memoryStore.settings = {};
-  }
-  (memoryStore.settings as any).demoPurged = true;
+  memoryStore.settings = { ...memoryStore.settings, demoPurged: true };
+  logCleared(`All ${vehicles.length} vehicles and ${inspections.length} inspections were`);
   saveStoreSync();
-  dbClearVehicles().catch(e => console.error('[MSSQL Error] clearVehicles:', e));
-  dbClearInspections().catch(e => console.error('[MSSQL Error] clearInspections:', e));
   return { success: true, message: 'All vehicles successfully cleared from database.' };
 }
 
-export function clearAllDrivers(): { success: boolean; message: string } {
+export async function clearAllDrivers(): Promise<{ success: boolean; message: string }> {
+  await clearInSql('Drivers');
+  const count = memoryStore.drivers.length;
   memoryStore.drivers = [];
+  logCleared(`All ${count} drivers were`);
   saveStore(true);
-  dbClearDrivers().catch(e => console.error('[MSSQL Error] clearDrivers:', e));
   return { success: true, message: 'All drivers successfully cleared from database.' };
 }
 
 // Audit Logs
+/** Kept in the system (SQL Server keeps all of them) */
+const MAX_AUDIT_LOGS = 1000;
 // Generic placeholder operators used by callers that do not know who is acting
 const GENERIC_OPERATORS = new Set(['Admin', 'Admin Dispatcher']);
 
@@ -2862,7 +2854,7 @@ export function addAuditLog(log: Omit<AuditLog, 'id' | 'timestamp'>): AuditLog {
   // Replace the hard-coded placeholder IPs / generic operator names with the real request context
   const ctx = requestContext.getStore();
   const record: AuditLog = {
-    id: `LOG-${Date.now().toString(36).toUpperCase()}-${Math.floor(100 + Math.random() * 900)}`,
+    id: `LOG-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`,
     timestamp: new Date().toISOString(),
     ...log,
     ip: ctx?.ip || log.ip,
@@ -2872,11 +2864,9 @@ export function addAuditLog(log: Omit<AuditLog, 'id' | 'timestamp'>): AuditLog {
         : log.operator,
   };
   memoryStore.auditLogs.unshift(record);
-  if (memoryStore.auditLogs.length > 500) {
-    memoryStore.auditLogs.pop();
-  }
+  if (memoryStore.auditLogs.length > MAX_AUDIT_LOGS) memoryStore.auditLogs.length = MAX_AUDIT_LOGS;
   saveStore();
-  dbSaveAuditLog(record).catch(e => console.error('[MSSQL Error] saveAuditLog:', e));
+  if (writesToSql()) void dbSaveAuditLog(record);
   return record;
 }
 
@@ -2887,122 +2877,69 @@ export function getAuditLogs(): AuditLog[] {
 // Photo Storage on disk: organized hierarchically as uploads/[date]/[number_plate]/[01_item...jpg]
 export interface SavePhotoMetadata {
   vehicleNo?: string;
-  driverName?: string;
-  gps?: any;
   dateStr?: string; // YYYY-MM-DD
   fileName?: string; // e.g. "01_Tires_Wheels.jpg"
-  itemCode?: number; // 1 to 10
-  itemTitle?: string; // e.g. "Tires & Wheels"
-  itemId?: string; // e.g. "tires_wheels"
-  isDefect?: boolean;
-  defectIndex?: number;
-  isSignature?: boolean;
+}
+
+/** Photo data as text (data:image/jpeg;base64,...), or a file the phone sent beforehand */
+type PhotoSource = string | { file: string };
+
+const decodePhoto = (data: string): Buffer =>
+  Buffer.from(data.startsWith('data:') ? data.slice(data.indexOf(',') + 1) : data, 'base64');
+
+/** Where a photo goes: the same folder and file names as always, never outside the uploads folder. */
+function photoTarget(metadata: SavePhotoMetadata): { folder: string; filePath: string; publicUrl: string } {
+  const rawDate = (metadata.dateStr || '').trim();
+  const day = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : klDate();
+  const plate = (metadata.vehicleNo || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '_') || 'FLEET';
+  // Any path segments are dropped, so "../" leads nowhere
+  const fileName = path.basename(metadata.fileName || '').replace(/[^a-zA-Z0-9._-]/g, '_')
+    || `photo_${Date.now()}_${Math.floor(1000 + Math.random() * 9000)}.jpg`;
+
+  const folder = path.join(UPLOADS_DIR, day, plate);
+  const filePath = path.resolve(folder, fileName);
+  if (!filePath.startsWith(path.resolve(UPLOADS_DIR) + path.sep)) {
+    throw new Error('Illegal photo path');
+  }
+  return { folder, filePath, publicUrl: `/uploads/${day}/${plate}/${fileName}` };
+}
+
+/** Stores one photo and returns its address (the data itself when it could not be written). */
+export async function savePhotoToDisk(data: string, metadata: SavePhotoMetadata = {}): Promise<string> {
+  const writes: Promise<void>[] = [];
+  const failed = new Map<string, string>();
+  const url = queuePhotoWrite(data, metadata, writes, failed);
+  await Promise.all(writes);
+  return failed.get(url) || url;
 }
 
 /**
- * Works out the decoded bytes and destination of a photo (same folder/file naming and
- * path-traversal checks as always) and makes sure the folder exists. Throws on bad input.
- */
-function resolvePhotoTarget(
-  base64Data: string,
-  metadata: SavePhotoMetadata
-): { buffer: Buffer; filePath: string; publicUrl: string } {
-  const matches = base64Data.match(/^data:([A-Za-z-+\/]+);base64,(.+)$/);
-  const buffer = matches ? Buffer.from(matches[2], 'base64') : Buffer.from(base64Data, 'base64');
-  
-  // 1. Date folder: YYYY-MM-DD (Strict regex validation to prevent path traversal)
-  const rawDateStr = metadata.dateStr || '';
-  const dateStr = /^\d{4}-\d{2}-\d{2}$/.test(rawDateStr.trim())
-    ? rawDateStr.trim()
-    : klDate();
-
-  // 2. Clean Plate: Strip internal tags and sanitize characters
-  const rawPlate = (metadata.vehicleNo || 'FLEET').split(/_(?:PH|ITM|DEF|SIG)/i)[0] || 'FLEET';
-  const cleanPlate = rawPlate.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '_') || 'FLEET';
-
-  // 3. Ensure upload directory uploads/[dateStr]/[cleanPlate] exists
-  const targetDir = path.join(UPLOADS_DIR, dateStr, cleanPlate);
-  if (!fs.existsSync(targetDir)) {
-    fs.mkdirSync(targetDir, { recursive: true });
-  }
-
-  // 4. Determine clean file name with path traversal defense
-  let filename = '';
-  if (metadata.fileName) {
-    // Strip any path segments to avoid ../ attacks
-    filename = path.basename(metadata.fileName).replace(/[^a-zA-Z0-9._-]/g, '_');
-  }
-
-  if (!filename) {
-    if (metadata.isSignature) {
-      filename = 'signature.png';
-    } else if (metadata.isDefect) {
-      filename = `defect_${Number(metadata.defectIndex) || 1}.jpg`;
-    } else if (metadata.itemCode && metadata.itemTitle) {
-      const cleanTitle = metadata.itemTitle
-        .replace(/^[0-9]+\.\s*/, '')
-        .replace(/[^a-zA-Z0-9]/g, '_')
-        .replace(/_+/g, '_')
-        .replace(/^_|_$/g, '');
-      filename = `${String(metadata.itemCode).padStart(2, '0')}_${cleanTitle}.jpg`;
-    } else if (metadata.itemTitle) {
-      const cleanTitle = metadata.itemTitle
-        .replace(/^[0-9]+\.\s*/, '')
-        .replace(/[^a-zA-Z0-9]/g, '_')
-        .replace(/_+/g, '_')
-        .replace(/^_|_$/g, '');
-      filename = `photo_${cleanTitle}.jpg`;
-    } else {
-      filename = `photo_${Date.now()}_${Math.floor(1000 + Math.random() * 9000)}.jpg`;
-    }
-  }
-
-  // Security check: Verify resolved file path stays strictly inside UPLOADS_DIR
-  const resolvedUploadsDir = path.resolve(UPLOADS_DIR);
-  const filePath = path.resolve(targetDir, filename);
-  if (!filePath.startsWith(resolvedUploadsDir)) {
-    throw new Error('Security Error: Illegal path traversal attempt in photo upload');
-  }
-
-  return { buffer, filePath, publicUrl: `/uploads/${dateStr}/${cleanPlate}/${filename}` };
-}
-
-export function savePhotoToDisk(base64Data: string, metadata: SavePhotoMetadata = {}): string {
-  try {
-    const { buffer, filePath, publicUrl } = resolvePhotoTarget(base64Data, metadata);
-    fs.writeFileSync(filePath, buffer);
-    return publicUrl;
-  } catch (err) {
-    logger.error('STORAGE', 'Save photo error:', err);
-    return base64Data; // fallback
-  }
-}
-
-/**
- * Same as savePhotoToDisk, but the file write runs in the background (libuv thread pool) so
- * the server keeps answering other drivers. Returns the photo URL right away and adds the
- * pending write to `writes`. If a write fails, `failed` maps that URL back to the original
- * data so the caller can fall back exactly like savePhotoToDisk does.
+ * Writes a photo in the background, so the server keeps answering other drivers. Returns the
+ * photo URL right away and adds the pending write to `writes`. If a write fails, `failed` maps
+ * that URL to the photo data, so the caller can keep the picture in the record itself.
  */
 function queuePhotoWrite(
-  base64Data: string,
+  source: PhotoSource,
   metadata: SavePhotoMetadata,
   writes: Promise<void>[],
   failed: Map<string, string>
 ): string {
-  try {
-    const { buffer, filePath, publicUrl } = resolvePhotoTarget(base64Data, metadata);
-    writes.push(
-      fs.promises.writeFile(filePath, buffer).catch((err) => {
-        logger.error('STORAGE', 'Save photo error:', err);
-        failed.set(publicUrl, base64Data);
-      })
-    );
-    return publicUrl;
-  } catch (err) {
-    logger.error('STORAGE', 'Save photo error:', err);
-    return base64Data; // fallback
-  }
+  const { folder, filePath, publicUrl } = photoTarget(metadata);
+  const store = async () => {
+    await fs.promises.mkdir(folder, { recursive: true });
+    if (typeof source === 'string') await fs.promises.writeFile(filePath, decodePhoto(source));
+    else await takePhoto(source.file, filePath);
+  };
+  writes.push(
+    store().catch(async (err) => {
+      logger.error('STORAGE', 'Save photo error:', err);
+      const data = typeof source === 'string'
+        ? source
+        : await fs.promises.readFile(source.file).then((b) => `data:image/jpeg;base64,${b.toString('base64')}`, () => '');
+      if (data) failed.set(publicUrl, data);
+    })
+  );
+  return publicUrl;
 }
 
 // Photo writes still in flight for a just-created inspection (see waitForInspectionPhotos)
@@ -3020,14 +2957,27 @@ export async function waitForInspectionPhotos(record: InspectionRecord): Promise
   }
 }
 
+/** What the daily backup saves: the records as they are at this moment. */
+export function getBackupSource(): { inspections: InspectionRecord[]; auditLogs: AuditLog[] } {
+  return { inspections: [...memoryStore.inspections], auditLogs: [...memoryStore.auditLogs] };
+}
+
+/** The inspections with these ids that are in the system. */
+export function getInspectionsById(ids: (string | undefined)[]): Map<string, InspectionRecord> {
+  const wanted = new Set(ids.filter(Boolean));
+  return new Map(memoryStore.inspections.filter((i) => wanted.has(i.id)).map((i) => [i.id, i]));
+}
+
+/** Days of inspections the system keeps at hand; older ones are in SQL Server and the backups */
+const RETENTION_DAYS = 45;
 // 45-Day Active DB Auto-Retention Pruning
-export function pruneOldInspections(maxDays: number = 45): { prunedCount: number; remainingCount: number } {
-  const cutoffTime = Date.now() - maxDays * 86_400_000;
+export function pruneOldInspections(maxDays: number = RETENTION_DAYS): { prunedCount: number; remainingCount: number } {
+  // Whole days: a day that lost half of its inspections would show wrong numbers in every report
+  const firstDay = getCalendarDateString(new Date(Date.now() - maxDays * 86_400_000));
 
   const initialCount = memoryStore.inspections.length;
   memoryStore.inspections = memoryStore.inspections.filter(item => {
-    const itemTime = new Date(item.timestamp).getTime();
-    return !isNaN(itemTime) && itemTime >= cutoffTime;
+    return getCalendarDateString(item.timestamp) >= firstDay;
   });
 
   const prunedCount = initialCount - memoryStore.inspections.length;
@@ -3037,7 +2987,7 @@ export function pruneOldInspections(maxDays: number = 45): { prunedCount: number
       eventType: 'SYSTEM_MAINTENANCE',
       operator: 'Automated 45-Day Retention Engine',
       ip: '127.0.0.1',
-      details: `Active DB maintenance: pruned ${prunedCount} inspection records older than 45 days. Complete records remain preserved in 90-day C:\\ drive backups.`,
+      details: `Active DB maintenance: pruned ${prunedCount} inspection records older than ${maxDays} days. They stay in the daily backups.`,
       severity: 'info',
     });
     saveStore();
@@ -3046,26 +2996,35 @@ export function pruneOldInspections(maxDays: number = 45): { prunedCount: number
   return { prunedCount, remainingCount: memoryStore.inspections.length };
 }
 
-// Merge restored inspections from uploaded day backup ZIP
+/**
+ * Merge restored inspections from an uploaded day backup ZIP. A record that is still in the system
+ * is the newer copy (later photo reviews), so the archive only fills in what it has lost.
+ */
 export function mergeRestoredInspections(restoredList: InspectionRecord[]): { added: number; updated: number; total: number } {
   if (!Array.isArray(restoredList) || restoredList.length === 0) {
     return { added: 0, updated: 0, total: memoryStore.inspections.length };
   }
 
   let added = 0;
-  let updated = 0;
+  const changed: InspectionRecord[] = [];
+  const known = getInspectionsById(restoredList.map((r) => r?.id));
 
   for (const record of restoredList) {
-    if (!record.id) continue;
-    const existingIndex = memoryStore.inspections.findIndex(i => i.id === record.id);
-    if (existingIndex >= 0) {
-      memoryStore.inspections[existingIndex] = { ...memoryStore.inspections[existingIndex], ...record };
-      updated++;
-    } else {
+    if (!record?.id) continue;
+    const existing = known.get(record.id);
+    if (!existing) {
       memoryStore.inspections.push(record);
+      known.set(record.id, record);
+      changed.push(record);
       added++;
+      continue;
     }
+    const lost = (['photos', 'items', 'checkpoints', 'defects'] as const).filter((key) => !existing[key]?.length && record[key]?.length);
+    if (lost.length === 0) continue;
+    for (const key of lost) (existing as any)[key] = record[key];
+    changed.push(existing);
   }
+  const updated = changed.length - added;
 
   // Sort descending by timestamp
   memoryStore.inspections.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
@@ -3079,6 +3038,8 @@ export function mergeRestoredInspections(restoredList: InspectionRecord[]): { ad
   });
 
   saveStore();
+  invalidateFleetStatsCache();
+  void manyToSql('inspection', changed.map((r) => r.id));
   return { added, updated, total: memoryStore.inspections.length };
 }
 
@@ -3113,7 +3074,7 @@ export function getFleetStats(filters?: { branch?: string; date?: string; route?
     if (selectedBranch && (v.branch || '').toUpperCase() !== selectedBranch) return false;
     if (selectedRoute && !(v.area && v.area.toLowerCase().includes(selectedRoute))) return false;
     if (selectedCategory && (v.truckCategory || (v.tonnage && Number(v.tonnage) > 3 ? 'Feeder' : 'Small Truck')) !== selectedCategory) return false;
-    if (selectedTonnage && v.tonnage !== selectedTonnage) return false;
+    if (selectedTonnage && Number(v.tonnage) !== selectedTonnage) return false;
     return true;
   });
 
@@ -3127,8 +3088,9 @@ export function getFleetStats(filters?: { branch?: string; date?: string; route?
   // Map of inspected vehicle plates on this date
   const inspectedPlatesMap = new Map<string, InspectionRecord>();
   dateInspections.forEach(insp => {
-    const plate = insp.vehicleNo.replace(/\s+/g, '').toUpperCase();
-    inspectedPlatesMap.set(plate, insp);
+    const plate = normalizePlate(insp.vehicleNo);
+    // Newest first in the list: when a truck was inspected again, the last inspection counts
+    if (!inspectedPlatesMap.has(plate)) inspectedPlatesMap.set(plate, insp);
   });
 
   let readyVehicles = 0;
@@ -3273,19 +3235,23 @@ export function bulkImportInspections(inspectionsList: Partial<InspectionRecord>
     { id: 'fluids_powertrain', code: 10, category: 'Engine & Fluids', title: 'Fluids & Powertrain', subtext: 'Engine oil, transmission, and battery terminals' },
   ];
 
+  const places = new Map(memoryStore.inspections.map((i, place) => [i.id, place]));
+  const ids = new Set(places.keys());
+  const vehicles = new Map(memoryStore.vehicles.map((v) => [normalizePlate(v.vehicleNo), v]));
+  const imported: InspectionRecord[] = [];
+
   inspectionsList.forEach(raw => {
     if (!raw.vehicleNo) return;
     const cleanPlate = raw.vehicleNo.replace(/\s+/g, '').toUpperCase();
-    const vehicle = getVehicleByPlate(cleanPlate);
+    const vehicle = vehicles.get(cleanPlate);
 
-    const driverLogin = (raw.driverId || '').trim();
+    const driverLogin = String(raw.driverId || '').trim();
     const driver = driverLogin ? getDriverByLogin(driverLogin) : undefined;
 
     const dateObj = raw.timestamp ? new Date(raw.timestamp) : new Date();
     const validDate = isNaN(dateObj.getTime()) ? new Date() : dateObj;
-    const yyyymmdd = klDate(validDate).replace(/-/g, '');
-    const seq = String(memoryStore.inspections.length + added + 1).padStart(4, '0');
-    const id = raw.id || `INSP-${yyyymmdd}-${seq}`;
+    const id = raw.id || nextInspectionId(klDate(validDate), ids);
+    ids.add(id);
     const formattedDate = raw.formattedDate || new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kuala_Lumpur', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).format(validDate);
 
     // Build or sanitize checklist items
@@ -3323,37 +3289,47 @@ export function bulkImportInspections(inspectionsList: Partial<InspectionRecord>
       route: (raw.route && raw.route !== 'General Route' && !raw.route.startsWith('Route-'))
         ? raw.route
         : (vehicle ? (vehicle.area || vehicle.assignedRoute || `${vehicle.branch || 'BL'}01`) : `${raw.vehicleBranch || 'BL'}01`),
-      odometer: typeof raw.odometer === 'number' && raw.odometer > 0 ? raw.odometer : (vehicle?.currentOdometer || 50000),
-      fuelLevel: typeof raw.fuelLevel === 'number' ? raw.fuelLevel : 100,
+      odometer: numberOrNull(raw.odometer, 1, MAX_ODOMETER),
+      fuelLevel: numberOrNull(raw.fuelLevel, 0, 100),
       healthDeclaration: raw.healthDeclaration !== undefined ? raw.healthDeclaration : true,
       overallResult,
       items,
       defectCount,
       defectSummary,
       photos: raw.photos || [],
-      gpsLocation: raw.gpsLocation,
+      gpsLocation: knownPosition(raw.gpsLocation),
     };
 
     // Check if inspection already exists by ID
-    const existingIndex = memoryStore.inspections.findIndex(i => i.id === id);
-    if (existingIndex >= 0) {
-      memoryStore.inspections[existingIndex] = record;
+    const place = places.get(id);
+    if (place !== undefined) {
+      memoryStore.inspections[place] = record;
       updated++;
     } else {
-      memoryStore.inspections.unshift(record);
+      places.set(id, memoryStore.inspections.push(record) - 1);
       added++;
     }
-
-    // Update vehicle status & latest inspection record
-    const targetStatus: VehicleStatus = overallResult === 'Pass' ? 'Ready' : 'Grounded';
-    updateVehicle(cleanPlate, {
-      currentStatus: targetStatus,
-      lastInspectionDate: formattedDate,
-      lastInspectionCode: id,
-      lastDriverName: record.driverName,
-      currentOdometer: record.odometer,
-    }, true);
+    imported.push(record);
   });
+  memoryStore.inspections.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+
+  // The status of a truck follows its latest inspection, not an older one from the file
+  const latest = new Map<string, InspectionRecord>();
+  for (const i of memoryStore.inspections) {
+    const plate = normalizePlate(i.vehicleNo);
+    if (!latest.has(plate)) latest.set(plate, i);
+  }
+  for (const record of new Set(imported.map((i) => latest.get(normalizePlate(i.vehicleNo))!))) {
+    if (!imported.includes(record)) continue;
+    updateVehicle(record.vehicleNo, {
+      currentStatus: record.overallResult === 'Pass' ? 'Ready' : 'Grounded',
+      lastInspectionDate: record.formattedDate,
+      lastInspectionCode: record.id,
+      lastDriverName: record.driverName,
+      ...(record.odometer ? { currentOdometer: record.odometer } : {}),
+    }, true);
+  }
+  void manyToSql('inspection', imported.map((i) => i.id));
 
   addAuditLog({
     eventType: 'BULK_INSPECTION_IMPORT',
@@ -3376,29 +3352,29 @@ export function bulkImportInspections(inspectionsList: Partial<InspectionRecord>
 // Template Generation (CSV)
 export function getVehicleCsvTemplate(): string {
   return `No,Card No,Vehicle No,PIN No,Litre,Limit RM,Area,Branch,Cost Center,Brand,Model,Year,Tonnage,Capacity,Tyre Size,Battery Type,Permit
-1,7002841-710588-019972,VFH2715,3052,24,107,LOG-B,KL,K11200,HINO,XZU600R-HKMLJ3,2020,1,4009,205/85R x 16,NS70L = 2,JPJ
-2,7002841-500092-001818,JMJ7026,4459,24,107,LOG-B,KL,K11200,Daihatsu,DELTA V58R-HS,2010,1,2765,700 x 16,N100,JPJ
-3,7002841-710588-016721,WXT3948,2042,23,103,BL01,BL,BL1200,Isuzu,NKR55UEEH,2012,1,2771,700 x 16,N70Z,JPJ`;
+1,0000000-000000-000001,XAA1001,0000,24,107,LOG-B,KL,K11200,HINO,XZU600R-HKMLJ3,2020,1,4009,205/85R x 16,NS70L = 2,JPJ
+2,0000000-000000-000002,XAA1002,0000,24,107,LOG-B,KL,K11200,Daihatsu,DELTA V58R-HS,2010,1,2765,700 x 16,N100,JPJ
+3,0000000-000000-000017,XAA1017,0000,23,103,BL01,BL,BL1200,Isuzu,NKR55UEEH,2012,1,2771,700 x 16,N70Z,JPJ`;
 }
 
 export function getDriverCsvTemplate(): string {
   return `No,Depot,Depot Name,Employee ID,Login ID,Password,Name,Designation,License Type,Phone,Status
-1,BL,BALAKONG,SF7620,7620,762001,AZIMUL AMRI BIN CHE SHA'ARI,SALESMAN,GDL / Class E Heavy,+60 12-384 7620,A
-2,BL,BALAKONG,SF7662,7662,766202,MOHAD NIZAI BIN MOHAD ZAINI,SALESMAN,GDL / Class D & E,+60 13-912 7662,A
-3,BL,BALAKONG,SNS5519,5519A,551905,ABDUL AZIM BIN ABDUL WAHID,SPV,Lead Supervisor / Class E,+60 19-382 5519,A`;
+1,BL,BALAKONG,SF9001,9001,your-password,DEMO DRIVER 01,SALESMAN,GDL / Class E Heavy,+60 10-000 0001,A
+2,BL,BALAKONG,SF9002,9002,your-password,DEMO DRIVER 02,SALESMAN,GDL / Class D & E,+60 10-000 0002,A
+3,BL,BALAKONG,SNS9005,9005A,your-password,DEMO DRIVER 05,SPV,Lead Supervisor / Class E,+60 10-000 0005,A`;
 }
 
 export function getInspectionCsvTemplate(): string {
   return `Timestamp,Vehicle No,Driver ID,Driver Name,Branch,Route,Odometer (KM),Fuel Level (%),Overall Result,1. Tires (5 Photos),2. Brakes,3. Lights,4. Steering,5. Radiator & Coolant,6. Dashboard,7. Emergency,8. Cargo & Body (4 Sides),9. Diesel Fuel Cap,10. Fluids,Defect Notes
-2026-08-20 08:30:00,VFH2715,SF7620,AZIMUL AMRI,KL,LOG-B,125840,100,Pass,Pass,Pass,Pass,Pass,Pass,Pass,Pass,Pass,Pass,Pass,
-2026-08-20 08:45:12,JMJ7026,SF7662,MOHAD NIZAI,KL,LOG-B,88210,75,Pass,Pass,Pass,Pass,Pass,Pass,Pass,Pass,Pass,Pass,Pass,
-2026-08-20 09:10:05,WXT3948,SNS5519,ABDUL AZIM,BL,BL01,154200,50,Fail,Pass,Fail,Pass,Pass,Pass,Pass,Pass,Pass,Pass,Pass,Brake air pressure building slow`;
+2026-08-20 08:30:00,XAA1001,SF9001,DEMO DRIVER 01,KL,LOG-B,125840,100,Pass,Pass,Pass,Pass,Pass,Pass,Pass,Pass,Pass,Pass,Pass,
+2026-08-20 08:45:12,XAA1002,SF9002,DEMO DRIVER 02,KL,LOG-B,88210,75,Pass,Pass,Pass,Pass,Pass,Pass,Pass,Pass,Pass,Pass,Pass,
+2026-08-20 09:10:05,XAA1017,SNS9005,DEMO DRIVER 05,BL,BL01,154200,50,Fail,Pass,Fail,Pass,Pass,Pass,Pass,Pass,Pass,Pass,Pass,Brake air pressure building slow`;
 }
 
 export function getGoogleFormCsvTemplate(): string {
   return `Timestamp,Vehicle Plate No,Driver Name,Driver Employee ID,Depot Branch,Tires & Pressure,Brake System,Lights & Signals,Engine Oil & Coolant,Steering & Suspension,Mirrors & Glass,Cargo Doors & Seals,Safety Equipment,Dashboard Warnings,Battery & Wiring,Defect Notes,Current Odometer,Fuel Gauge Level,Driver Declaration
-2026-08-20 08:30:00,VFH2715,AZIMUL AMRI,SF7620,HQ (Central),Pass,Pass,Pass,Pass,Pass,Pass,Pass,Pass,Pass,Pass,,125840,Full (100%),Confirmed
-2026-08-20 08:45:00,WXT3948,ABDUL AZIM,SNS5519,Depot South (Johor),Pass,Fail,Pass,Pass,Pass,Pass,Pass,Pass,Pass,Pass,Left brake pad worn,154200,3/4 (75%),Confirmed`;
+2026-08-20 08:30:00,XAA1001,DEMO DRIVER 01,SF9001,HQ (Central),Pass,Pass,Pass,Pass,Pass,Pass,Pass,Pass,Pass,Pass,,125840,Full (100%),Confirmed
+2026-08-20 08:45:00,XAA1017,DEMO DRIVER 05,SNS9005,Depot South (Johor),Pass,Fail,Pass,Pass,Pass,Pass,Pass,Pass,Pass,Pass,Left brake pad worn,154200,3/4 (75%),Confirmed`;
 }
 
 // Public Base URL & System Settings
@@ -3435,8 +3411,8 @@ export function getDatabaseStatus() {
     server: cfg.server,
     database: cfg.database,
     user: cfg.user,
-    demoPurged: Boolean((memoryStore.settings as any)?.demoPurged),
-    productionDbActive: Boolean((memoryStore.settings as any)?.productionDbActive),
+    demoPurged: Boolean(memoryStore.settings?.demoPurged),
+    productionDbActive: Boolean(memoryStore.settings?.productionDbActive),
   };
 }
 
@@ -3479,9 +3455,8 @@ export function seedHistoricalInspections(daysBack: number = 30): { seededCount:
   if (memoryStore.drivers.length === 0) {
     memoryStore.drivers = [...INITIAL_DRIVERS];
   }
-  if (memoryStore.settings) {
-    delete (memoryStore.settings as any).demoPurged;
-  }
+  memoryStore.settings = { ...memoryStore.settings, demoInspections: true };
+  delete memoryStore.settings.demoPurged;
   linkAllVehiclesToOperations(memoryStore.vehicles);
 
   const generated = generateHistoricalInspections(memoryStore.vehicles, memoryStore.drivers, daysBack);
@@ -3590,7 +3565,7 @@ export function getDemoStatus(): {
   totalDrivers: number;
   totalInspections: number;
 } {
-  const isPurged = Boolean((memoryStore.settings as any)?.demoPurged);
+  const isPurged = Boolean(memoryStore.settings?.demoPurged);
   const isDemo = !isPurged && (memoryStore.inspections.length > 500 || memoryStore.vehicles.length === 26);
   return {
     isDemoActive: isDemo,
@@ -3609,7 +3584,7 @@ export function purgeAllDemoData(): { success: boolean; message: string } {
   if (!memoryStore.settings) {
     memoryStore.settings = {};
   }
-  (memoryStore.settings as any).demoPurged = true;
+  memoryStore.settings.demoPurged = true;
   invalidateFleetStatsCache();
   saveStoreSync();
   logger.info('STORAGE', 'Purged all demo seed vehicles, drivers and inspections from store.');

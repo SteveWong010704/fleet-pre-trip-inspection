@@ -149,7 +149,7 @@ export const BackupRetentionManager: React.FC = () => {
       } else {
         setActionMessage({
           type: 'error',
-          text: result.error || 'Failed to complete daily backup.',
+          text: result.error || (result as { message?: string }).message || 'Failed to complete daily backup.',
         });
       }
     } catch (err: any) {
@@ -198,7 +198,7 @@ export const BackupRetentionManager: React.FC = () => {
               </h2>
             </div>
             <p className="text-xs text-slate-500">
-              High-throughput architecture for <span className="font-semibold text-slate-700">500 vehicles/day</span>: active DB maintains 45 days of inspections, while full daily archives & photos are preserved for 90 days in Windows C:\ drive (Day 91 auto-purged).
+              High-throughput architecture for <span className="font-semibold text-slate-700">500 vehicles/day</span>: active DB maintains 45 days of inspections, while full daily archives & photos are preserved for 90 days in the backup folder (Day 91 auto-purged).
             </p>
           </div>
 
@@ -244,11 +244,11 @@ export const BackupRetentionManager: React.FC = () => {
               <HardDrive className="w-4 h-4 text-blue-500" />
             </div>
             <div className="text-xs font-mono font-bold text-slate-800 break-all">
-              {status?.backupRootDir || 'C:\\FleetInspection_Backup'}
+              {status?.backupRootDir || '...'}
             </div>
             <div className="text-[11px] text-emerald-600 font-medium mt-1 flex items-center gap-1">
               <CheckCircle2 className="w-3.5 h-3.5" />
-              <span>Dedicated Windows C:\ Drive</span>
+              <span>Folder on the server</span>
             </div>
           </div>
 

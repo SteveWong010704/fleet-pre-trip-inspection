@@ -1,6 +1,6 @@
 /** Truck Status tab: who is at Puspakom / in the workshop / parked in HQ, from which day to which day. */
 import crypto from 'crypto';
-import { addAuditLog, getVehicles, getVehicleDailyInspection, invalidateFleetStatsCache, isInMaintenance } from './storage';
+import { addAuditLog, getPlatesInspectedToday, getVehicles, invalidateFleetStatsCache, isInMaintenance } from './storage';
 import { getRbacUsers } from './rbacService';
 import { malaysiaNow } from './malaysiaTime';
 import { parseAssignedDepots } from '../src/types';
@@ -40,6 +40,7 @@ export function listTruckStatus(actor: TruckStatusActor): { today: string; truck
   const entries = getTruckStatusEntries();
   const byPlate = new Map<string, TruckStatusEntry[]>();
   for (const e of entries) byPlate.set(e.plate, [...(byPlate.get(e.plate) || []), e]);
+  const inspected = getPlatesInspectedToday();
   const vehicles = trucksFor(actor);
   const trucks = vehicles.map((v): TruckStatusRow => {
     const plate = truckKey(v.vehicleNo);
@@ -52,7 +53,7 @@ export function listTruckStatus(actor: TruckStatusActor): { today: string; truck
       category: v.truckCategory || 'Small Truck',
       current: own.find((e) => coversDay(e, day)) || null,
       upcoming: own.filter((e) => e.from > day).sort((a, b) => a.from.localeCompare(b.from))[0] || null,
-      inspectedToday: Boolean(getVehicleDailyInspection(plate)),
+      inspectedToday: inspected.has(plate),
       inMaintenance: isInMaintenance(plate),
     };
   }).sort((a, b) => a.depot.localeCompare(b.depot) || a.route.localeCompare(b.route) || a.plate.localeCompare(b.plate));

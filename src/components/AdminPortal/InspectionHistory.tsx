@@ -1,7 +1,7 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { InspectionRecord, InspectionPhoto, DepotItem, RouteItem } from '../../types';
-import { fetchInspections, fetchDepots, fetchRoutes, clearAllInspections, updateInspectionPhotoQaApi, fetchOperationWindow } from '../../lib/api';
-import { DEFAULT_OPERATION_WINDOW, operationPhase, type OperationWindow } from '../../lib/operationWindow';
+import { fetchInspections, fetchDepots, fetchRoutes, clearAllInspections, updateInspectionPhotoQaApi, fetchOperationHours } from '../../lib/api';
+import { operationPhase, operationWindowOf, windowLabel, type OperationHours } from '../../lib/operationWindow';
 import {
   ShieldCheck,
   CheckCircle2,
@@ -39,12 +39,18 @@ import autoTable from 'jspdf-autotable';
 import * as XLSX from 'xlsx';
 import { getAuditCheckpointDefs, resolveSubChecks, type ChecklistConfig } from '../../lib/checklistModel';
 import { BUILT_IN_CHECKLIST } from '../../lib/checklistDefaults';
-import { klDateTimeSeconds } from '../../lib/klTime';
+import { klDate, klDateTimeSeconds } from '../../lib/klTime';
+import { datesInParts, withLoaded } from '../../lib/inspectionParts';
+import { NOT_ON_LIST, isAboutBrakes, readPoint } from '../../lib/checkpointResults';
+import { csvRow } from '../../lib/csvCell';
+import { fuelText, knownOdometer, NOT_ENTERED, odometerText } from '../../lib/readings';
+import { knownPosition, mapLink, NO_POSITION, positionText } from '../../lib/position';
 import { loadPublishedChecklistConfig } from '../../lib/checklistClient';
 import { SecurityPasswordModal } from '../SecurityPasswordModal';
 import { UninspectedDriversAudit } from './UninspectedDriversAudit';
 
 const FOMS_TIME_ZONE = 'Asia/Kuala_Lumpur';
+/** Shown for a checkpoint that was not part of the checklist the driver got that day */
 const formatMalaysiaDateTime = (value?: string, fallbackFormatted?: string) => {
   if (fallbackFormatted && typeof fallbackFormatted === 'string' && fallbackFormatted.trim().length > 0) {
     const trimmed = fallbackFormatted.trim();
@@ -139,14 +145,13 @@ export const InspectionHistory: React.FC<InspectionHistoryProps> = ({ onNavigate
   const [inspections, setInspections] = useState<InspectionRecord[]>([]);
   // Checkpoint names and audit columns come from the published checklist (built-in until loaded)
   const [checklistConfig, setChecklistConfig] = useState<ChecklistConfig>(BUILT_IN_CHECKLIST);
-  // Before / During / After operation times (Manage Route, Depo, Region)
-  const [opWindow, setOpWindow] = useState<OperationWindow>(DEFAULT_OPERATION_WINDOW);
+  // Before / During / After operation: the hours of the route's depot (Manage Route, Depo, Region)
+  const [opHours, setOpHours] = useState<OperationHours | null>(null);
   useEffect(() => {
     let cancelled = false;
-    fetchOperationWindow().then((w) => { if (w && !cancelled) setOpWindow(w); });
+    fetchOperationHours().then((h) => { if (h && !cancelled) setOpHours(h); });
     return () => { cancelled = true; };
   }, []);
-  const phaseOf = (r: InspectionRecord) => operationPhase(r.timestamp, opWindow) || '-';
   useEffect(() => {
     let cancelled = false;
     loadPublishedChecklistConfig().then((cfg) => {
@@ -158,7 +163,18 @@ export const InspectionHistory: React.FC<InspectionHistoryProps> = ({ onNavigate
   }, []);
   const [masterDepots, setMasterDepots] = useState<DepotItem[]>([]);
   const [masterRoutes, setMasterRoutes] = useState<RouteItem[]>([]);
+  const routeDepots = useMemo(() => new Map(masterRoutes.map((r) => [String(r.code || r.id || '').trim().toUpperCase(), r.depotId])), [masterRoutes]);
+  const hoursOf = (r: InspectionRecord) =>
+    opHours && operationWindowOf(opHours, { timestamp: r.timestamp, route: r.route, depot: routeDepots.get(String(r.route || '').trim().toUpperCase()) || r.vehicleBranch });
+  const phaseOf = (r: InspectionRecord) => {
+    const hours = hoursOf(r);
+    return (hours && operationPhase(r.timestamp, hours)) || '-';
+  };
   const [loading, setLoading] = useState<boolean>(true);
+  // The last days are shown first, the older ones are added behind them
+  const [loadingOlder, setLoadingOlder] = useState<boolean>(false);
+  const [loadError, setLoadError] = useState<string>('');
+  const loadRun = useRef(0);
   const [showClearConfirmModal, setShowClearConfirmModal] = useState<boolean>(false);
   
   const [auditSubTab, setAuditSubTab] = useState<'completed_inspections' | 'uninspected_drivers'>('completed_inspections');
@@ -170,7 +186,6 @@ export const InspectionHistory: React.FC<InspectionHistoryProps> = ({ onNavigate
   const [selectedResults, setSelectedResults] = useState<string[]>([]);
   const [openDropdown, setOpenDropdown] = useState<'branch' | 'route' | 'result' | null>(null);
 
-  const [dateFilter, setDateFilter] = useState<string>('');
   const [dateFrom, setDateFrom] = useState<string>('');
   const [dateTo, setDateTo] = useState<string>('');
   const [timeFrom, setTimeFrom] = useState<string>('');
@@ -229,7 +244,7 @@ export const InspectionHistory: React.FC<InspectionHistoryProps> = ({ onNavigate
         photoQuality: quality,
         accuracyType: accuracy,
         adminNote: note.trim(),
-        auditedBy: activeAdmin?.name || activeAdmin?.username || 'Steve Wong (Admin)',
+        auditedBy: activeAdmin?.name || activeAdmin?.username || 'Admin',
       });
 
       // Update activeRecord
@@ -244,7 +259,7 @@ export const InspectionHistory: React.FC<InspectionHistoryProps> = ({ onNavigate
           photoQuality: quality,
           accuracyType: accuracy,
           adminNote: note.trim(),
-          auditedBy: activeAdmin?.name || activeAdmin?.username || 'Steve Wong (Admin)',
+          auditedBy: activeAdmin?.name || activeAdmin?.username || 'Admin',
           auditedAt: new Date().toISOString(),
         },
       };
@@ -409,9 +424,11 @@ export const InspectionHistory: React.FC<InspectionHistoryProps> = ({ onNavigate
     }
   };
 
+  // Branch, route and result only choose from what is loaded; another date is asked from the server
   useEffect(() => {
-    loadInspections();
-  }, [selectedResults, selectedBranches, selectedRoutes, dateFilter, dateFrom, dateTo]);
+    loadInspections(true);
+    return () => { loadRun.current++; };
+  }, [dateFrom, dateTo]);
 
   useEffect(() => {
     let cancelled = false;
@@ -445,24 +462,35 @@ export const InspectionHistory: React.FC<InspectionHistoryProps> = ({ onNavigate
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusInspection?.id]);
 
-  const loadInspections = async () => {
+  const loadInspections = async (startEmpty = false) => {
+    const run = ++loadRun.current;
+    const isCurrent = () => loadRun.current === run;
+    if (startEmpty) setInspections([]);
     setLoading(true);
+    setLoadingOlder(false);
+    setLoadError('');
+    const found = new Set<string>();
     try {
-      const list = await fetchInspections({
-        result: selectedResults.length > 0 ? selectedResults.join(',') : 'ALL',
-        branch: selectedBranches.length > 0 ? selectedBranches.join(',') : 'ALL',
-        route: selectedRoutes.length > 0 ? selectedRoutes.join(',') : 'ALL',
-        date: dateFilter,
-        dateFrom: dateFrom,
-        dateTo: dateTo,
-      });
-      setInspections(list);
-    } catch (err) {
+      const parts = datesInParts(dateFrom, dateTo, klDate());
+      for (let i = 0; i < parts.length; i++) {
+        const list = await fetchInspections(parts[i]);
+        if (!isCurrent()) return;
+        list.forEach((r) => found.add(r.id));
+        setInspections((shown) => withLoaded(shown, list));
+        setLoading(false);
+        setLoadingOlder(i < parts.length - 1);
+      }
+      // After a refresh: leave out what is no longer there
+      setInspections((shown) => shown.filter((r) => found.has(r.id)));
+    } catch (err: any) {
+      if (!isCurrent()) return;
       console.error('Failed to load inspections:', err);
-    } finally {
+      setLoadError(`Not all inspections could be loaded (${err?.message || 'no connection'}). Press the refresh button to try again.`);
       setLoading(false);
+      setLoadingOlder(false);
     }
   };
+  const allLoaded = !loading && !loadingOlder && !loadError;
 
   // Close open dropdowns when clicking outside
   useEffect(() => {
@@ -557,8 +585,8 @@ export const InspectionHistory: React.FC<InspectionHistoryProps> = ({ onNavigate
       let valB: any = b[sortField] || '';
 
       if (sortField === 'odometer') {
-        valA = Number(a.odometer) || 0;
-        valB = Number(b.odometer) || 0;
+        valA = knownOdometer(a.odometer) ?? 0;
+        valB = knownOdometer(b.odometer) ?? 0;
       } else if (sortField === 'formattedDate') {
         const getTs = (rec: InspectionRecord) => {
           if (rec.timestamp) {
@@ -583,7 +611,7 @@ export const InspectionHistory: React.FC<InspectionHistoryProps> = ({ onNavigate
     });
 
     return filtered;
-  }, [inspections, search, timeFrom, timeTo, sortField, sortDirection]);
+  }, [inspections, search, selectedBranches, selectedRoutes, selectedResults, timeFrom, timeTo, sortField, sortDirection]);
 
   // Alias for backward-compatible export and footer calculations
   const filteredInspections = filteredAndSortedInspections;
@@ -620,7 +648,6 @@ export const InspectionHistory: React.FC<InspectionHistoryProps> = ({ onNavigate
     setSelectedBranches([]);
     setSelectedRoutes([]);
     setSelectedResults([]);
-    setDateFilter('');
     setDateFrom('');
     setDateTo('');
     setTimeFrom('');
@@ -652,130 +679,18 @@ export const InspectionHistory: React.FC<InspectionHistoryProps> = ({ onNavigate
 
   const handleConfirmClearAll = async (password: string) => {
     await clearAllInspections(password);
-    await loadInspections();
+    await loadInspections(true);
   };
 
   // Checkpoint definitions for itemized Defect Audit Matrix extraction
   // Every checkpoint ever defined (inactive ones too, so old records keep their columns)
   const AUDIT_CHECKPOINT_DEFS = useMemo(() => getAuditCheckpointDefs(checklistConfig), [checklistConfig]);
 
-  const isBrakeKeyword = (text?: string): boolean => {
-    if (!text) return false;
-    const lower = text.toLowerCase();
-    return (
-      lower.includes('brake') ||
-      lower.includes('brek') ||
-      lower.includes('handbrake') ||
-      lower.includes('foot brake') ||
-      lower.includes('spongy pedal') ||
-      lower.includes('air pressure')
-    );
-  };
-
-  const getCheckpointPartStatus = (record: InspectionRecord, checkpointKey: string): { status: 'Good' | 'Grounded' | 'N/A'; note?: string; text: string } => {
-    const items = Array.isArray(record.items) ? record.items : [];
-
-    // Match item strictly by item.id first!
-    let item = items.find(i => i.id === checkpointKey);
-
-    // Fallback ONLY for legacy 10-point records where items had no .id property:
-    if (!item && !items.some(i => Boolean(i.id)) && items.length >= 10) {
-      const targetDef = AUDIT_CHECKPOINT_DEFS.find(d => d.key === checkpointKey);
-      if (targetDef) {
-        item = items.find(i => i.code === targetDef.code);
-      }
-    }
-
-    // SPECIAL HANDLING: Checkpoint 2 (Brake System & Fluid) vs Checkpoint 6 (Engine Oil & Powertrain)
-    // Rule: Anything related to brake (brake fluid, foot brake, handbrake, air pressure) belongs strictly under Checkpoint 2.
-    if (checkpointKey === 'brake_system') {
-      // 1. Direct fail on brake_system checkpoint
-      if (item && item.status === 'Fail') {
-        const note = (item.defectNote || 'Brake system fault flagged').trim();
-        return { status: 'Grounded', note, text: `GROUNDED: ${note}` };
-      }
-
-      // 2. Re-attribute any brake defect recorded under Checkpoint 6 (fluids_powertrain) or other checkpoints
-      const fluidsItem = items.find(i => i.id === 'fluids_powertrain');
-      if (fluidsItem) {
-        if (fluidsItem.status === 'Fail' && isBrakeKeyword(fluidsItem.defectNote)) {
-          const brakeNote = fluidsItem.defectNote!.trim();
-          return { status: 'Grounded', note: brakeNote, text: `GROUNDED: ${brakeNote}` };
-        }
-        if (fluidsItem.systemChecks && fluidsItem.systemChecks.brake_fluid === false) {
-          return { status: 'Grounded', note: 'Brake fluid reservoir below Min', text: 'GROUNDED: Brake fluid reservoir below Min' };
-        }
-      }
-
-      // 3. Check overall defect summary if record failed and mentions brake
-      if (record.overallResult === 'Fail' && record.defectSummary && isBrakeKeyword(record.defectSummary)) {
-        return { status: 'Grounded', note: record.defectSummary, text: `GROUNDED: ${record.defectSummary}` };
-      }
-
-      if (item && item.status === 'NA') {
-        return { status: 'N/A', text: 'N/A' };
-      }
-
-      return { status: 'Good', text: 'Good (Brakes & Fluid OK)' };
-    }
-
-    if (checkpointKey === 'fluids_powertrain') {
-      if (item && item.status === 'Fail') {
-        const rawNote = (item.defectNote || '').trim();
-        // If defect was purely about brake fluid or brakes, do not ground Checkpoint 6 for it!
-        if (isBrakeKeyword(rawNote)) {
-          const nonBrakeParts = rawNote
-            .split(/[;,]/)
-            .map(s => s.trim())
-            .filter(s => s.length > 0 && !isBrakeKeyword(s));
-
-          if (nonBrakeParts.length === 0) {
-            // Solely a brake defect; it is moved to Checkpoint 2 so Checkpoint 6 is Good
-            return { status: 'Good', text: 'Good (Engine Oil & Powertrain Pass)' };
-          } else {
-            const sanitizedNote = nonBrakeParts.join('; ');
-            return { status: 'Grounded', note: sanitizedNote, text: `GROUNDED: ${sanitizedNote}` };
-          }
-        }
-
-        return { status: 'Grounded', note: rawNote, text: `GROUNDED: ${rawNote}` };
-      }
-
-      if (item && item.status === 'NA') {
-        return { status: 'N/A', text: 'N/A' };
-      }
-
-      return { status: 'Good', text: 'Good (Engine Oil & Powertrain Pass)' };
-    }
-
-    if (!item) {
-      return { status: 'Good', text: 'Good (Routine Pass)' };
-    }
-
-    if (item.status === 'Fail') {
-      const note = (item.defectNote || 'Defect reported').trim();
-      return {
-        status: 'Grounded',
-        note,
-        text: `GROUNDED: ${note}`,
-      };
-    }
-
-    if (item.status === 'NA') {
-      return { status: 'N/A', text: 'N/A' };
-    }
-
-    return { status: 'Good', text: 'Good' };
-  };
-
   const getGroundedDefectPartsSummary = (record: InspectionRecord): string => {
-    const grounded: string[] = [];
-    for (const cp of AUDIT_CHECKPOINT_DEFS) {
-      const res = getCheckpointPartStatus(record, cp.key);
-      if (res.status === 'Grounded') {
-        grounded.push(`${cp.name}${res.note ? ` (${res.note})` : ''}`);
-      }
-    }
+    const grounded = AUDIT_CHECKPOINT_DEFS
+      .map((cp) => ({ cp, defects: readPoint(record, cp).defects }))
+      .filter(({ defects }) => defects.length > 0)
+      .map(({ cp, defects }) => `${cp.name} (${defects.map((d) => d.remark).join('; ')})`);
     return grounded.length > 0 ? grounded.join('; ') : 'None (All Systems Good)';
   };
 
@@ -792,298 +707,101 @@ export const InspectionHistory: React.FC<InspectionHistoryProps> = ({ onNavigate
     return '-';
   };
 
-  interface DefectEntry {
-    tag: string;
-    remark: string;
-  }
+  /**
+   * The audit list: one line per checkpoint, and two per defect (its tag, then its remark).
+   * Excel and CSV have the same columns in this order.
+   */
+  const buildAuditRows = (format: 'xlsx' | 'csv'): (string | number)[][] => {
+    const rows: (string | number)[][] = [];
+    filteredInspections.forEach((r, recordIndex) => {
+      const km = knownOdometer(r.odometer) ?? NOT_ENTERED;
+      const fuel = format === 'csv' ? r.fuelLevel ?? NOT_ENTERED : fuelText(r.fuelLevel);
+      const position = positionText(r.gpsLocation) || 'N/A';
+      const when = formatMalaysiaDateTime(r.timestamp) || r.formattedDate;
+      const operation = phaseOf(r);
 
-  // Parse structured defect tags and remarks for a specific checkpoint
-  const getCheckpointDefects = (record: InspectionRecord, checkpointKey: string): DefectEntry[] => {
-    const items = Array.isArray(record.items) ? record.items : [];
-    let item = items.find(i => i.id === checkpointKey);
-    if (!item && !items.some(i => Boolean(i.id)) && items.length >= 10) {
-      const targetDef = AUDIT_CHECKPOINT_DEFS.find(d => d.key === checkpointKey);
-      if (targetDef) {
-        item = items.find(i => i.code === targetDef.code);
-      }
-    }
+      AUDIT_CHECKPOINT_DEFS.forEach((cp) => {
+        const photoUrl = getCheckpointPhotoUrl(r, cp.key);
+        const add = (condition: string, entry: string, tag: string, remark: string) => rows.push([
+          rows.length + 1,
+          recordIndex + 1,
+          r.id,
+          when,
+          operation,
+          r.vehicleNo,
+          r.truckCategory || 'Small Truck',
+          r.vehicleBranch || 'BL',
+          r.route || `${r.vehicleBranch || 'BL'}01`,
+          r.driverName,
+          r.driverId,
+          km,
+          fuel,
+          cp.code,
+          `[${cp.code}] ${cp.name}`,
+          condition,
+          entry,
+          tag,
+          remark,
+          photoUrl,
+          format === 'csv' ? position.replace(',', '') : position,
+          r.overallResult === 'Fail' ? 'GROUNDED' : 'Ready (Good)',
+        ]);
 
-    const defects: DefectEntry[] = [];
-
-    const parseItemDefects = (it: any): DefectEntry[] => {
-      const list: DefectEntry[] = [];
-      const tags: string[] = Array.isArray(it.defectTags) && it.defectTags.length > 0 ? it.defectTags : [];
-
-      if (tags.length > 0) {
-        tags.forEach((t: string) => {
-          const raw = (t || '').trim();
-          if (!raw) return;
-          const slotMatch = raw.match(/^\[Failed:\s*([^\]]+)\]\s*(.*)$/i);
-          if (slotMatch) {
-            const slotName = slotMatch[1].trim();
-            const tagText = slotMatch[2].trim() || 'Defect';
-            list.push({ tag: tagText, remark: `${slotName}: ${tagText}` });
-          } else {
-            list.push({ tag: raw, remark: raw });
-          }
-        });
-      }
-
-      // If no tags or need to extract from defectNote
-      if (list.length === 0 && it.defectNote && it.defectNote.trim()) {
-        const parts = it.defectNote.split(/[;\n]/).map((s: string) => s.trim()).filter(Boolean);
-        parts.forEach((p: string) => {
-          const slotMatch = p.match(/^\[Failed:\s*([^\]]+)\]\s*(.*)$/i);
-          if (slotMatch) {
-            const slotName = slotMatch[1].trim();
-            const tagText = slotMatch[2].trim() || 'Defect';
-            list.push({ tag: tagText, remark: `${slotName}: ${tagText}` });
-          } else {
-            list.push({ tag: p, remark: p });
-          }
-        });
-      }
-
-      // Parse systemChecks
-      if (it.systemChecks) {
-        Object.entries(it.systemChecks).forEach(([chkKey, chkVal]) => {
-          if (chkVal === false) {
-            const checkLabel = chkKey.replace(/_/g, ' ').replace(/\b\w/g, (l: string) => l.toUpperCase());
-            const tag = `${checkLabel} Fault`;
-            if (!list.some(d => d.tag.toLowerCase().includes(checkLabel.toLowerCase()))) {
-              list.push({ tag, remark: `${checkLabel} failed physical check` });
-            }
-          }
-        });
-      }
-
-      // Parse dashboardChecks
-      if (it.id === 'dashboard_warnings' && it.dashboardChecks) {
-        const dc = it.dashboardChecks;
-        if (dc.engineLightOff === false && !list.some(d => d.tag.includes('Engine'))) {
-          list.push({ tag: 'Check Engine Warning Lamp ON', remark: 'Check Engine indicator active' });
-        }
-        if (dc.doubleSignalOk === false && !list.some(d => d.tag.includes('Signal') || d.tag.includes('Hazard'))) {
-          list.push({ tag: 'Hazard / Double Signal Faulty', remark: 'Hazard blinkers faulty' });
-        }
-        if (dc.batteryLightOff === false && !list.some(d => d.tag.includes('Battery'))) {
-          list.push({ tag: 'Alternator / Battery Lamp ON', remark: 'Battery / charging warning lamp ON' });
-        }
-        if (dc.oilLightOff === false && !list.some(d => d.tag.includes('Oil'))) {
-          list.push({ tag: 'Engine Oil Pressure Lamp ON', remark: 'Low engine oil pressure indicator ON' });
-        }
-      }
-
-      if (list.length === 0 && it.status === 'Fail') {
-        list.push({
-          tag: 'Defect Flagged',
-          remark: it.defectNote?.trim() || 'Defect reported',
-        });
-      }
-
-      return list;
-    };
-
-    // Rule: Anything related to brake belongs strictly under Checkpoint 2 (brake_system)
-    if (checkpointKey === 'brake_system') {
-      if (item && item.status === 'Fail') {
-        defects.push(...parseItemDefects(item));
-      }
-      // Re-attribute any brake defect from fluids_powertrain
-      const fluidsItem = items.find(i => i.id === 'fluids_powertrain');
-      if (fluidsItem) {
-        if (fluidsItem.status === 'Fail' && isBrakeKeyword(fluidsItem.defectNote)) {
-          const rawNote = fluidsItem.defectNote!.trim();
-          const brakeParts = rawNote.split(/[;\n]/).map(s => s.trim()).filter(s => isBrakeKeyword(s));
-          brakeParts.forEach(bp => {
-            defects.push({
-              tag: 'Brake Fluid Below Min / Reservoir Leak',
-              remark: bp.replace(/^\[Failed:\s*([^\]]+)\]/, '$1: ').trim(),
-            });
+        const { result, defects } = readPoint(r, cp);
+        if (defects.length > 0) {
+          defects.forEach((def) => {
+            add('Defect', 'Defect Tag', def.tag, '-');
+            add('Defect', 'Defect Remark', '-', def.remark);
           });
+        } else if (result === 'Good') {
+          add('Good', '-', '-', '-');
+        } else {
+          add('N/A', '-', '-', result);
         }
-        if (fluidsItem.systemChecks && fluidsItem.systemChecks.brake_fluid === false) {
-          if (!defects.some(d => d.tag.includes('Brake Fluid'))) {
-            defects.push({
-              tag: 'Brake Fluid Below Min / Reservoir Leak',
-              remark: 'Brake fluid reservoir below MIN line',
-            });
-          }
-        }
-      }
-      if (defects.length === 0 && record.overallResult === 'Fail' && record.defectSummary && isBrakeKeyword(record.defectSummary)) {
-        defects.push({
-          tag: 'Brake System Defect',
-          remark: record.defectSummary,
-        });
-      }
-      return defects;
-    }
-
-    if (checkpointKey === 'fluids_powertrain') {
-      if (item && item.status === 'Fail') {
-        const raw = parseItemDefects(item);
-        // Strictly exclude all brake defects from Checkpoint 6
-        const nonBrake = raw.filter(d => !isBrakeKeyword(d.tag) && !isBrakeKeyword(d.remark));
-        defects.push(...nonBrake);
-      }
-      return defects;
-    }
-
-    if (item && item.status === 'Fail') {
-      defects.push(...parseItemDefects(item));
-    }
-
-    return defects;
+      });
+    });
+    return rows;
   };
 
-  // Export to Excel (.xlsx) - Single tab, Condition (Good / Defect), and Defect Tag & Remark strictly split into 2 separate rows
+  // Export to Excel (.xlsx) with one single tab
   const handleExportExcel = () => {
     if (filteredInspections.length === 0) {
       alert('No inspection records to export with the selected filters.');
       return;
     }
 
-    // Single Worksheet: All checkpoints listed vertically.
-    // When a defect exists, Defect Tag and Defect Remark are split into 2 distinct rows.
-    let rowSequence = 0;
-    const auditRows: any[] = [];
-
-    filteredInspections.forEach((r, recordIndex) => {
-      const isGrounded = r.overallResult === 'Fail';
-      const gps = r.gpsLocation?.lat && r.gpsLocation?.lng
-        ? `${r.gpsLocation.lat.toFixed(5)}, ${r.gpsLocation.lng.toFixed(5)}`
-        : 'N/A';
-
-      AUDIT_CHECKPOINT_DEFS.forEach((cp) => {
-        const defects = getCheckpointDefects(r, cp.key);
-        const partStatus = getCheckpointPartStatus(r, cp.key);
-        const photoUrl = getCheckpointPhotoUrl(r, cp.key);
-
-        if (defects.length > 0) {
-          // Checkpoint has defect(s) -> split each defect into 2 separate rows:
-          // Row 1 for Defect Tag, Row 2 for Defect Remark
-          defects.forEach((def) => {
-            // Row 1: Defect Tag
-            rowSequence++;
-            auditRows.push({
-              'No.': rowSequence,
-              'Inspection Seq': recordIndex + 1,
-              'Certificate ID': r.id,
-              'Inspection Date & Time': formatMalaysiaDateTime(r.timestamp) || r.formattedDate,
-            'Operation': phaseOf(r),
-              'Vehicle Plate': r.vehicleNo,
-              'Vehicle Type': r.truckCategory || 'Small Truck',
-              'Branch / Depot': r.vehicleBranch || 'BL',
-              'Route / Area': r.route || (r.vehicleBranch ? `${r.vehicleBranch}01` : 'BL01'),
-              'Driver Name': r.driverName,
-              'Driver ID': r.driverId,
-              'Odometer (KM)': r.odometer,
-              'Fuel Level (%)': `${r.fuelLevel}%`,
-              'Checkpoint Code': cp.code,
-              'Inspection Part Name': `[${cp.code}] ${cp.name}`,
-              'Condition': 'Defect',
-              'Defect Entry Type': 'Defect Tag',
-              'Defect Tag': def.tag,
-              'Defect Remark': '-',
-              'Photo Evidence URL': photoUrl,
-              'GPS Coordinates': gps,
-              'Vehicle Overall Status': isGrounded ? 'GROUNDED' : 'Ready (Good)',
-            });
-
-            // Row 2: Defect Remark (distinct line item)
-            rowSequence++;
-            auditRows.push({
-              'No.': rowSequence,
-              'Inspection Seq': recordIndex + 1,
-              'Certificate ID': r.id,
-              'Inspection Date & Time': formatMalaysiaDateTime(r.timestamp) || r.formattedDate,
-            'Operation': phaseOf(r),
-              'Vehicle Plate': r.vehicleNo,
-              'Vehicle Type': r.truckCategory || 'Small Truck',
-              'Branch / Depot': r.vehicleBranch || 'BL',
-              'Route / Area': r.route || (r.vehicleBranch ? `${r.vehicleBranch}01` : 'BL01'),
-              'Driver Name': r.driverName,
-              'Driver ID': r.driverId,
-              'Odometer (KM)': r.odometer,
-              'Fuel Level (%)': `${r.fuelLevel}%`,
-              'Checkpoint Code': cp.code,
-              'Inspection Part Name': `[${cp.code}] ${cp.name}`,
-              'Condition': 'Defect',
-              'Defect Entry Type': 'Defect Remark',
-              'Defect Tag': '-',
-              'Defect Remark': def.remark,
-              'Photo Evidence URL': photoUrl,
-              'GPS Coordinates': gps,
-              'Vehicle Overall Status': isGrounded ? 'GROUNDED' : 'Ready (Good)',
-            });
-          });
-        } else {
-          // Checkpoint is Good or N/A -> exactly 1 single row
-          rowSequence++;
-          const condition = partStatus.status === 'N/A' ? 'N/A' : 'Good';
-          auditRows.push({
-            'No.': rowSequence,
-            'Inspection Seq': recordIndex + 1,
-            'Certificate ID': r.id,
-            'Inspection Date & Time': formatMalaysiaDateTime(r.timestamp) || r.formattedDate,
-            'Operation': phaseOf(r),
-            'Vehicle Plate': r.vehicleNo,
-            'Vehicle Type': r.truckCategory || 'Small Truck',
-            'Branch / Depot': r.vehicleBranch || 'BL',
-            'Route / Area': r.route || (r.vehicleBranch ? `${r.vehicleBranch}01` : 'BL01'),
-            'Driver Name': r.driverName,
-            'Driver ID': r.driverId,
-            'Odometer (KM)': r.odometer,
-            'Fuel Level (%)': `${r.fuelLevel}%`,
-            'Checkpoint Code': cp.code,
-            'Inspection Part Name': `[${cp.code}] ${cp.name}`,
-            'Condition': condition,
-            'Defect Entry Type': '-',
-            'Defect Tag': '-',
-            'Defect Remark': condition === 'Good' ? '-' : 'N/A',
-            'Photo Evidence URL': photoUrl,
-            'GPS Coordinates': gps,
-            'Vehicle Overall Status': isGrounded ? 'GROUNDED' : 'Ready (Good)',
-          });
-        }
-      });
-    });
-
-    // Create workbook with ONLY ONE single tab as requested
-    const workbook = XLSX.utils.book_new();
-    const wsAudit = XLSX.utils.json_to_sheet(auditRows);
-    wsAudit['!cols'] = [
-      { wch: 6 },  // No.
-      { wch: 14 }, // Inspection Seq
-      { wch: 22 }, // Certificate ID
-      { wch: 20 }, // Date & Time
-      { wch: 18 }, // Operation
-      { wch: 14 }, // Vehicle Plate
-      { wch: 14 }, // Vehicle Type
-      { wch: 14 }, // Branch
-      { wch: 14 }, // Route
-      { wch: 18 }, // Driver Name
-      { wch: 12 }, // Driver ID
-      { wch: 14 }, // Odometer
-      { wch: 14 }, // Fuel Level
-      { wch: 16 }, // Checkpoint Code
-      { wch: 30 }, // Inspection Part Name
-      { wch: 14 }, // Condition
-      { wch: 18 }, // Defect Entry Type
-      { wch: 38 }, // Defect Tag
-      { wch: 45 }, // Defect Remark
-      { wch: 36 }, // Photo Evidence URL
-      { wch: 24 }, // GPS Coordinates
-      { wch: 22 }, // Overall Status
+    const columns: [title: string, width: number][] = [
+      ['No.', 6],
+      ['Inspection Seq', 14],
+      ['Certificate ID', 22],
+      ['Inspection Date & Time', 20],
+      ['Operation', 18],
+      ['Vehicle Plate', 14],
+      ['Vehicle Type', 14],
+      ['Branch / Depot', 14],
+      ['Route / Area', 14],
+      ['Driver Name', 18],
+      ['Driver ID', 12],
+      ['Odometer (KM)', 14],
+      ['Fuel Level (%)', 14],
+      ['Checkpoint Code', 16],
+      ['Inspection Part Name', 30],
+      ['Condition', 14],
+      ['Defect Entry Type', 18],
+      ['Defect Tag', 38],
+      ['Defect Remark', 45],
+      ['Photo Evidence URL', 36],
+      ['GPS Coordinates', 24],
+      ['Vehicle Overall Status', 22],
     ];
+    const workbook = XLSX.utils.book_new();
+    const wsAudit = XLSX.utils.aoa_to_sheet([columns.map(([title]) => title), ...buildAuditRows('xlsx')]);
+    wsAudit['!cols'] = columns.map(([, wch]) => ({ wch }));
     XLSX.utils.book_append_sheet(workbook, wsAudit, 'Vehicle Inspection Audit');
-
-    const timestamp = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kuala_Lumpur', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
-    XLSX.writeFile(workbook, `Fleet_Vehicle_Inspection_Audit_${timestamp}.xlsx`);
+    XLSX.writeFile(workbook, `Fleet_Vehicle_Inspection_Audit_${klDate()}.xlsx`);
   };
 
-  // Export to CSV matching the single-sheet format with split rows for Defect Tag and Defect Remark
+  // Export to CSV: the same lines as the Excel file
   const handleExportCSV = () => {
     if (filteredInspections.length === 0) {
       alert('No inspection records to export with the selected filters.');
@@ -1114,121 +832,18 @@ export const InspectionHistory: React.FC<InspectionHistoryProps> = ({ onNavigate
       'GPS Coordinates',
       'Vehicle Overall Status',
     ];
+    const csvContent = [headers.join(','), ...buildAuditRows('csv').map(csvRow)].join('\n');
 
-    let rowNum = 0;
-    const rows: (string | number)[][] = [];
-
-    filteredInspections.forEach((r, recordIndex) => {
-      const isGrounded = r.overallResult === 'Fail';
-      const gps = r.gpsLocation?.lat && r.gpsLocation?.lng
-        ? `${r.gpsLocation.lat.toFixed(5)} ${r.gpsLocation.lng.toFixed(5)}`
-        : 'N/A';
-
-      AUDIT_CHECKPOINT_DEFS.forEach((cp) => {
-        const defects = getCheckpointDefects(r, cp.key);
-        const partStatus = getCheckpointPartStatus(r, cp.key);
-        const photoUrl = getCheckpointPhotoUrl(r, cp.key);
-
-        if (defects.length > 0) {
-          defects.forEach((def) => {
-            // Row 1: Defect Tag
-            rowNum++;
-            rows.push([
-              rowNum,
-              recordIndex + 1,
-              `"${r.id}"`,
-              `"${formatMalaysiaDateTime(r.timestamp) || r.formattedDate}"`,
-            `"${phaseOf(r)}"`,
-              `"${r.vehicleNo}"`,
-              `"${r.truckCategory || 'Small Truck'}"`,
-              `"${r.vehicleBranch || 'BL'}"`,
-              `"${r.route || (r.vehicleBranch ? `${r.vehicleBranch}01` : 'BL01')}"`,
-              `"${r.driverName}"`,
-              `"${r.driverId}"`,
-              r.odometer,
-              r.fuelLevel,
-              cp.code,
-              `"[${cp.code}] ${cp.name}"`,
-              `"Defect"`,
-              `"Defect Tag"`,
-              `"${def.tag.replace(/"/g, '""')}"`,
-              `"-"`,
-              `"${photoUrl.replace(/"/g, '""')}"`,
-              `"${gps}"`,
-              `"${isGrounded ? 'GROUNDED' : 'Ready (Good)'}"`,
-            ]);
-
-            // Row 2: Defect Remark (distinct line item)
-            rowNum++;
-            rows.push([
-              rowNum,
-              recordIndex + 1,
-              `"${r.id}"`,
-              `"${formatMalaysiaDateTime(r.timestamp) || r.formattedDate}"`,
-            `"${phaseOf(r)}"`,
-              `"${r.vehicleNo}"`,
-              `"${r.truckCategory || 'Small Truck'}"`,
-              `"${r.vehicleBranch || 'BL'}"`,
-              `"${r.route || (r.vehicleBranch ? `${r.vehicleBranch}01` : 'BL01')}"`,
-              `"${r.driverName}"`,
-              `"${r.driverId}"`,
-              r.odometer,
-              r.fuelLevel,
-              cp.code,
-              `"[${cp.code}] ${cp.name}"`,
-              `"Defect"`,
-              `"Defect Remark"`,
-              `"-"`,
-              `"${def.remark.replace(/"/g, '""')}"`,
-              `"${photoUrl.replace(/"/g, '""')}"`,
-              `"${gps}"`,
-              `"${isGrounded ? 'GROUNDED' : 'Ready (Good)'}"`,
-            ]);
-          });
-        } else {
-          rowNum++;
-          const condition = partStatus.status === 'N/A' ? 'N/A' : 'Good';
-          rows.push([
-            rowNum,
-            recordIndex + 1,
-            `"${r.id}"`,
-            `"${formatMalaysiaDateTime(r.timestamp) || r.formattedDate}"`,
-            `"${phaseOf(r)}"`,
-            `"${r.vehicleNo}"`,
-            `"${r.truckCategory || 'Small Truck'}"`,
-            `"${r.vehicleBranch || 'BL'}"`,
-            `"${r.route || (r.vehicleBranch ? `${r.vehicleBranch}01` : 'BL01')}"`,
-            `"${r.driverName}"`,
-            `"${r.driverId}"`,
-            r.odometer,
-            r.fuelLevel,
-            cp.code,
-            `"[${cp.code}] ${cp.name}"`,
-            `"${condition}"`,
-            `"-"`,
-            `"-"`,
-            `"${condition === 'Good' ? '-' : 'N/A'}"`,
-            `"${photoUrl.replace(/"/g, '""')}"`,
-            `"${gps}"`,
-            `"${isGrounded ? 'GROUNDED' : 'Ready (Good)'}"`,
-          ]);
-        }
-      });
-    });
-
-    const csvContent = [
-      headers.join(','),
-      ...rows.map((e) => e.join(',')),
-    ].join('\n');
-
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    // The mark at the start makes Excel read the file as UTF-8
+    const blob = new Blob(['\uFEFF' + csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.setAttribute('href', url);
-    link.setAttribute('download', `Fleet_Vehicle_Inspection_Audit_${new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kuala_Lumpur', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date())}.csv`);
+    link.setAttribute('download', `Fleet_Vehicle_Inspection_Audit_${klDate()}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
   };
 
   // Export to PDF
@@ -1272,7 +887,6 @@ export const InspectionHistory: React.FC<InspectionHistoryProps> = ({ onNavigate
       `Branches: ${selectedBranches.length > 0 ? selectedBranches.join(', ') : 'All'}`,
       `Routes: ${selectedRoutes.length > 0 ? selectedRoutes.join(', ') : 'All'}`,
       `Results: ${selectedResults.length > 0 ? selectedResults.join(', ') : 'All'}`,
-      dateFilter ? `Date: ${dateFilter}` : null,
       dateFrom ? `From: ${dateFrom}` : null,
       dateTo ? `To: ${dateTo}` : null,
       search ? `Search: "${search}"` : null,
@@ -1319,11 +933,10 @@ export const InspectionHistory: React.FC<InspectionHistoryProps> = ({ onNavigate
       r.vehicleBranch || 'BL',
       r.route || (r.vehicleBranch ? `${r.vehicleBranch}01` : 'BL01'),
       `${r.driverName}\n(${r.driverId})`,
-      // A record without an odometer (e.g. bulk import) must not break the whole page
-      r.odometer != null ? `${Number(r.odometer).toLocaleString()} km` : '-',
-      `${r.fuelLevel}%`,
+      odometerText(r.odometer),
+      fuelText(r.fuelLevel),
       r.overallResult,
-      r.defectCount > 0 ? `${r.defectCount} Defect(s)\n${r.defectSummary || ''}` : 'All 10 Pass',
+      r.defectCount > 0 ? `${r.defectCount} Defect(s)\n${r.defectSummary || ''}` : 'All checks passed',
     ]);
 
     autoTable(doc, {
@@ -1363,7 +976,7 @@ export const InspectionHistory: React.FC<InspectionHistoryProps> = ({ onNavigate
         5: { cellWidth: 70 },
         6: { cellWidth: 100 },
         7: { cellWidth: 55 },
-        8: { cellWidth: 35 },
+        8: { cellWidth: 42 },
         9: { cellWidth: 50, fontStyle: 'bold' },
         10: { cellWidth: 'auto' },
       },
@@ -1451,6 +1064,13 @@ export const InspectionHistory: React.FC<InspectionHistoryProps> = ({ onNavigate
             <h2 className="text-lg font-bold tracking-tight text-slate-900">Inspection Audit Records & Export</h2>
             <p className="text-xs text-slate-500">Filter, search, and export vehicle inspection reports in PDF, Excel (.xlsx), or CSV.</p>
             {focusError && <p className="text-xs font-bold text-rose-700 mt-1">{focusError}</p>}
+            {loadError && <p className="text-xs font-bold text-rose-700 mt-1">{loadError}</p>}
+            {loadingOlder && (
+              <p className="text-xs font-semibold text-blue-700 mt-1 flex items-center gap-1.5" role="status">
+                <RefreshCw className="w-3 h-3 animate-spin" />
+                <span>Loading older records... Exports are ready when all records are here.</span>
+              </p>
+            )}
           </div>
 
           {/* Export Action Buttons */}
@@ -1468,7 +1088,8 @@ export const InspectionHistory: React.FC<InspectionHistoryProps> = ({ onNavigate
 
             <button
               onClick={handleExportPDF}
-              className="bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold px-3.5 py-2 rounded-xl flex items-center space-x-1.5 shadow-sm transition cursor-pointer"
+              disabled={!allLoaded}
+              className="bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold px-3.5 py-2 rounded-xl flex items-center space-x-1.5 shadow-sm transition cursor-pointer disabled:opacity-50 disabled:cursor-default"
               title="Export filtered records to formatted PDF"
             >
               <FileText className="w-4 h-4 text-rose-400" />
@@ -1477,7 +1098,8 @@ export const InspectionHistory: React.FC<InspectionHistoryProps> = ({ onNavigate
 
             <button
               onClick={handleExportExcel}
-              className="bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold px-3.5 py-2 rounded-xl flex items-center space-x-1.5 shadow-sm transition cursor-pointer"
+              disabled={!allLoaded}
+              className="bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold px-3.5 py-2 rounded-xl flex items-center space-x-1.5 shadow-sm transition cursor-pointer disabled:opacity-50 disabled:cursor-default"
               title="Export filtered records to Excel spreadsheet (.xlsx)"
             >
               <FileSpreadsheet className="w-4 h-4" />
@@ -1486,7 +1108,8 @@ export const InspectionHistory: React.FC<InspectionHistoryProps> = ({ onNavigate
 
             <button
               onClick={handleExportCSV}
-              className="bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 text-xs font-bold px-3.5 py-2 rounded-xl flex items-center space-x-1.5 shadow-sm transition cursor-pointer"
+              disabled={!allLoaded}
+              className="bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 text-xs font-bold px-3.5 py-2 rounded-xl flex items-center space-x-1.5 shadow-sm transition cursor-pointer disabled:opacity-50 disabled:cursor-default"
               title="Export raw data to CSV file"
             >
               <FileCode className="w-4 h-4 text-blue-600" />
@@ -1505,11 +1128,12 @@ export const InspectionHistory: React.FC<InspectionHistoryProps> = ({ onNavigate
             )}
 
             <button
-              onClick={loadInspections}
+              onClick={() => loadInspections()}
               className="bg-slate-100 hover:bg-slate-200 text-slate-700 p-2 rounded-xl text-xs transition cursor-pointer shadow-sm"
               title="Refresh Data"
+              aria-label="Refresh Data"
             >
-              <RefreshCw className="w-4 h-4" />
+              <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
             </button>
           </div>
         </div>
@@ -1923,7 +1547,7 @@ export const InspectionHistory: React.FC<InspectionHistoryProps> = ({ onNavigate
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 bg-white">
-              {loading ? (
+              {loading && inspections.length === 0 ? (
                 <tr>
                   <td colSpan={11} className="py-12 text-center text-slate-400">
                     <RefreshCw className="w-6 h-6 animate-spin mx-auto mb-2 text-blue-600" />
@@ -1934,7 +1558,7 @@ export const InspectionHistory: React.FC<InspectionHistoryProps> = ({ onNavigate
                 <tr>
                   <td colSpan={11} className="py-12 text-center text-slate-400">
                     <Truck className="w-8 h-8 mx-auto mb-2 text-slate-300" />
-                    <span>No inspection records match the current filter criteria.</span>
+                    <span>{loadingOlder ? 'Nothing in the last days. Still looking in the older records...' : 'No inspection records match the current filter criteria.'}</span>
                   </td>
                 </tr>
               ) : (
@@ -1970,12 +1594,13 @@ export const InspectionHistory: React.FC<InspectionHistoryProps> = ({ onNavigate
                           const tone = phase === 'Before operation' ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
                             : phase === 'After operation' ? 'bg-amber-50 text-amber-800 border-amber-200'
                             : phase === 'During operation' ? 'bg-sky-50 text-sky-800 border-sky-200' : 'text-slate-400 border-transparent';
-                          return <span className={`inline-block whitespace-nowrap text-[10px] font-bold px-2 py-0.5 rounded border ${tone}`}>{phase}</span>;
+                          const hours = hoursOf(r);
+                          return <span title={hours ? `Operation hours that day: ${windowLabel(hours)}` : undefined} className={`inline-block whitespace-nowrap text-[10px] font-bold px-2 py-0.5 rounded border ${tone}`}>{phase}</span>;
                         })()}
                       </td>
                       <td className="px-3.5 py-3 font-mono">
-                        <div className="font-medium text-slate-800">{r.odometer != null ? `${Number(r.odometer).toLocaleString()} KM` : '-'}</div>
-                        <div className="text-[10px] text-blue-600 font-semibold">{r.fuelLevel}% Fuel</div>
+                        <div className={knownOdometer(r.odometer) === null ? 'text-slate-400' : 'font-medium text-slate-800'}>{odometerText(r.odometer)}</div>
+                        <div className="text-[10px] text-blue-600 font-semibold">Fuel: {fuelText(r.fuelLevel)}</div>
                       </td>
                       <td className="px-3.5 py-3">
                         <span className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-bold uppercase ${
@@ -2139,9 +1764,9 @@ export const InspectionHistory: React.FC<InspectionHistoryProps> = ({ onNavigate
               <div>
                 <span className="text-slate-400 block text-[10px] font-bold tracking-wider uppercase">ODOMETER & FUEL</span>
                 <div className="font-mono font-bold text-slate-900 text-xs mt-0.5">
-                  {activeRecord.odometer?.toLocaleString()} km
+                  {odometerText(activeRecord.odometer)}
                 </div>
-                <div className="text-[11px] text-slate-500 font-medium">Fuel Tank: {activeRecord.fuelLevel}%</div>
+                <div className="text-[11px] text-slate-500 font-medium">Fuel Tank: {fuelText(activeRecord.fuelLevel)}</div>
               </div>
               <div>
                 <span className="text-slate-400 block text-[10px] font-bold tracking-wider uppercase">TIMESTAMP & AREA</span>
@@ -2152,36 +1777,40 @@ export const InspectionHistory: React.FC<InspectionHistoryProps> = ({ onNavigate
             </div>
 
             {/* GPS & Physical Location Banner */}
-            <div className="p-3.5 bg-blue-50/70 border border-blue-200/80 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
-              <div className="flex items-start space-x-2.5">
-                <MapPin className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
-                <div>
-                  <div className="font-bold text-slate-900 flex items-center gap-1.5 flex-wrap">
-                    <span>Physical Inspection Location:</span>
-                    <span className="text-blue-800 font-extrabold bg-blue-100/70 px-2 py-0.5 rounded">
-                      {activeRecord.gpsLocation?.address || 'Verified Depot Inspection Station'}
-                    </span>
-                  </div>
-                  {activeRecord.gpsLocation && (
-                    <div className="text-[11px] text-slate-500 font-mono mt-0.5">
-                      Coordinates: {activeRecord.gpsLocation.lat.toFixed(5)}°N, {activeRecord.gpsLocation.lng.toFixed(5)}°E
+            {(() => {
+              const position = knownPosition(activeRecord.gpsLocation);
+              const map = mapLink(position);
+              return (
+                <div className="p-3.5 bg-blue-50/70 border border-blue-200/80 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
+                  <div className="flex items-start space-x-2.5">
+                    <MapPin className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
+                    <div>
+                      <div className="font-bold text-slate-900 flex items-center gap-1.5 flex-wrap">
+                        <span>Physical Inspection Location:</span>
+                        <span className={position ? 'text-blue-800 font-extrabold bg-blue-100/70 px-2 py-0.5 rounded' : 'text-slate-500 font-semibold'}>
+                          {position ? position.address || 'Position sent by the phone' : NO_POSITION}
+                        </span>
+                      </div>
+                      {position && (
+                        <div className="text-[11px] text-slate-500 font-mono mt-0.5">Coordinates: {positionText(position)}</div>
+                      )}
                     </div>
+                  </div>
+
+                  {map && (
+                    <a
+                      href={map}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-xs font-bold text-blue-700 hover:text-blue-900 bg-white border border-blue-200 px-3 py-1.5 rounded-lg shadow-xs flex items-center gap-1.5 self-start sm:self-auto transition"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      <span>View on Google Maps</span>
+                    </a>
                   )}
                 </div>
-              </div>
-
-              {activeRecord.gpsLocation && (
-                <a
-                  href={`https://www.google.com/maps/search/?api=1&query=${activeRecord.gpsLocation.lat},${activeRecord.gpsLocation.lng}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-xs font-bold text-blue-700 hover:text-blue-900 bg-white border border-blue-200 px-3 py-1.5 rounded-lg shadow-xs flex items-center gap-1.5 self-start sm:self-auto transition"
-                >
-                  <ExternalLink className="w-3.5 h-3.5" />
-                  <span>View on Google Maps</span>
-                </a>
-              )}
-            </div>
+              );
+            })()}
 
             {/* DEFECT ALERT BANNER (If any Fail items exist) */}
             {activeRecord.items?.some((i) => i.status === 'Fail') && (
@@ -2197,7 +1826,7 @@ export const InspectionHistory: React.FC<InspectionHistoryProps> = ({ onNavigate
                 </div>
                 <div className="space-y-2">
                   {AUDIT_CHECKPOINT_DEFS.map((cp) => {
-                    const defects = getCheckpointDefects(activeRecord, cp.key);
+                    const { defects } = readPoint(activeRecord, cp);
                     if (defects.length === 0) return null;
                     return (
                       <div
@@ -2271,7 +1900,7 @@ export const InspectionHistory: React.FC<InspectionHistoryProps> = ({ onNavigate
                           : 'bg-slate-100 text-slate-700'
                       }`}
                     >
-                      {tireItem?.status || 'Pass'}
+                      {tireItem?.status || NOT_ON_LIST}
                     </span>
                   </div>
 
@@ -2326,7 +1955,7 @@ export const InspectionHistory: React.FC<InspectionHistoryProps> = ({ onNavigate
                           )}
 
                           <div className="text-[10px] text-slate-500 font-mono truncate">
-                            {photo ? '✓ Watermarked' : 'Missing'}
+                            {photo ? '✓ Watermarked' : 'Not taken'}
                           </div>
                           {photo && renderPhotoQaBadge(photo)}
                         </div>
@@ -2368,7 +1997,7 @@ export const InspectionHistory: React.FC<InspectionHistoryProps> = ({ onNavigate
                           : 'bg-slate-100 text-slate-700'
                       }`}
                     >
-                      {bodyItem?.status || 'Pass'}
+                      {bodyItem?.status || NOT_ON_LIST}
                     </span>
                   </div>
 
@@ -2423,7 +2052,7 @@ export const InspectionHistory: React.FC<InspectionHistoryProps> = ({ onNavigate
                           )}
 
                           <div className="text-[10px] text-slate-500 font-mono truncate">
-                            {photo ? '✓ Watermarked' : 'Missing'}
+                            {photo ? '✓ Watermarked' : 'Not taken'}
                           </div>
                           {photo && renderPhotoQaBadge(photo)}
                         </div>
@@ -2460,7 +2089,7 @@ export const InspectionHistory: React.FC<InspectionHistoryProps> = ({ onNavigate
                           : 'bg-slate-100 text-slate-700'
                       }`}
                     >
-                      {dashItem?.status || 'Pass'}
+                      {dashItem?.status || NOT_ON_LIST}
                     </span>
                   </div>
 
@@ -2579,7 +2208,7 @@ export const InspectionHistory: React.FC<InspectionHistoryProps> = ({ onNavigate
                             : 'bg-slate-100 text-slate-700'
                         }`}
                       >
-                        {radItem?.status || 'Pass'}
+                        {radItem?.status || NOT_ON_LIST}
                       </span>
                     </div>
 
@@ -2612,7 +2241,7 @@ export const InspectionHistory: React.FC<InspectionHistoryProps> = ({ onNavigate
                             : 'bg-slate-100 text-slate-700'
                         }`}
                       >
-                        {capItem?.status || 'Pass'}
+                        {capItem?.status || NOT_ON_LIST}
                       </span>
                     </div>
 
@@ -2797,11 +2426,11 @@ export const InspectionHistory: React.FC<InspectionHistoryProps> = ({ onNavigate
                           )}
 
                           {item.defectNote && (() => {
-                            if (item.id === 'fluids_powertrain' && isBrakeKeyword(item.defectNote)) {
+                            if (item.id === 'fluids_powertrain' && isAboutBrakes(item.defectNote)) {
                               const nonBrake = item.defectNote
                                 .split(/[;,]/)
                                 .map((s) => s.trim())
-                                .filter((s) => s.length > 0 && !isBrakeKeyword(s))
+                                .filter((s) => s.length > 0 && !isAboutBrakes(s))
                                 .join('; ');
                               if (!nonBrake) {
                                 return (
@@ -2825,7 +2454,7 @@ export const InspectionHistory: React.FC<InspectionHistoryProps> = ({ onNavigate
 
                           {!item.defectNote && item.id === 'brake_system' && (() => {
                             const fluidsItem = activeRecord.items?.find((i) => i.id === 'fluids_powertrain');
-                            if (fluidsItem?.defectNote && isBrakeKeyword(fluidsItem.defectNote)) {
+                            if (fluidsItem?.defectNote && isAboutBrakes(fluidsItem.defectNote)) {
                               return (
                                 <div className="text-[11px] text-rose-700 bg-rose-50 border border-rose-200 px-2 py-1 rounded font-medium">
                                   Defect Remark: {fluidsItem.defectNote}
@@ -2891,16 +2520,14 @@ export const InspectionHistory: React.FC<InspectionHistoryProps> = ({ onNavigate
                 />
               </div>
 
-              {/* Watermark GPS Bar */}
-              {previewPhoto.gps && (
-                <div className="text-xs text-blue-300 font-mono flex items-center justify-between bg-slate-800/80 p-2.5 rounded-xl border border-slate-700">
-                  <span className="flex items-center gap-1.5">
-                    <MapPin className="w-3.5 h-3.5 text-blue-400" />
-                    <span>GPS: {typeof previewPhoto.gps.lat === 'number' ? previewPhoto.gps.lat.toFixed(5) : previewPhoto.gps.lat}°N, {typeof previewPhoto.gps.lng === 'number' ? previewPhoto.gps.lng.toFixed(5) : previewPhoto.gps.lng}°E</span>
-                  </span>
-                  <span className="text-[10px] text-slate-400">{previewPhoto.caption || 'Inspection Stamped'}</span>
-                </div>
-              )}
+              {/* Where the photo was taken */}
+              <div className="text-xs text-blue-300 font-mono flex items-center justify-between bg-slate-800/80 p-2.5 rounded-xl border border-slate-700">
+                <span className="flex items-center gap-1.5">
+                  <MapPin className="w-3.5 h-3.5 text-blue-400" />
+                  <span>{positionText(previewPhoto.gps) ? `GPS: ${positionText(previewPhoto.gps)}` : NO_POSITION}</span>
+                </span>
+                <span className="text-[10px] text-slate-400">{previewPhoto.caption || 'Inspection Stamped'}</span>
+              </div>
 
               {/* QA AUDIT & VERIFICATION CONTROL PANEL */}
               {activeRecord && (() => {

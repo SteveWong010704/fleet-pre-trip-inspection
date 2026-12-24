@@ -57,12 +57,13 @@ export function printJob(job: JobView, setup: MaintenanceSetup) {
   ${job.nextPuspakomDate ? `<tr><td colspan="3">Next Puspakom: ${day(job.nextPuspakomDate)}</td></tr>` : ''}</table>
   <div style="margin-top:6px">Remarks: ${esc(job.closedReason || '')}</div>
   <p class="muted" style="margin-top:16px">Printed ${new Date().toLocaleString('en-GB', { timeZone: 'Asia/Kuala_Lumpur' })} · status ${esc(job.statusLabel)}</p>
-  <button onclick="window.print()">Print / Save as PDF</button>
-  <script>setTimeout(function(){window.print()},300)</script>
+  <button>Print / Save as PDF</button>
   </body></html>`;
   const w = window.open('', '_blank');
   if (!w) { alert('Allow pop-ups to print the form'); return; }
   w.document.open();
   w.document.write(html);
   w.document.close();
+  w.document.querySelector('button')!.onclick = () => w.print();
+  setTimeout(() => w.print(), 300);
 }

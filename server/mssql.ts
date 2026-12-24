@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import sql from 'mssql';
 import { Vehicle, Driver, InspectionRecord, AuditLog } from '../src/types';
 import { klDateTimeSeconds } from '../src/lib/klTime';
@@ -43,7 +44,8 @@ export function getMssqlPool(): sql.ConnectionPool | null {
   return pool;
 }
 
-export async function connectMssql(): Promise<boolean> {
+/** `quiet`: another try after a failed one, which is already in the log */
+export async function connectMssql(quiet = false): Promise<boolean> {
   if (isMssqlConnected()) return true;
   if (isConnecting) return false;
 
@@ -51,7 +53,7 @@ export async function connectMssql(): Promise<boolean> {
   isConnecting = true;
 
   try {
-    console.log(`[MSSQL] Attempting connection to Microsoft SQL Server at ${config.server}:${config.port}/${config.database} as user '${config.user}'...`);
+    if (!quiet) console.log(`[MSSQL] Attempting connection to Microsoft SQL Server at ${config.server}:${config.port}/${config.database} as user '${config.user}'...`);
     pool = await new sql.ConnectionPool(config).connect();
     isConnected = true;
     isConnecting = false;
@@ -169,10 +171,12 @@ export async function connectMssql(): Promise<boolean> {
               gpsLng DECIMAL(10,7) '$.gps.lng',
               gpsAddress NVARCHAR(500) '$.gps.address'
             ) AS p
+            -- Only inspections without any photo row (from before this table existed): comparing
+            -- every photo of every inspection again took longer at each start of the system
             WHERE p.url IS NOT NULL
               AND NOT EXISTS (
                 SELECT 1 FROM dbo.InspectionPhotos ip
-                WHERE ip.InspectionId = i.InspectionId AND ip.PhotoUrl = p.url
+                WHERE ip.InspectionId = i.InspectionId
               );
 
             -- Update PrimaryPhotoUrl & PhotoCount on dbo.Inspections
@@ -209,8 +213,12 @@ export async function connectMssql(): Promise<boolean> {
   } catch (err: any) {
     isConnecting = false;
     isConnected = false;
+    const failed = pool;
+    pool = null;
+    await failed?.close().catch(() => {});
+    if (quiet) return false;
     console.warn(`[MSSQL Warning] Could not connect to SQL Server (${config.server}:${config.port}): ${err.message || err}`);
-    console.warn(`[MSSQL Fallback] Safe fallback: The system will operate with local memory/JSON storage until SQL Server is reachable.`);
+    console.warn(`[MSSQL Fallback] The system works with its own copy of the data and tries to connect again every minute.`);
     return false;
   }
 }
@@ -218,8 +226,10 @@ export async function connectMssql(): Promise<boolean> {
 // ----------------------------------------------------------------------------
 // Database Operations: VEHICLES
 // ----------------------------------------------------------------------------
-export async function dbLoadVehicles(): Promise<Vehicle[]> {
-  if (!isMssqlConnected() || !pool) return [];
+// The dbLoad... functions return null when SQL Server could not be read. That is not an empty
+// table: the system then keeps the data it has.
+export async function dbLoadVehicles(): Promise<Vehicle[] | null> {
+  if (!isMssqlConnected() || !pool) return null;
   try {
     const result = await pool.request().query`
       SELECT 
@@ -254,42 +264,50 @@ export async function dbLoadVehicles(): Promise<Vehicle[]> {
         LastDriverName AS lastDriverName,
         QrToken AS qrToken
       FROM dbo.Vehicles
+      WHERE CurrentStatus <> 'Removed' -- see dbDeleteVehicle
       ORDER BY Branch, VehicleNo
     `;
     return result.recordset as Vehicle[];
   } catch (err) {
     console.error('[MSSQL Error] dbLoadVehicles failed:', err);
-    return [];
+    return null;
   }
 }
 
-export async function dbSaveVehicle(v: Vehicle): Promise<void> {
-  if (!isMssqlConnected() || !pool) return;
+/** The number of a column. SQL Server would refuse the whole row for a text like "N/A". */
+function numberOr<T>(otherwise: T, value: unknown): number | T {
+  const n = typeof value === 'number' ? value : parseFloat(String(value ?? ''));
+  return Number.isFinite(n) ? n : otherwise;
+}
+
+/** True when SQL Server has the vehicle now */
+export async function dbSaveVehicle(v: Vehicle): Promise<boolean> {
+  if (!isMssqlConnected() || !pool) return false;
   try {
     const req = pool.request();
     req.input('VehicleNo', sql.NVarChar(50), v.vehicleNo);
-    req.input('No', sql.Int, v.no || null);
+    req.input('No', sql.Int, numberOr(null, v.no) || null);
     req.input('CardNo', sql.NVarChar(100), v.cardNo || null);
     req.input('PinNo', sql.NVarChar(50), v.pinNo || null);
-    req.input('Litre', sql.Decimal(10, 2), typeof v.litre === 'number' ? v.litre : parseFloat(String(v.litre || 0)));
-    req.input('LimitRm', sql.Decimal(10, 2), typeof v.limitRm === 'number' ? v.limitRm : parseFloat(String(v.limitRm || 0)));
+    req.input('Litre', sql.Decimal(10, 2), numberOr(0, v.litre));
+    req.input('LimitRm', sql.Decimal(10, 2), numberOr(0, v.limitRm));
     req.input('Area', sql.NVarChar(50), v.area || null);
     req.input('Branch', sql.NVarChar(50), v.branch || 'BL');
     req.input('CostCenter', sql.NVarChar(50), v.costCenter || null);
     req.input('Brand', sql.NVarChar(100), v.brand || null);
     req.input('LogoDate', sql.NVarChar(50), v.logoDate || null);
     req.input('Advertisement', sql.NVarChar(255), v.advertisement || null);
-    req.input('YearOfMade', sql.Int, typeof v.yearOfMade === 'number' ? v.yearOfMade : parseInt(String(v.yearOfMade || 0), 10) || null);
+    req.input('YearOfMade', sql.Int, numberOr(null, v.yearOfMade) || null);
     req.input('Model', sql.NVarChar(100), v.model || null);
     req.input('EngineNo', sql.NVarChar(100), v.engineNo || null);
     req.input('ChassisNo', sql.NVarChar(100), v.chassisNo || null);
     req.input('RegistrationDate', sql.NVarChar(50), v.registrationDate || null);
     req.input('TruckCategory', sql.NVarChar(50), v.truckCategory || 'Feeder');
-    req.input('Capacity', sql.Decimal(10, 2), typeof v.capacity === 'number' ? v.capacity : parseFloat(String(v.capacity || 0)));
+    req.input('Capacity', sql.Decimal(10, 2), numberOr(0, v.capacity));
     req.input('Permit', sql.NVarChar(100), v.permit || 'JPJ');
     req.input('TyreSize', sql.NVarChar(50), v.tyreSize || null);
     req.input('BatteryType', sql.NVarChar(50), v.batteryType || null);
-    req.input('Ages', sql.Int, typeof v.ages === 'number' ? v.ages : parseInt(String(v.ages || 0), 10) || null);
+    req.input('Ages', sql.Int, numberOr(null, v.ages) || null);
     req.input('CurrentStatus', sql.NVarChar(50), v.currentStatus || 'Pending Inspection');
     req.input('CurrentOdometer', sql.Int, v.currentOdometer || 0);
     req.input('AssignedRoute', sql.NVarChar(150), v.assignedRoute || null);
@@ -324,27 +342,43 @@ export async function dbSaveVehicle(v: Vehicle): Promise<void> {
                 @TruckCategory, @Capacity, @Permit, @TyreSize, @BatteryType, @Ages, @CurrentStatus,
                 @CurrentOdometer, @AssignedRoute, @LastInspectionCode, @LastDriverName, @QrToken);
     `;
+    return true;
   } catch (err) {
     console.error(`[MSSQL Error] dbSaveVehicle failed for ${v.vehicleNo}:`, err);
+    return false;
   }
 }
 
-export async function dbDeleteVehicle(vehicleNo: string): Promise<void> {
-  if (!isMssqlConnected() || !pool) return;
+/** SQL Server error 547: other rows still point to this one */
+const FOREIGN_KEY_CONFLICT = 547;
+
+/**
+ * Removes a vehicle. SQL Server keeps the row of a vehicle that has inspections (they point to
+ * it); such a row is marked as removed, so the vehicle does not come back at the next start.
+ */
+export async function dbDeleteVehicle(vehicleNo: string): Promise<boolean> {
+  if (!isMssqlConnected() || !pool) return false;
+  const request = () => pool!.request().input('VehicleNo', sql.NVarChar(50), vehicleNo);
   try {
-    const req = pool.request();
-    req.input('VehicleNo', sql.NVarChar(50), vehicleNo);
-    await req.query`DELETE FROM dbo.Vehicles WHERE VehicleNo = @VehicleNo`;
-  } catch (err) {
-    console.error(`[MSSQL Error] dbDeleteVehicle failed for ${vehicleNo}:`, err);
+    await request().query`DELETE FROM dbo.Vehicles WHERE VehicleNo = @VehicleNo`;
+    return true;
+  } catch (err: any) {
+    try {
+      if (err?.number !== FOREIGN_KEY_CONFLICT) throw err;
+      await request().query`UPDATE dbo.Vehicles SET CurrentStatus = 'Removed' WHERE VehicleNo = @VehicleNo`;
+      return true;
+    } catch (failed) {
+      console.error(`[MSSQL Error] dbDeleteVehicle failed for ${vehicleNo}:`, failed);
+      return false;
+    }
   }
 }
 
 // ----------------------------------------------------------------------------
 // Database Operations: DRIVERS
 // ----------------------------------------------------------------------------
-export async function dbLoadDrivers(): Promise<Driver[]> {
-  if (!isMssqlConnected() || !pool) return [];
+export async function dbLoadDrivers(): Promise<Driver[] | null> {
+  if (!isMssqlConnected() || !pool) return null;
   try {
     const result = await pool.request().query`
       SELECT 
@@ -362,16 +396,19 @@ export async function dbLoadDrivers(): Promise<Driver[]> {
         [Status] AS status,
         AvatarUrl AS avatarUrl,
         FailedAttempts AS failedAttempts,
-        CONVERT(NVARCHAR(30), LockedUntil, 120) AS lockedUntil
+        LockedUntil AS lockedUntil
       FROM dbo.Drivers
       ORDER BY Depot, [Name]
     `;
-    const drivers = result.recordset as Driver[];
+    const drivers: Driver[] = result.recordset.map((d: any) => ({
+      ...d,
+      lockedUntil: d.lockedUntil instanceof Date ? d.lockedUntil.toISOString() : null,
+    }));
     await attachDriverDepots(drivers);
     return drivers;
   } catch (err) {
     console.error('[MSSQL Error] dbLoadDrivers failed:', err);
-    return [];
+    return null;
   }
 }
 
@@ -410,12 +447,12 @@ async function saveDriverDepots(employeeId: string, depots?: string): Promise<vo
 export async function dbSaveDriver(
   d: Driver,
   orig?: { origEmployeeId?: string; origLoginId?: string }
-): Promise<void> {
-  if (!isMssqlConnected() || !pool) return;
+): Promise<boolean> {
+  if (!isMssqlConnected() || !pool) return false;
   try {
     const cleanEmpId = String(d.employeeId || d.loginId || '').trim().toUpperCase();
     const cleanLoginId = String(d.loginId || d.employeeId || '').trim().toUpperCase();
-    if (!cleanEmpId || !cleanLoginId) return;
+    if (!cleanEmpId || !cleanLoginId) return true; // nothing SQL Server could store
 
     const origEmpId = orig?.origEmployeeId ? String(orig.origEmployeeId).trim().toUpperCase() : cleanEmpId;
     const origLoginId = orig?.origLoginId ? String(orig.origLoginId).trim().toUpperCase() : cleanLoginId;
@@ -494,98 +531,46 @@ export async function dbSaveDriver(
       END
     `;
     await saveDriverDepots(cleanEmpId, d.depots);
+    return true;
   } catch (err) {
     console.error(`[MSSQL Error] dbSaveDriver failed for ${d.employeeId}:`, err);
-    throw err;
+    return false;
   }
 }
 
-export async function dbBulkSaveDrivers(drivers: Driver[]): Promise<{ saved: number; errors: number }> {
-  if (!isMssqlConnected() || !pool) return { saved: 0, errors: 0 };
-  let saved = 0;
-  let errors = 0;
-  for (const d of drivers) {
-    try {
-      await dbSaveDriver(d);
-      saved++;
-    } catch (e) {
-      errors++;
-      console.error(`[MSSQL Bulk Save Error] Driver ${d.employeeId || d.loginId}:`, e);
-    }
-  }
-  console.log(`[MSSQL Bulk Driver Sync] Persisted ${saved} drivers to SQL Server (${errors} errors).`);
-  return { saved, errors };
-}
-
-export async function dbBulkSaveVehicles(vehicles: Vehicle[]): Promise<{ saved: number; errors: number }> {
-  if (!isMssqlConnected() || !pool) return { saved: 0, errors: 0 };
-  let saved = 0;
-  let errors = 0;
-  for (const v of vehicles) {
-    try {
-      await dbSaveVehicle(v);
-      saved++;
-    } catch (e) {
-      errors++;
-      console.error(`[MSSQL Bulk Save Error] Vehicle ${v.vehicleNo}:`, e);
-    }
-  }
-  console.log(`[MSSQL Bulk Vehicle Sync] Persisted ${saved} vehicles to SQL Server (${errors} errors).`);
-  return { saved, errors };
-}
-
-export async function dbDeleteDriver(identifier: string): Promise<void> {
-  if (!isMssqlConnected() || !pool) return;
+export async function dbDeleteDriver(identifier: string): Promise<boolean> {
+  if (!isMssqlConnected() || !pool) return false;
   try {
     const cleanKey = String(identifier || '').trim().toUpperCase();
     const req = pool.request();
     req.input('Identifier', sql.NVarChar(50), cleanKey);
     await req.query`DELETE FROM dbo.Drivers WHERE EmployeeId = @Identifier OR LoginId = @Identifier`;
+    return true;
   } catch (err) {
     console.error(`[MSSQL Error] dbDeleteDriver failed for ${identifier}:`, err);
+    return false;
   }
 }
 
-export async function dbClearDrivers(): Promise<void> {
-  if (!isMssqlConnected() || !pool) return;
-  try {
-    await pool.request().query`DELETE FROM dbo.Drivers`;
-    console.log('[MSSQL] All drivers cleared from SQL Server.');
-  } catch (err) {
-    console.error('[MSSQL Error] dbClearDrivers failed:', err);
-  }
-}
-
-export async function dbClearVehicles(): Promise<void> {
-  if (!isMssqlConnected() || !pool) return;
-  try {
-    await pool.request().query`DELETE FROM dbo.Vehicles`;
-    console.log('[MSSQL] All vehicles cleared from SQL Server.');
-  } catch (err) {
-    console.error('[MSSQL Error] dbClearVehicles failed:', err);
-  }
-}
-
-export async function dbClearInspections(): Promise<void> {
-  if (!isMssqlConnected() || !pool) return;
-  try {
-    await pool.request().query`DELETE FROM dbo.Inspections`;
-    console.log('[MSSQL] All inspections cleared from SQL Server.');
-  } catch (err) {
-    console.error('[MSSQL Error] dbClearInspections failed:', err);
+/** Empties whole tables, in this order. Throws when SQL Server did not do it. */
+export async function dbClear(...tables: ('Inspections' | 'Vehicles' | 'Drivers')[]): Promise<void> {
+  if (!isMssqlConnected() || !pool) throw new Error('SQL Server is not connected right now. Nothing was cleared, please try again later.');
+  for (const table of tables) {
+    await pool.request().query(`DELETE FROM dbo.${table}`);
+    console.log(`[MSSQL] dbo.${table} cleared.`);
   }
 }
 
 // ----------------------------------------------------------------------------
 // Database Operations: INSPECTIONS
 // ----------------------------------------------------------------------------
-export async function dbLoadInspections(): Promise<InspectionRecord[]> {
-  if (!isMssqlConnected() || !pool) return [];
+export async function dbLoadInspections(): Promise<InspectionRecord[] | null> {
+  if (!isMssqlConnected() || !pool) return null;
   try {
     const result = await pool.request().query`
       SELECT 
         InspectionId AS id,
-        CONVERT(NVARCHAR(30), [Timestamp], 127) AS [timestamp],
+        [Timestamp] AS [timestamp],
         FormattedDate AS formattedDate,
         DriverId AS driverId,
         DriverName AS driverName,
@@ -607,11 +592,14 @@ export async function dbLoadInspections(): Promise<InspectionRecord[]> {
         PhotoCount AS photoCount,
         RawDataJson AS rawDataJson
       FROM dbo.Inspections
+      -- The system works with the last 45 days; older ones stay in the database and the backups
+      WHERE [Timestamp] >= DATEADD(day, -46, SYSUTCDATETIME())
       ORDER BY [Timestamp] DESC
     `;
 
     const records: InspectionRecord[] = [];
-    for (const row of result.recordset) {
+    for (const [i, row] of result.recordset.entries()) {
+      if (i % 200 === 199) await new Promise((resolve) => setImmediate(resolve)); // let waiting requests in
       if (row.rawDataJson) {
         try {
           const parsed = JSON.parse(row.rawDataJson);
@@ -625,7 +613,7 @@ export async function dbLoadInspections(): Promise<InspectionRecord[]> {
       }
       records.push({
         id: row.id,
-        timestamp: row.timestamp,
+        timestamp: new Date(row.timestamp).toISOString(),
         formattedDate: row.formattedDate,
         driverId: row.driverId,
         driverName: row.driverName,
@@ -652,73 +640,92 @@ export async function dbLoadInspections(): Promise<InspectionRecord[]> {
     return records;
   } catch (err) {
     console.error('[MSSQL Error] dbLoadInspections failed:', err);
-    return [];
+    return null;
   }
 }
 
-export async function dbSaveInspection(record: InspectionRecord): Promise<void> {
-  if (!isMssqlConnected() || !pool) return;
+/**
+ * The EmployeeId in dbo.Drivers for an inspection (it must exist there). A driver SQL Server does
+ * not know yet is added: as the system knows them, or else as an account nobody can sign in to.
+ */
+async function sqlDriverId(record: InspectionRecord, driver?: Driver): Promise<string | null> {
+  const id = (record.driverId || '').trim();
+  if (!id || !pool) return null;
+  const withPrefix = id.startsWith('SF') ? id : `SF${id}`;
+  const find = async () => {
+    const found = await pool!.request()
+      .input('ChkId', sql.NVarChar(50), id)
+      .input('ChkPrefix', sql.NVarChar(50), withPrefix)
+      .query`
+        SELECT TOP 1 EmployeeId FROM dbo.Drivers
+        WHERE EmployeeId = @ChkId OR EmployeeId = @ChkPrefix OR LoginId = @ChkId
+      `;
+    return found.recordset?.[0]?.EmployeeId as string | undefined;
+  };
+  const known = await find();
+  if (known) return known;
+  if (driver && (await dbSaveDriver(driver))) {
+    const added = await find();
+    if (added) return added;
+  }
+  await pool.request()
+    .input('NewEmpId', sql.NVarChar(50), withPrefix)
+    .input('NewLoginId', sql.NVarChar(50), id)
+    .input('NewPassword', sql.NVarChar(255), crypto.randomUUID())
+    .input('NewName', sql.NVarChar(150), record.driverName || 'DRIVER')
+    .input('NewDesig', sql.NVarChar(50), record.driverDesignation || 'SALESMAN')
+    .input('NewDepot', sql.NVarChar(50), record.driverDepot || record.vehicleBranch || 'BL')
+    .query`
+      IF NOT EXISTS (SELECT 1 FROM dbo.Drivers WHERE EmployeeId = @NewEmpId)
+      BEGIN
+        INSERT INTO dbo.Drivers (EmployeeId, LoginId, [Password], [Name], Designation, Depot, [Status])
+        VALUES (@NewEmpId, @NewLoginId, @NewPassword, @NewName, @NewDesig, @NewDepot, 'I')
+      END
+    `;
+  return withPrefix;
+}
+
+/** Adds many rows with one statement: `row` declares the values of row n and names its parameters. */
+async function insertRows<T>(tx: sql.Transaction, into: string, rows: T[], row: (req: sql.Request, item: T, n: number) => string[]): Promise<void> {
+  // SQL Server takes up to 2100 parameters in one statement
+  for (let from = 0; from < rows.length; from += 100) {
+    const req = new sql.Request(tx);
+    const values = rows.slice(from, from + 100).map((item, n) => `(${row(req, item, n).map((name) => `@${name}`).join(', ')})`);
+    await req.query(`INSERT INTO ${into} VALUES ${values.join(', ')}`);
+  }
+}
+
+/**
+ * Stores an inspection with its check points and photos, all together or not at all. True when
+ * SQL Server has it now. `driver` is the account as the system knows it.
+ */
+export async function dbSaveInspection(record: InspectionRecord, driver?: Driver): Promise<boolean> {
+  if (!isMssqlConnected() || !pool) return false;
+  let tx: sql.Transaction | null = null;
   try {
-    // 1. Resolve DriverId to match EmployeeId in dbo.Drivers to satisfy FK_Inspections_Drivers
-    let effectiveDriverId = (record.driverId || '').trim();
-    if (effectiveDriverId) {
-      try {
-        const dCheck = await pool.request()
-          .input('ChkId', sql.NVarChar(50), effectiveDriverId)
-          .input('ChkPrefix', sql.NVarChar(50), effectiveDriverId.startsWith('SF') ? effectiveDriverId : `SF${effectiveDriverId}`)
-          .query`
-            SELECT TOP 1 EmployeeId FROM dbo.Drivers
-            WHERE EmployeeId = @ChkId OR EmployeeId = @ChkPrefix OR LoginId = @ChkId
-          `;
+    const effectiveDriverId = await sqlDriverId(record, driver);
 
-        if (dCheck.recordset && dCheck.recordset.length > 0) {
-          effectiveDriverId = dCheck.recordset[0].EmployeeId;
-        } else {
-          // Driver not in dbo.Drivers yet; auto-insert to satisfy foreign key constraint
-          const autoEmpId = effectiveDriverId.startsWith('SF') ? effectiveDriverId : `SF${effectiveDriverId}`;
-          await pool.request()
-            .input('NewEmpId', sql.NVarChar(50), autoEmpId)
-            .input('NewLoginId', sql.NVarChar(50), effectiveDriverId)
-            .input('NewName', sql.NVarChar(150), record.driverName || 'DRIVER')
-            .input('NewDesig', sql.NVarChar(50), record.driverDesignation || 'SALESMAN')
-            .input('NewDepot', sql.NVarChar(50), record.driverDepot || record.vehicleBranch || 'BL')
-            .query`
-              IF NOT EXISTS (SELECT 1 FROM dbo.Drivers WHERE EmployeeId = @NewEmpId)
-              BEGIN
-                INSERT INTO dbo.Drivers (EmployeeId, LoginId, [Password], [Name], Designation, Depot, [Status])
-                VALUES (@NewEmpId, @NewLoginId, 'password', @NewName, @NewDesig, @NewDepot, 'A')
-              END
-            `;
-          effectiveDriverId = autoEmpId;
-        }
-      } catch (dErr) {
-        console.warn('[MSSQL] Auto-resolve driver foreign key check:', dErr);
-      }
-    }
-
-    // 2. Ensure vehicle exists in dbo.Vehicles to satisfy any potential FK_Inspections_Vehicles
+    // Ensure vehicle exists in dbo.Vehicles to satisfy FK_Inspections_Vehicles
     const cleanPlate = (record.vehicleNo || '').replace(/\s+/g, '').toUpperCase();
     if (cleanPlate) {
-      try {
-        await pool.request()
-          .input('VPlate', sql.NVarChar(50), cleanPlate)
-          .input('VBranch', sql.NVarChar(50), record.vehicleBranch || 'BL')
-          .input('VBrand', sql.NVarChar(100), record.vehicleBrand || 'HINO')
-          .input('VModel', sql.NVarChar(100), record.vehicleModel || 'Standard')
-          .input('VCat', sql.NVarChar(50), record.truckCategory || 'Small Truck')
-          .query`
-            IF NOT EXISTS (SELECT 1 FROM dbo.Vehicles WHERE VehicleNo = @VPlate)
-            BEGIN
-              INSERT INTO dbo.Vehicles (VehicleNo, Branch, Brand, Model, TruckCategory, CurrentStatus)
-              VALUES (@VPlate, @VBranch, @VBrand, @VModel, @VCat, 'Pending Inspection')
-            END
-          `;
-      } catch (vErr) {
-        console.warn('[MSSQL] Auto-resolve vehicle check:', vErr);
-      }
+      await pool.request()
+        .input('VPlate', sql.NVarChar(50), cleanPlate)
+        .input('VBranch', sql.NVarChar(50), record.vehicleBranch || 'BL')
+        .input('VBrand', sql.NVarChar(100), record.vehicleBrand || 'HINO')
+        .input('VModel', sql.NVarChar(100), record.vehicleModel || 'Standard')
+        .input('VCat', sql.NVarChar(50), record.truckCategory || 'Small Truck')
+        .query`
+          IF NOT EXISTS (SELECT 1 FROM dbo.Vehicles WHERE VehicleNo = @VPlate)
+          BEGIN
+            INSERT INTO dbo.Vehicles (VehicleNo, Branch, Brand, Model, TruckCategory, CurrentStatus)
+            VALUES (@VPlate, @VBranch, @VBrand, @VModel, @VCat, 'Pending Inspection')
+          END
+        `;
     }
 
-    const req = pool.request();
+    tx = new sql.Transaction(pool);
+    await tx.begin();
+    const req = new sql.Request(tx);
     req.input('InspectionId', sql.NVarChar(50), record.id);
     req.input('Timestamp', sql.DateTime2, new Date(record.timestamp || Date.now()));
     req.input('FormattedDate', sql.NVarChar(50), record.formattedDate || klDateTimeSeconds(new Date()));
@@ -732,8 +739,9 @@ export async function dbSaveInspection(record: InspectionRecord): Promise<void> 
     req.input('VehicleBranch', sql.NVarChar(50), record.vehicleBranch || 'BL');
     req.input('TruckCategory', sql.NVarChar(50), record.truckCategory || 'Feeder');
     req.input('Route', sql.NVarChar(150), record.route || null);
+    // Both columns cannot be empty: 0 = not filled in (RawDataJson has the exact record)
     req.input('Odometer', sql.Int, record.odometer || 0);
-    req.input('FuelLevel', sql.Int, record.fuelLevel ?? 100);
+    req.input('FuelLevel', sql.Int, record.fuelLevel ?? 0);
     req.input('HealthDeclaration', sql.Bit, record.healthDeclaration ? 1 : 0);
     req.input('OverallResult', sql.NVarChar(20), record.overallResult || 'Pass');
     req.input('DefectCount', sql.Int, record.defectCount || 0);
@@ -795,135 +803,69 @@ export async function dbSaveInspection(record: InspectionRecord): Promise<void> 
                 @SignatureData, @RawDataJson);
     `;
 
-    // Also populate normalized child tables: InspectionItems
-    if (Array.isArray(record.items) && record.items.length > 0) {
-      // Clear old items for this inspection
-      await pool.request().input('InspId', sql.NVarChar(50), record.id)
+    if (record.items?.length > 0) {
+      await new sql.Request(tx).input('InspId', sql.NVarChar(50), record.id)
         .query`DELETE FROM dbo.InspectionItems WHERE InspectionId = @InspId`;
-
-      for (const it of record.items) {
-        const itemReq = pool.request();
-        itemReq.input('InspectionId', sql.NVarChar(50), record.id);
-        itemReq.input('ItemKey', sql.NVarChar(100), it.id || 'checkpoint');
-        itemReq.input('Code', sql.Int, it.code || 0);
-        itemReq.input('Category', sql.NVarChar(100), it.category || null);
-        itemReq.input('Title', sql.NVarChar(200), it.title || 'Check');
-        itemReq.input('Subtext', sql.NVarChar(500), it.subtext || null);
-        itemReq.input('Status', sql.NVarChar(20), it.status || 'Pass');
-        itemReq.input('DefectNote', sql.NVarChar(sql.MAX), it.defectNote || null);
-        itemReq.input('PhotoUrl', sql.NVarChar(sql.MAX), it.photoUrl || null);
-        itemReq.input('SystemChecksJson', sql.NVarChar(sql.MAX), it.systemChecks ? JSON.stringify(it.systemChecks) : null);
-
-        await itemReq.query`
-          INSERT INTO dbo.InspectionItems (InspectionId, ItemKey, Code, Category, Title, Subtext, [Status], DefectNote, PhotoUrl, SystemChecksJson)
-          VALUES (@InspectionId, @ItemKey, @Code, @Category, @Title, @Subtext, @Status, @DefectNote, @PhotoUrl, @SystemChecksJson)
-        `;
-      }
+      await insertRows(tx, 'dbo.InspectionItems (InspectionId, ItemKey, Code, Category, Title, Subtext, [Status], DefectNote, PhotoUrl, SystemChecksJson)', record.items, (req, it, n) => {
+        req.input(`InspectionId${n}`, sql.NVarChar(50), record.id);
+        req.input(`ItemKey${n}`, sql.NVarChar(100), it.id || 'checkpoint');
+        req.input(`Code${n}`, sql.Int, it.code || 0);
+        req.input(`Category${n}`, sql.NVarChar(100), it.category || null);
+        req.input(`Title${n}`, sql.NVarChar(200), it.title || 'Check');
+        req.input(`Subtext${n}`, sql.NVarChar(500), it.subtext || null);
+        req.input(`Status${n}`, sql.NVarChar(20), it.status || 'Pass');
+        req.input(`DefectNote${n}`, sql.NVarChar(sql.MAX), it.defectNote || null);
+        req.input(`PhotoUrl${n}`, sql.NVarChar(sql.MAX), it.photoUrl || null);
+        req.input(`SystemChecksJson${n}`, sql.NVarChar(sql.MAX), it.systemChecks ? JSON.stringify(it.systemChecks) : null);
+        return ['InspectionId', 'ItemKey', 'Code', 'Category', 'Title', 'Subtext', 'Status', 'DefectNote', 'PhotoUrl', 'SystemChecksJson'].map((c) => `${c}${n}`);
+      });
     }
 
-    // Also populate normalized child table: InspectionPhotos (Foreign Key -> Inspections.InspectionId)
-    const allPhotos: {
-      url: string;
-      itemId?: string;
-      itemTitle?: string;
-      slotIndex?: number;
-      slotName?: string;
-      isDefect?: boolean;
-      caption?: string;
-      lat?: number;
-      lng?: number;
-      address?: string;
-      timestamp?: string;
-    }[] = [];
-
-    if (Array.isArray(record.photos)) {
-      for (const p of record.photos) {
-        if (p?.url) {
-          allPhotos.push({
-            url: p.url,
-            itemId: p.itemId,
-            itemTitle: p.itemTitle,
-            slotIndex: p.slotIndex,
-            slotName: p.slotName,
-            isDefect: p.isDefect,
-            caption: p.caption,
-            lat: p.gps?.lat,
-            lng: p.gps?.lng,
-            address: p.gps?.address,
-            timestamp: p.timestamp,
-          });
-        }
+    const photos = (record.photos || []).filter((p) => p?.url);
+    for (const it of record.items || []) {
+      if (it?.photoUrl && !photos.some((p) => p.url === it.photoUrl)) {
+        photos.push({ url: it.photoUrl, itemId: it.id, itemTitle: it.title, isDefect: it.status === 'Fail', caption: it.defectNote || it.title, timestamp: '' });
       }
     }
-
-    if (Array.isArray(record.items)) {
-      for (const it of record.items) {
-        if (it?.photoUrl && !allPhotos.some(p => p.url === it.photoUrl)) {
-          allPhotos.push({
-            url: it.photoUrl,
-            itemId: it.id,
-            itemTitle: it.title,
-            isDefect: it.status === 'Fail',
-            caption: it.defectNote || it.title,
-          });
-        }
-      }
-    }
-
-    if (allPhotos.length > 0) {
-      await pool.request().input('InspId', sql.NVarChar(50), record.id)
+    if (photos.length > 0) {
+      await new sql.Request(tx).input('InspId', sql.NVarChar(50), record.id)
         .query`DELETE FROM dbo.InspectionPhotos WHERE InspectionId = @InspId`;
-
-      for (const ph of allPhotos) {
-        const photoReq = pool.request();
-        photoReq.input('InspectionId', sql.NVarChar(50), record.id);
-        photoReq.input('ItemKey', sql.NVarChar(100), ph.itemId || null);
-        photoReq.input('ItemTitle', sql.NVarChar(200), ph.itemTitle || null);
-        photoReq.input('SlotIndex', sql.Int, ph.slotIndex ?? null);
-        photoReq.input('SlotName', sql.NVarChar(100), ph.slotName || null);
-        photoReq.input('PhotoUrl', sql.NVarChar(sql.MAX), ph.url);
-        photoReq.input('IsDefect', sql.Bit, ph.isDefect ? 1 : 0);
-        photoReq.input('Caption', sql.NVarChar(255), ph.caption || null);
-        photoReq.input('GpsLat', sql.Decimal(10, 7), ph.lat || null);
-        photoReq.input('GpsLng', sql.Decimal(10, 7), ph.lng || null);
-        photoReq.input('GpsAddress', sql.NVarChar(500), ph.address || null);
-        photoReq.input('Timestamp', sql.DateTime2, ph.timestamp ? new Date(ph.timestamp) : null);
-
-        await photoReq.query`
-          INSERT INTO dbo.InspectionPhotos (
-            InspectionId, ItemKey, ItemTitle, SlotIndex, SlotName, PhotoUrl, IsDefect, Caption, GpsLat, GpsLng, GpsAddress, [Timestamp]
-          ) VALUES (
-            @InspectionId, @ItemKey, @ItemTitle, @SlotIndex, @SlotName, @PhotoUrl, @IsDefect, @Caption, @GpsLat, @GpsLng, @GpsAddress, @Timestamp
-          )
-        `;
-      }
+      await insertRows(tx, 'dbo.InspectionPhotos (InspectionId, ItemKey, ItemTitle, SlotIndex, SlotName, PhotoUrl, IsDefect, Caption, GpsLat, GpsLng, GpsAddress, [Timestamp])', photos, (req, ph, n) => {
+        const taken = ph.timestamp ? new Date(ph.timestamp) : null;
+        req.input(`InspectionId${n}`, sql.NVarChar(50), record.id);
+        req.input(`ItemKey${n}`, sql.NVarChar(100), ph.itemId || null);
+        req.input(`ItemTitle${n}`, sql.NVarChar(200), ph.itemTitle || null);
+        req.input(`SlotIndex${n}`, sql.Int, ph.slotIndex ?? null);
+        req.input(`SlotName${n}`, sql.NVarChar(100), ph.slotName || null);
+        req.input(`PhotoUrl${n}`, sql.NVarChar(sql.MAX), ph.url);
+        req.input(`IsDefect${n}`, sql.Bit, ph.isDefect ? 1 : 0);
+        req.input(`Caption${n}`, sql.NVarChar(255), ph.caption?.slice(0, 255) || null);
+        req.input(`GpsLat${n}`, sql.Decimal(10, 7), ph.gps?.lat ?? null);
+        req.input(`GpsLng${n}`, sql.Decimal(10, 7), ph.gps?.lng ?? null);
+        req.input(`GpsAddress${n}`, sql.NVarChar(500), ph.gps?.address || null);
+        req.input(`Timestamp${n}`, sql.DateTime2, taken && !Number.isNaN(taken.getTime()) ? taken : null);
+        return ['InspectionId', 'ItemKey', 'ItemTitle', 'SlotIndex', 'SlotName', 'PhotoUrl', 'IsDefect', 'Caption', 'GpsLat', 'GpsLng', 'GpsAddress', 'Timestamp'].map((c) => `${c}${n}`);
+      });
     }
+    await tx.commit();
+    return true;
   } catch (err) {
     console.error(`[MSSQL Error] dbSaveInspection failed for ${record.id}:`, err);
-  }
-}
-
-export async function dbDeleteInspection(inspectionId: string): Promise<void> {
-  if (!isMssqlConnected() || !pool) return;
-  try {
-    const req = pool.request();
-    req.input('InspectionId', sql.NVarChar(50), inspectionId);
-    await req.query`DELETE FROM dbo.Inspections WHERE InspectionId = @InspectionId`;
-  } catch (err) {
-    console.error(`[MSSQL Error] dbDeleteInspection failed for ${inspectionId}:`, err);
+    await tx?.rollback().catch(() => {}); // already undone when SQL Server ended the transaction itself
+    return false;
   }
 }
 
 // ----------------------------------------------------------------------------
 // Database Operations: AUDIT LOGS
 // ----------------------------------------------------------------------------
-export async function dbLoadAuditLogs(): Promise<AuditLog[]> {
-  if (!isMssqlConnected() || !pool) return [];
+export async function dbLoadAuditLogs(limit: number): Promise<AuditLog[] | null> {
+  if (!isMssqlConnected() || !pool) return null;
   try {
-    const result = await pool.request().query`
-      SELECT TOP 200
+    const result = await pool.request().input('Limit', sql.Int, limit).query`
+      SELECT TOP (@Limit)
         LogId AS id,
-        CONVERT(NVARCHAR(30), [Timestamp], 127) AS [timestamp],
+        [Timestamp] AS [timestamp],
         EventType AS eventType,
         Operator AS operator,
         IpAddress AS ip,
@@ -932,10 +874,10 @@ export async function dbLoadAuditLogs(): Promise<AuditLog[]> {
       FROM dbo.AuditLogs
       ORDER BY [Timestamp] DESC
     `;
-    return result.recordset as AuditLog[];
+    return result.recordset.map((l: any) => ({ ...l, timestamp: new Date(l.timestamp).toISOString() }));
   } catch (err) {
     console.error('[MSSQL Error] dbLoadAuditLogs failed:', err);
-    return [];
+    return null;
   }
 }
 

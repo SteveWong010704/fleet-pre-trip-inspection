@@ -30,10 +30,10 @@ import {
   deleteRouteApi,
   syncRoutesFromVehiclesApi,
   fetchVehicles,
-  fetchOperationWindow,
-  saveOperationWindowApi,
+  fetchOperationHours,
 } from '../../lib/api';
-import { DEFAULT_OPERATION_WINDOW, type OperationWindow } from '../../lib/operationWindow';
+import { exceptionsLabel, windowLabel, type OperationHours } from '../../lib/operationWindow';
+import { HoursButton, OperationHoursDialog, ownHoursLabel, type HoursTarget } from './OperationHoursDialog';
 
 export const OperationsManager: React.FC = () => {
   const [subTab, setSubTab] = useState<'depots' | 'routes' | 'regions'>('depots');
@@ -47,6 +47,9 @@ export const OperationsManager: React.FC = () => {
   const [depots, setDepots] = useState<DepotItem[]>([]);
   const [routes, setRoutes] = useState<RouteItem[]>([]);
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
+  /** null = not loaded: they cannot be changed then */
+  const [hours, setHours] = useState<OperationHours | null>(null);
+  const [hoursTarget, setHoursTarget] = useState<HoursTarget | null>(null);
 
   // Modals
   const [modalType, setModalType] = useState<'region' | 'depot' | 'route' | null>(null);
@@ -58,16 +61,18 @@ export const OperationsManager: React.FC = () => {
   const loadAllData = async () => {
     try {
       setLoading(true);
-      const [regs, deps, rts, vehs] = await Promise.all([
+      const [regs, deps, rts, vehs, hrs] = await Promise.all([
         fetchRegions(),
         fetchDepots(),
         fetchRoutes(),
         fetchVehicles().catch(() => []),
+        fetchOperationHours(),
       ]);
       setRegions(regs);
       setDepots(deps);
       setRoutes(rts);
       setVehicles(vehs || []);
+      setHours(hrs);
     } catch (err: any) {
       console.error('Failed to load operations data:', err);
     } finally {
@@ -292,7 +297,7 @@ export const OperationsManager: React.FC = () => {
         </div>
       </div>
 
-      <OperationTimesCard onSaved={showNotification} />
+      <OperationHoursCard hours={hours} routes={routes} onEdit={setHoursTarget} />
 
       {actionSuccess && (
         <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-800 font-medium flex items-center gap-2">
@@ -449,6 +454,7 @@ export const OperationsManager: React.FC = () => {
                       <th className="py-2.5 px-3">Region</th>
                       <th className="py-2.5 px-3 text-right">Routes</th>
                       <th className="py-2.5 px-3 text-right">Vehicles</th>
+                      <th className="py-2.5 px-3">Operation Hours</th>
                       <th className="py-2.5 px-3 text-center">Status</th>
                       <th className="py-2.5 px-3 text-right">Actions</th>
                     </tr>
@@ -479,6 +485,7 @@ export const OperationsManager: React.FC = () => {
                               </div>
                             )}
                           </td>
+                          <td className="py-2.5 px-3"><HoursButton hours={hours} target={{ depot: depot.code }} onEdit={setHoursTarget} /></td>
                           <td className="py-2.5 px-3 text-center">
                             <span className={`inline-block text-[10px] font-bold px-2 py-0.5 rounded font-mono ${
                               depot.active ? 'bg-emerald-50 text-emerald-800 border border-emerald-200' : 'bg-slate-100 text-slate-600'
@@ -529,7 +536,7 @@ export const OperationsManager: React.FC = () => {
                     })}
                     {filteredDepots.length === 0 && (
                       <tr>
-                        <td colSpan={6} className="py-8 text-center text-slate-400">
+                        <td colSpan={7} className="py-8 text-center text-slate-400">
                           No depots found matching filter criteria.
                         </td>
                       </tr>
@@ -550,6 +557,7 @@ export const OperationsManager: React.FC = () => {
                       <th className="py-2.5 px-3">Route Code</th>
                       <th className="py-2.5 px-3">Depot</th>
                       <th className="py-2.5 px-3">Assigned Vehicle</th>
+                      <th className="py-2.5 px-3">Operation Hours</th>
                       <th className="py-2.5 px-3 text-center">Status</th>
                       <th className="py-2.5 px-3 text-right">Actions</th>
                     </tr>
@@ -593,6 +601,7 @@ export const OperationsManager: React.FC = () => {
                               <span className="text-slate-400 italic text-[11px]">Unassigned</span>
                             )}
                           </td>
+                          <td className="py-2.5 px-3"><HoursButton hours={hours} target={{ route: route.code, depot: (route.depotId || '').toUpperCase() }} onEdit={setHoursTarget} /></td>
                           <td className="py-2.5 px-3 text-center">
                             <span className={`inline-block text-[10px] font-bold px-2 py-0.5 rounded font-mono ${
                               route.active ? 'bg-emerald-50 text-emerald-800 border border-emerald-200' : 'bg-slate-100 text-slate-600'
@@ -633,7 +642,7 @@ export const OperationsManager: React.FC = () => {
                     })}
                     {filteredRoutes.length === 0 && (
                       <tr>
-                        <td colSpan={5} className="py-8 text-center text-slate-400">
+                        <td colSpan={6} className="py-8 text-center text-slate-400">
                           No routes found matching filter criteria.
                         </td>
                       </tr>
@@ -701,6 +710,19 @@ export const OperationsManager: React.FC = () => {
             </div>
           )}
         </>
+      )}
+
+      {hoursTarget && hours && (
+        <OperationHoursDialog
+          target={hoursTarget}
+          hours={hours}
+          onClose={() => setHoursTarget(null)}
+          onSaved={(next) => {
+            setHours(next);
+            setHoursTarget(null);
+            showNotification('Operation hours saved');
+          }}
+        />
       )}
 
       {/* MODAL: CREATE / EDIT */}
@@ -889,7 +911,7 @@ export const OperationsManager: React.FC = () => {
                       <span className="text-[10px] text-slate-400">Or type custom plate:</span>
                       <input
                         type="text"
-                        placeholder="e.g. VBL2667"
+                        placeholder="e.g. XAA1008"
                         value={formData.assignedVehiclePlate || ''}
                         onChange={e => setFormData({ ...formData, assignedVehiclePlate: e.target.value.toUpperCase() })}
                         className="flex-1 px-2.5 py-1 bg-slate-50 border border-slate-200 rounded-lg text-xs font-mono uppercase focus:outline-none focus:ring-1 focus:ring-blue-500"
@@ -968,51 +990,41 @@ const OffDayPicker: React.FC<{ value: number[]; onChange: (days: number[]) => vo
   </div>
 );
 
-/** The two times that split inspections into Before / During / After operation (Inspection Audit) */
-const OperationTimesCard: React.FC<{ onSaved: (msg: string) => void }> = ({ onSaved }) => {
-  const [saved, setSaved] = useState<OperationWindow | null>(null);
-  const [draft, setDraft] = useState<OperationWindow>(DEFAULT_OPERATION_WINDOW);
-  const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
-  useEffect(() => {
-    fetchOperationWindow().then((w) => { if (w) { setSaved(w); setDraft(w); } });
-  }, []);
-  const changed = !!saved && (saved.beforeEnd !== draft.beforeEnd || saved.afterStart !== draft.afterStart);
-  const save = async () => {
-    setBusy(true);
-    setError('');
-    try {
-      const w = await saveOperationWindowApi(draft);
-      setSaved(w);
-      setDraft(w);
-      onSaved('Operation times saved');
-    } catch (e: any) {
-      setError(e.message || 'Save failed');
-    } finally {
-      setBusy(false);
-    }
-  };
+/** The hours of all depots, and which depots and routes have their own */
+const OperationHoursCard: React.FC<{ hours: OperationHours | null; routes: RouteItem[]; onEdit: (target: HoursTarget) => void }> = ({ hours, routes, onEdit }) => {
+  if (!hours) return null;
+  const own: { target: HoursTarget; code: string; label: string }[] = [
+    ...Object.keys(hours.depots).map((code) => ({ target: { depot: code }, code, label: ownHoursLabel(hours.depots[code]) })),
+    ...Object.keys(hours.routes).map((code) => ({ target: { route: code, depot: (routes.find((r) => r.code === code)?.depotId || '').toUpperCase() }, code, label: ownHoursLabel(hours.routes[code]) })),
+  ];
   return (
-    <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-sm flex flex-col md:flex-row md:items-end gap-3">
-      <div className="flex-1">
-        <h2 className="text-sm font-bold text-slate-900">Operation times</h2>
-        <p className="text-[11px] text-slate-500">Inspection Audit shows each inspection as Before, During or After operation (Malaysia time).</p>
+    <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-sm space-y-2">
+      <div className="flex flex-col md:flex-row md:items-center gap-3">
+        <div className="flex-1">
+          <h2 className="text-sm font-bold text-slate-900">Operation hours</h2>
+          <p className="text-[11px] text-slate-500">
+            Inspection Audit and the email reports show each inspection as Before, During or After operation (Malaysia time).
+            To give one depot or route its own hours, click its hours in the list below.
+          </p>
+        </div>
+        <div className="flex items-center gap-3">
+          <span className="text-xs text-slate-700">
+            All depots: <b className="font-mono">{windowLabel(hours)}</b>
+            {exceptionsLabel(hours) && <span className="block text-[10px] font-semibold text-blue-700">Exceptions: {exceptionsLabel(hours)}</span>}
+          </span>
+          <button type="button" onClick={() => onEdit({})} className="px-3.5 py-2 bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 text-xs font-semibold rounded-xl cursor-pointer">Change</button>
+        </div>
       </div>
-      <label className="text-[11px] font-semibold text-slate-700">
-        Before operation: until
-        <input type="time" value={draft.beforeEnd} onChange={(e) => setDraft({ ...draft, beforeEnd: e.target.value })}
-          className="block mt-1 px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs" />
-      </label>
-      <label className="text-[11px] font-semibold text-slate-700">
-        After operation: from
-        <input type="time" value={draft.afterStart} onChange={(e) => setDraft({ ...draft, afterStart: e.target.value })}
-          className="block mt-1 px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs" />
-      </label>
-      <button type="button" onClick={save} disabled={!changed || busy}
-        className="px-3.5 py-2 bg-blue-600 hover:bg-blue-500 disabled:bg-slate-200 disabled:text-slate-500 text-white text-xs font-semibold rounded-xl cursor-pointer disabled:cursor-default">
-        {busy ? 'Saving…' : 'Save'}
-      </button>
-      {error && <p className="text-[11px] text-rose-700 md:basis-full">{error}</p>}
+      {own.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-600">
+          <span className="font-semibold">Own hours:</span>
+          {own.map(({ target, code, label }) => (
+            <button key={`${target.route ? 'r' : 'd'}${code}`} type="button" onClick={() => onEdit(target)} className="px-2 py-0.5 rounded-lg border border-blue-200 bg-blue-50 text-blue-900 hover:bg-blue-100 cursor-pointer">
+              <b className="font-mono">{code}</b> {label}
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   );
 };

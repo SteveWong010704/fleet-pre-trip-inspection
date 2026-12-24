@@ -1,4 +1,7 @@
 import { Vehicle, Driver, InspectionRecord, AuditLog, FleetStats, ExecutiveAnalyticsData, RegionItem, DepotItem, RouteItem, RbacRole, RbacUser, RbacFeature, PhotoQaAudit, DriverQaReportResult, UninspectedDriversReportResult, UninspectedDriverItem } from '../types';
+import { PhotoRefused, SignInEnded } from './photoUploads';
+import { cleanOperationHours, type HoursSetting, type OperationHours } from './operationWindow';
+import { PhotosMissing } from './sendInspection';
 
 // Admin and driver sessions keep SEPARATE tokens. Previously both used one key, so logging in as a
 // driver in the same browser replaced the admin token and every admin call then failed with 403.
@@ -64,14 +67,23 @@ export function clearAuthToken(role?: AuthRole) {
   } catch {}
 }
 
+/** Sent to the window when a staff session is not valid any more, so the sign-in screen comes up */
+export const STAFF_SIGNED_OUT = 'foms:staff-signed-out';
+
 export async function authFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
-  const token = getAuthToken();
+  const role = activeAuthRole;
+  const token = getAuthToken(role);
   const headers = new Headers(init?.headers || {});
   if (token && !headers.has('Authorization')) {
     headers.set('Authorization', `Bearer ${token}`);
   }
-  return fetch(input, { ...init, headers });
+  const res = await fetch(input, { ...init, headers });
+  if (res.status === 401 && token && role === 'admin' && !String(input).includes('/login')) window.dispatchEvent(new Event(STAFF_SIGNED_OUT));
+  return res;
 }
+
+const answerOf = (res: Response): Promise<any> => res.json().catch(() => ({}));
+const SIGN_IN_AGAIN = 'Your sign-in has ended. Please sign in again.';
 
 export async function fetchStats(filters?: { branch?: string; date?: string; route?: string; truckCategory?: string; category?: string; tonnage?: string | number }): Promise<FleetStats> {
   const params = new URLSearchParams();
@@ -132,7 +144,7 @@ export async function regenerateVehicleQrToken(plate: string, securityPassword?:
     body: JSON.stringify({ securityPassword }),
   });
   const data = await res.json();
-  if (!data.success) throw new Error(data.message || 'Failed to regenerate vehicle QR token');
+  if (!data.success) throw new Error(data.message || data.error || 'Failed to regenerate vehicle QR token');
   return data.vehicle;
 }
 
@@ -143,7 +155,7 @@ export async function createVehicle(vehicleData: Partial<Vehicle>): Promise<Vehi
     body: JSON.stringify(vehicleData),
   });
   const data = await res.json();
-  if (!data.success) throw new Error(data.message || 'Failed to create vehicle');
+  if (!data.success) throw new Error(data.message || data.error || 'Failed to create vehicle');
   return data.vehicle;
 }
 
@@ -158,7 +170,7 @@ export async function updateVehicle(vehicleNo: string, updates: Partial<Vehicle>
     body: JSON.stringify({ vehicleNo, updates, securityPassword }),
   });
   const data = await res.json();
-  if (!data.success) throw new Error(data.message || 'Failed to update vehicle');
+  if (!data.success) throw new Error(data.message || data.error || 'Failed to update vehicle');
   return data.vehicle;
 }
 
@@ -180,7 +192,7 @@ export async function createDriver(driverData: Partial<Driver>): Promise<Driver>
     body: JSON.stringify(driverData),
   });
   const data = await res.json();
-  if (!data.success) throw new Error(data.message || 'Failed to create driver');
+  if (!data.success) throw new Error(data.message || data.error || 'Failed to create driver');
   return data.driver;
 }
 
@@ -205,7 +217,7 @@ export async function updateDriver(
     }),
   });
   const data = await res.json();
-  if (!data.success) throw new Error(data.message || 'Failed to update driver');
+  if (!data.success) throw new Error(data.message || data.error || 'Failed to update driver');
   return data.driver;
 }
 
@@ -250,36 +262,42 @@ export interface DriverDailyCheckResponse {
   canRecheck?: boolean;
   designation?: string;
   inspection?: InspectionRecord;
-  inspections?: InspectionRecord[];
+}
+
+export interface TruckDailyCheckResponse {
+  hasInspectedToday: boolean;
+  /** False: `inspection` only says who did it and when, not enough to show the pass */
+  full?: boolean;
+  inspection?: InspectionRecord;
 }
 
 export async function checkDriverDailyInspection(driverId: string): Promise<DriverDailyCheckResponse> {
   const res = await authFetch(`/api/drivers/daily-check/${encodeURIComponent(driverId)}`);
-  const data = await res.json();
-  return {
-    hasInspectedToday: data.hasInspectedToday ?? false,
-    hasReachedLimit: data.hasReachedLimit ?? data.hasInspectedToday ?? false,
-    inspectionCount: data.inspectionCount ?? 0,
-    maxAllowed: data.maxAllowed ?? 1,
-    isSupervisor: data.isSupervisor ?? false,
-    canRecheck: data.canRecheck ?? false,
-    designation: data.designation,
-    inspection: data.inspection,
-    inspections: data.inspections,
-  };
+  if (res.status === 401) throw new SignInEnded(SIGN_IN_AGAIN);
+  return res.json();
 }
 
-export async function checkVehicleDailyInspection(vehicleNo: string): Promise<{ hasInspectedToday: boolean; inspection?: InspectionRecord }> {
-  const res = await authFetch(`/api/vehicles/daily-check/${encodeURIComponent(vehicleNo)}`);
-  const data = await res.json();
-  return { hasInspectedToday: data.hasInspectedToday, inspection: data.inspection };
+/** `stickerToken`: the code in the truck's own QR link; with it the whole inspection is sent */
+export async function checkVehicleDailyInspection(vehicleNo: string, stickerToken = ''): Promise<TruckDailyCheckResponse> {
+  const query = stickerToken ? `?token=${encodeURIComponent(stickerToken)}` : '';
+  const res = await authFetch(`/api/vehicles/daily-check/${encodeURIComponent(vehicleNo)}${query}`);
+  return res.json();
 }
 
-export async function loginDriver(loginId: string, passwordAttempt: string) {
+/** With `plate` the answer also says whether that truck was inspected today. */
+export async function loginDriver(loginId: string, passwordAttempt: string, plate?: string): Promise<{
+  success: boolean;
+  message?: string;
+  error?: string;
+  driver?: Driver;
+  token?: string;
+  daily?: DriverDailyCheckResponse;
+  truck?: TruckDailyCheckResponse;
+}> {
   const res = await authFetch('/api/drivers/login', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ loginId, password: passwordAttempt }),
+    body: JSON.stringify({ loginId, password: passwordAttempt, plate }),
   });
   const data = await res.json();
   if (data.success && data.token) {
@@ -288,17 +306,42 @@ export async function loginDriver(loginId: string, passwordAttempt: string) {
   return data;
 }
 
+function blobOf(dataUrl: string): Blob {
+  const [head, data] = dataUrl.split(',', 2);
+  const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
+  return new Blob([bytes], { type: /^data:([^;]+)/.exec(head)?.[1] || 'image/jpeg' });
+}
+
+/** Sends one photo ahead of the inspection. The id in the answer stands for it at the submit. */
+export async function uploadPhoto(dataUrl: string, signal: AbortSignal): Promise<string> {
+  const body = blobOf(dataUrl);
+  const res = await authFetch('/api/inspection-photos', { method: 'POST', headers: { 'Content-Type': body.type }, body, signal });
+  const data = await answerOf(res);
+  if (data.success && data.id) return data.id;
+  if (res.status === 401) throw new SignInEnded(SIGN_IN_AGAIN);
+  const reason = data.message || data.error || `The photo could not be sent (${res.status})`;
+  throw [400, 404, 413, 415].includes(res.status) ? new PhotoRefused(reason) : new Error(reason);
+}
+
 export async function submitInspection(record: Omit<InspectionRecord, 'id' | 'timestamp' | 'formattedDate'>): Promise<InspectionRecord> {
-  const res = await authFetch('/api/inspections', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(record),
-  });
-  const data = await res.json();
-  if (!data.success) {
-    throw new Error(data.error || data.message || 'Failed to submit inspection');
+  const stop = new AbortController();
+  // Small when the photos were sent beforehand; with photos inside it can take a while
+  const tooLong = setTimeout(() => stop.abort(), record.photos.some((p) => p.url) ? 300_000 : 60_000);
+  try {
+    const res = await authFetch('/api/inspections', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(record),
+      signal: stop.signal,
+    });
+    const data = await answerOf(res);
+    if (data.success) return data.inspection;
+    if (res.status === 401) throw new SignInEnded(SIGN_IN_AGAIN);
+    if (data.code === 'PHOTOS_MISSING') throw new PhotosMissing(data.message, data.missingUploads || []);
+    throw new Error(data.message || data.error || `The inspection could not be saved (${res.status}). Please submit again.`);
+  } finally {
+    clearTimeout(tooLong);
   }
-  return data.inspection;
 }
 
 export async function fetchInspections(filters?: {
@@ -322,18 +365,9 @@ export async function fetchInspections(filters?: {
   if (filters?.dateTo) params.append('dateTo', filters.dateTo);
 
   const res = await authFetch(`/api/inspections?${params.toString()}`);
-  const data = await res.json();
+  const data = await answerOf(res);
+  if (!res.ok) throw new Error(data.message || data.error || `error ${res.status}`);
   return data.inspections || [];
-}
-
-export async function uploadWatermarkedPhoto(imageBase64: string, metadata: { vehicleNo?: string; driverName?: string; gps?: any }): Promise<string> {
-  const res = await authFetch('/api/upload-photo', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ imageBase64, ...metadata }),
-  });
-  const data = await res.json();
-  return data.url || imageBase64;
 }
 
 export async function fetchAuditLogs(): Promise<AuditLog[]> {
@@ -423,7 +457,7 @@ export async function fetchDriverRepairPreview(designation?: string): Promise<Dr
   const q = designation ? `?designation=${encodeURIComponent(designation)}` : '';
   const res = await authFetch(`/api/drivers/repair/preview${q}`);
   const data = await res.json();
-  if (!data.success) throw new Error(data.message || 'Failed to check driver data');
+  if (!data.success) throw new Error(data.message || data.error || 'Failed to check driver data');
   return data;
 }
 
@@ -434,7 +468,7 @@ export async function applyDriverRepairApi(designation?: string): Promise<Driver
     body: JSON.stringify({ designation: designation || undefined }),
   });
   const data = await res.json();
-  if (!data.success) throw new Error(data.message || 'Failed to repair driver data');
+  if (!data.success) throw new Error(data.message || data.error || 'Failed to repair driver data');
   return data;
 }
 
@@ -443,15 +477,6 @@ export async function bulkUploadDrivers(drivers: Partial<Driver>[]) {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ drivers }),
-  });
-  return await res.json();
-}
-
-export async function bulkUploadInspections(inspections: Partial<InspectionRecord>[]) {
-  const res = await authFetch('/api/inspections/bulk', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ inspections }),
   });
   return await res.json();
 }
@@ -570,7 +595,7 @@ export async function fetchExecutiveAnalytics(filters?: {
   const res = await authFetch(`/api/analytics?${params.toString()}`);
   const data = await res.json();
   if (!data.success) {
-    throw new Error(data.error || 'Failed to fetch analytics');
+    throw new Error(data.message || data.error || 'Failed to fetch analytics');
   }
   return data.data;
 }
@@ -603,7 +628,7 @@ export async function createRegionApi(item: Partial<RegionItem>): Promise<Region
     body: JSON.stringify(item),
   });
   const d = await res.json();
-  if (!d.success) throw new Error(d.error || 'Failed to create region');
+  if (!d.success) throw new Error(d.message || d.error || 'Failed to create region');
   return d.data;
 }
 
@@ -614,36 +639,37 @@ export async function updateRegionApi(id: string, updates: Partial<RegionItem>):
     body: JSON.stringify(updates),
   });
   const d = await res.json();
-  if (!d.success) throw new Error(d.error || 'Failed to update region');
+  if (!d.success) throw new Error(d.message || d.error || 'Failed to update region');
   return d.data;
 }
 
 export async function deleteRegionApi(id: string): Promise<boolean> {
   const res = await authFetch(`/api/operations/regions/${encodeURIComponent(id)}`, { method: 'DELETE' });
   const d = await res.json();
-  if (!d.success) throw new Error(d.error || 'Failed to delete region');
+  if (!d.success) throw new Error(d.message || d.error || 'Failed to delete region');
   return d.deleted;
 }
 
-export async function fetchOperationWindow(): Promise<import('./operationWindow').OperationWindow | null> {
+export async function fetchOperationHours(): Promise<OperationHours | null> {
   try {
     const res = await authFetch('/api/operations/operation-window');
     const d = await res.json();
-    return d.success ? d.data : null;
+    return d.success ? cleanOperationHours(d.data) : null;
   } catch {
     return null;
   }
 }
 
-export async function saveOperationWindowApi(window: import('./operationWindow').OperationWindow): Promise<import('./operationWindow').OperationWindow> {
+/** Saves the hours of one depot, one route, or (neither) of all depots; gives back the hours of all of them */
+export async function saveOperationHoursApi(of: { depot?: string; route?: string }, setting: HoursSetting): Promise<OperationHours> {
   const res = await authFetch('/api/operations/operation-window', {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(window),
+    body: JSON.stringify({ ...setting, ...of }),
   });
   const d = await res.json();
-  if (!d.success) throw new Error(d.error || 'Failed to save operation times');
-  return d.data;
+  if (!d.success) throw new Error(d.message || d.error || 'Failed to save the operation hours');
+  return cleanOperationHours(d.data);
 }
 
 export async function fetchDepots(): Promise<DepotItem[]> {
@@ -659,7 +685,7 @@ export async function createDepotApi(item: Partial<DepotItem>): Promise<DepotIte
     body: JSON.stringify(item),
   });
   const d = await res.json();
-  if (!d.success) throw new Error(d.error || 'Failed to create depot');
+  if (!d.success) throw new Error(d.message || d.error || 'Failed to create depot');
   return d.data;
 }
 
@@ -670,14 +696,14 @@ export async function updateDepotApi(id: string, updates: Partial<DepotItem>): P
     body: JSON.stringify(updates),
   });
   const d = await res.json();
-  if (!d.success) throw new Error(d.error || 'Failed to update depot');
+  if (!d.success) throw new Error(d.message || d.error || 'Failed to update depot');
   return d.data;
 }
 
 export async function deleteDepotApi(id: string): Promise<boolean> {
   const res = await authFetch(`/api/operations/depots/${encodeURIComponent(id)}`, { method: 'DELETE' });
   const d = await res.json();
-  if (!d.success) throw new Error(d.error || 'Failed to delete depot');
+  if (!d.success) throw new Error(d.message || d.error || 'Failed to delete depot');
   return d.deleted;
 }
 
@@ -694,7 +720,7 @@ export async function createRouteApi(item: Partial<RouteItem>): Promise<RouteIte
     body: JSON.stringify(item),
   });
   const d = await res.json();
-  if (!d.success) throw new Error(d.error || 'Failed to create route');
+  if (!d.success) throw new Error(d.message || d.error || 'Failed to create route');
   return d.data;
 }
 
@@ -705,14 +731,14 @@ export async function updateRouteApi(id: string, updates: Partial<RouteItem>): P
     body: JSON.stringify(updates),
   });
   const d = await res.json();
-  if (!d.success) throw new Error(d.error || 'Failed to update route');
+  if (!d.success) throw new Error(d.message || d.error || 'Failed to update route');
   return d.data;
 }
 
 export async function deleteRouteApi(id: string): Promise<boolean> {
   const res = await authFetch(`/api/operations/routes/${encodeURIComponent(id)}`, { method: 'DELETE' });
   const d = await res.json();
-  if (!d.success) throw new Error(d.error || 'Failed to delete route');
+  if (!d.success) throw new Error(d.message || d.error || 'Failed to delete route');
   return d.deleted;
 }
 
@@ -724,7 +750,7 @@ export async function syncRoutesFromVehiclesApi(): Promise<{ added: number; tota
 export async function purgeDemoDataApi(): Promise<{ success: boolean; message: string }> {
   const res = await authFetch('/api/storage/purge-demo', { method: 'POST' });
   const d = await res.json();
-  if (!d.success) throw new Error(d.error || 'Failed to purge demo data');
+  if (!d.success) throw new Error(d.message || d.error || 'Failed to purge demo data');
   return d;
 }
 
@@ -737,7 +763,7 @@ export async function fetchDemoStatus(): Promise<{
 }> {
   const res = await authFetch('/api/storage/demo-status');
   const d = await res.json();
-  if (!d.success) throw new Error(d.error || 'Failed to fetch demo status');
+  if (!d.success) throw new Error(d.message || d.error || 'Failed to fetch demo status');
   return d;
 }
 
@@ -746,14 +772,14 @@ export async function fetchDemoStatus(): Promise<{
 export async function fetchRbacFeatures(): Promise<RbacFeature[]> {
   const res = await authFetch('/api/rbac/features');
   const d = await res.json();
-  if (!d.success) throw new Error(d.error || 'Failed to fetch RBAC features');
+  if (!d.success) throw new Error(d.message || d.error || 'Failed to fetch RBAC features');
   return d.features || [];
 }
 
 export async function fetchRbacRoles(): Promise<RbacRole[]> {
   const res = await authFetch('/api/rbac/roles');
   const d = await res.json();
-  if (!d.success) throw new Error(d.error || 'Failed to fetch RBAC roles');
+  if (!d.success) throw new Error(d.message || d.error || 'Failed to fetch RBAC roles');
   return d.roles || [];
 }
 
@@ -764,7 +790,7 @@ export async function createRbacRoleApi(data: { name: string; description?: stri
     body: JSON.stringify(data),
   });
   const d = await res.json();
-  if (!d.success) throw new Error(d.error || 'Failed to create role');
+  if (!d.success) throw new Error(d.message || d.error || 'Failed to create role');
   return d.role;
 }
 
@@ -775,7 +801,7 @@ export async function updateRbacRoleApi(roleId: string, data: { name?: string; d
     body: JSON.stringify(data),
   });
   const d = await res.json();
-  if (!d.success) throw new Error(d.error || 'Failed to update role');
+  if (!d.success) throw new Error(d.message || d.error || 'Failed to update role');
   return d.role;
 }
 
@@ -784,14 +810,14 @@ export async function deleteRbacRoleApi(roleId: string): Promise<boolean> {
     method: 'DELETE',
   });
   const d = await res.json();
-  if (!d.success) throw new Error(d.error || 'Failed to delete role');
+  if (!d.success) throw new Error(d.message || d.error || 'Failed to delete role');
   return d.success;
 }
 
 export async function fetchRbacUsers(): Promise<RbacUser[]> {
   const res = await authFetch('/api/rbac/users');
   const d = await res.json();
-  if (!d.success) throw new Error(d.error || 'Failed to fetch RBAC users');
+  if (!d.success) throw new Error(d.message || d.error || 'Failed to fetch RBAC users');
   return d.users || [];
 }
 
@@ -810,7 +836,7 @@ export async function createRbacUserApi(data: {
     body: JSON.stringify(data),
   });
   const d = await res.json();
-  if (!d.success) throw new Error(d.error || 'Failed to create user');
+  if (!d.success) throw new Error(d.message || d.error || 'Failed to create user');
   return d.user;
 }
 
@@ -832,7 +858,9 @@ export async function updateRbacUserApi(
     body: JSON.stringify(data),
   });
   const d = await res.json();
-  if (!d.success) throw new Error(d.error || 'Failed to update user');
+  if (!d.success) throw new Error(d.message || d.error || 'Failed to update user');
+  // A new password ends every session of the account; the one that changed it goes on with a new one
+  if (d.token) setAuthToken(d.token, 'admin');
   return d.user;
 }
 
@@ -841,7 +869,7 @@ export async function deleteRbacUserApi(username: string): Promise<boolean> {
     method: 'DELETE',
   });
   const d = await res.json();
-  if (!d.success) throw new Error(d.error || 'Failed to delete user');
+  if (!d.success) throw new Error(d.message || d.error || 'Failed to delete user');
   return d.success;
 }
 
@@ -863,7 +891,7 @@ export async function updateInspectionPhotoQaApi(
     body: JSON.stringify(payload),
   });
   const d = await res.json();
-  if (!d.success) throw new Error(d.error || 'Failed to save photo QA decision');
+  if (!d.success) throw new Error(d.message || d.error || 'Failed to save photo QA decision');
   return d.inspection;
 }
 
@@ -881,7 +909,7 @@ export async function fetchDriverQaPatternReportApi(filters?: {
 
   const res = await authFetch(`/api/admin/driver-qa-patterns?${params.toString()}`);
   const d = await res.json();
-  if (!d.success) throw new Error(d.error || 'Failed to fetch driver QA pattern report');
+  if (!d.success) throw new Error(d.message || d.error || 'Failed to fetch driver QA pattern report');
   return d.report;
 }
 
@@ -907,7 +935,7 @@ export async function fetchUninspectedDriversReportApi(filters?: {
 
   const res = await authFetch(`/api/admin/uninspected-drivers?${params.toString()}`);
   const d = await res.json();
-  if (!d.success) throw new Error(d.error || 'Failed to fetch uninspected drivers report');
+  if (!d.success) throw new Error(d.message || d.error || 'Failed to fetch uninspected drivers report');
   return d;
 }
 
@@ -917,12 +945,9 @@ export async function seedSampleDriverQaAuditsApi(): Promise<{ seededInspections
     headers: { 'Content-Type': 'application/json' },
   });
   const d = await res.json();
-  if (!d.success) throw new Error(d.error || 'Failed to seed sample driver QA audits');
+  if (!d.success) throw new Error(d.message || d.error || 'Failed to seed sample driver QA audits');
   return d;
 }
-
-
-
 
 // ================= Checklist Manager (CMS) =================
 

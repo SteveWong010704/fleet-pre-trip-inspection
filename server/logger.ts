@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { LOGS_DIR } from './paths';
+import type { RequestTiming } from './http/requestTiming';
 
 export type LogLevel = 'INFO' | 'WARN' | 'ERROR' | 'HTTP' | 'DEBUG';
 
@@ -151,9 +152,12 @@ class Logger {
     this.pushInMemory(entry);
   }
 
-  http(method: string, url: string, status: number, durationMs: number, ip: string, extra?: string) {
+  /** One line per request. A slow one says whether the server or the phone's connection took the time. */
+  http(method: string, url: string, status: number, time: RequestTiming, ip: string, extra?: string) {
     const level: LogLevel = status >= 500 ? 'ERROR' : status >= 400 ? 'WARN' : 'HTTP';
-    const slowTag = durationMs > 1000 ? ' [SLOW REQUEST]' : '';
+    const durationMs = time.total;
+    const slowTag = durationMs <= 1000 ? ''
+      : ` [${time.working > 1000 ? 'SLOW REQUEST' : 'SLOW NETWORK'}: receiving ${time.receiving}ms, server ${time.working}ms, sending ${time.sending}ms]`;
     const message = `${method} ${url} ${status} - ${durationMs}ms [IP: ${ip}]${slowTag}${extra ? ` (${extra})` : ''}`;
     const { formatted, entry } = this.formatLog(level, 'HTTP', message);
 

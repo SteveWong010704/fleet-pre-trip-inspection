@@ -34,6 +34,26 @@ import {
 } from 'lucide-react';
 import QRCodeLib from 'qrcode';
 
+/** A new truck: only what is the same for every truck is filled in, the rest has to be typed */
+const NEW_VEHICLE: Partial<Vehicle> = {
+  vehicleNo: '',
+  brand: '',
+  model: '',
+  branch: '',
+  area: '',
+  assignedRoute: '',
+  truckCategory: 'Small Truck',
+  tonnage: 1,
+  currentStatus: 'Pending Inspection',
+  cardNo: '',
+  pinNo: '',
+  litre: 24,
+  limitRm: 107,
+  costCenter: 'K11200',
+  tyreSize: '',
+  batteryType: '',
+};
+
 export const FleetOverview: React.FC = () => {
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
   const [stats, setStats] = useState<FleetStats | null>(null);
@@ -66,24 +86,11 @@ export const FleetOverview: React.FC = () => {
   // Edit / Create Vehicle Modal
   const [isEditModalOpen, setIsEditModalOpen] = useState<boolean>(false);
   const [editMode, setEditMode] = useState<'create' | 'edit'>('create');
-  const [vehicleForm, setVehicleForm] = useState<Partial<Vehicle>>({
-    vehicleNo: '',
-    brand: 'HINO',
-    model: 'XZU600R-HKMLJ3',
-    branch: 'BL',
-    area: 'BL01',
-    assignedRoute: 'BL01',
-    truckCategory: 'Small Truck',
-    currentStatus: 'Pending Inspection',
-    cardNo: '',
-    pinNo: '',
-    litre: 24,
-    limitRm: 107,
-    costCenter: 'K11200',
-    tyreSize: '195/75R15',
-    batteryType: '95D31L',
-    currentOdometer: 50000,
-  });
+  const [vehicleForm, setVehicleForm] = useState<Partial<Vehicle>>(NEW_VEHICLE);
+  // The truck as it was when the form was opened
+  const [editedVehicle, setEditedVehicle] = useState<Vehicle | null>(null);
+  // Shown inside the form: the message of the page is hidden behind it
+  const [formError, setFormError] = useState<string>('');
 
   // Delete Vehicle State
   const [vehicleToDelete, setVehicleToDelete] = useState<Vehicle | null>(null);
@@ -164,68 +171,51 @@ export const FleetOverview: React.FC = () => {
 
   const handleOpenCreateVehicle = () => {
     setEditMode('create');
-    const randomPlate = `VFH${Math.floor(1000 + Math.random() * 9000)}`;
-    setVehicleForm({
-      vehicleNo: randomPlate,
-      brand: 'HINO',
-      model: 'XZU600R-HKMLJ3',
-      branch: 'BL',
-      area: 'BL01',
-      assignedRoute: 'BL01',
-      tonnage: 1,
-      currentStatus: 'Pending Inspection',
-      cardNo: `7002841-500092-${Math.floor(100000 + Math.random() * 900000)}`,
-      pinNo: String(Math.floor(1000 + Math.random() * 9000)),
-      litre: 24,
-      limitRm: 107,
-      costCenter: 'K11200',
-      tyreSize: '195/75R15',
-      batteryType: '95D31L',
-      currentOdometer: 50000,
-    });
+    setEditedVehicle(null);
+    setVehicleForm(NEW_VEHICLE);
+    setFormError('');
     setMsg(null);
     setIsEditModalOpen(true);
   };
 
   const handleOpenEditVehicle = (v: Vehicle) => {
     setEditMode('edit');
+    setEditedVehicle(v);
     setVehicleForm({
       ...v,
-      area: v.area || v.assignedRoute || `${v.branch || 'BL'}01`,
-      assignedRoute: v.assignedRoute || v.area || `${v.branch || 'BL'}01`,
+      area: v.area || v.assignedRoute || '',
+      assignedRoute: v.assignedRoute || v.area || '',
     });
+    setFormError('');
     setMsg(null);
     setIsEditModalOpen(true);
   };
 
   const handleSaveVehicle = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!vehicleForm.vehicleNo) {
-      setMsg({ type: 'error', text: 'Vehicle plate number is required.' });
-      return;
-    }
+    const route = (vehicleForm.area || vehicleForm.assignedRoute || '').trim().toUpperCase();
+    if (!vehicleForm.vehicleNo) return setFormError('Vehicle plate number is required.');
+    if (!route) return setFormError('Choose the route of this vehicle, or type a new route code.');
 
     setIsProcessing(true);
     setMsg(null);
+    setFormError('');
     try {
-      const resolvedArea = (vehicleForm.area || vehicleForm.assignedRoute || `${vehicleForm.branch || 'BL'}01`).trim().toUpperCase();
-      const payload = {
-        ...vehicleForm,
-        area: resolvedArea,
-        assignedRoute: resolvedArea,
-      };
+      const payload: Partial<Vehicle> = { ...vehicleForm, area: route, assignedRoute: route };
 
-      if (editMode === 'create') {
+      if (!editedVehicle) {
         const created = await createVehicle(payload);
         setMsg({ type: 'success', text: `Vehicle ${created.vehicleNo} added to fleet successfully!` });
       } else {
-        const updated = await updateVehicle(vehicleForm.vehicleNo!, payload);
+        // Only what was changed here: an inspection may have come in while the form was open
+        const changes = Object.fromEntries(Object.entries(payload).filter(([field, value]) => value !== (editedVehicle as any)[field]));
+        const updated = await updateVehicle(editedVehicle.vehicleNo, changes);
         setMsg({ type: 'success', text: `Vehicle ${updated.vehicleNo} updated successfully!` });
       }
       setIsEditModalOpen(false);
       loadData(false);
     } catch (err: any) {
-      setMsg({ type: 'error', text: err.message || 'Failed to save vehicle details.' });
+      setFormError(err.message || 'Failed to save vehicle details.');
     } finally {
       setIsProcessing(false);
     }
@@ -263,7 +253,7 @@ export const FleetOverview: React.FC = () => {
 
   const handleExportCsv = () => {
     const csv = exportVehiclesToCsv(vehicles);
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
@@ -651,7 +641,7 @@ export const FleetOverview: React.FC = () => {
                             {(v.truckCategory === 'Feeder' || String(v.model || '').toLowerCase().includes('feeder')) ? 'Feeder (Big Truck)' : 'Small Truck'}
                           </span>
                         </div>
-                        <div className="text-[10px] text-slate-400 mt-0.5">{v.tyreSize || 'Standard Tyres'}</div>
+                        <div className="text-[10px] text-slate-400 mt-0.5">{v.tyreSize || ''}</div>
                       </td>
                       <td className="py-3.5 px-4">
                         <select
@@ -925,7 +915,9 @@ export const FleetOverview: React.FC = () => {
                     required
                     value={vehicleForm.vehicleNo || ''}
                     onChange={(e) => setVehicleForm({ ...vehicleForm, vehicleNo: e.target.value.replace(/\s+/g, '').toUpperCase() })}
-                    placeholder="e.g. VFH2715"
+                    readOnly={editMode === 'edit'}
+                    title={editMode === 'edit' ? 'The plate of a vehicle cannot be changed. Add the new plate as a new vehicle.' : undefined}
+                    placeholder="e.g. XAA1001"
                     className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3.5 py-2.5 text-xs font-mono font-bold focus:outline-none focus:ring-2 focus:ring-blue-500"
                   />
                 </div>
@@ -1120,7 +1112,7 @@ export const FleetOverview: React.FC = () => {
                     type="text"
                     value={vehicleForm.cardNo || ''}
                     onChange={(e) => setVehicleForm({ ...vehicleForm, cardNo: e.target.value })}
-                    placeholder="e.g. 7002841-500092-123456"
+                    placeholder="e.g. 0000000-000000-000001"
                     className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3.5 py-2.5 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-blue-500"
                   />
                 </div>
@@ -1180,6 +1172,10 @@ export const FleetOverview: React.FC = () => {
                   />
                 </div>
               </div>
+
+              {formError && (
+                <div role="alert" className="p-3 rounded-xl border border-rose-200 bg-rose-50 text-xs font-semibold text-rose-800">{formError}</div>
+              )}
 
               <div className="pt-4 flex items-center justify-end space-x-3 border-t border-slate-100">
                 <button

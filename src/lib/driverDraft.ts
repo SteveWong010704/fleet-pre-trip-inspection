@@ -24,10 +24,15 @@ export interface DriverDraft {
   checklist: ResolvedChecklist | null;
   items: InspectionCheckItem[];
   photos: InspectionPhoto[];
+  /** Goes along with every try to submit this inspection, so it can never be stored twice */
+  submissionId?: string;
   cardIndex: number;
   quota: { done: number; max: number } | null;
   canRecheck: boolean;
 }
+
+/** Reasons that end with signing in: the draft is kept, and used after that */
+export const WAITS_FOR_SIGN_IN = ['not signed in', 'sign-in expired'];
 
 /** A draft older than this is never restored, even on the same day */
 export const DRAFT_MAX_AGE_MS = 12 * 3600 * 1000;

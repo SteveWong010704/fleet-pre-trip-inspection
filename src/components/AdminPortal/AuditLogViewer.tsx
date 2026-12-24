@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { AuditLog } from '../../types';
 import { fetchAuditLogs, authFetch } from '../../lib/api';
+import { csvRow } from '../../lib/csvCell';
 import { klDate, klTime, klDateTimeSeconds } from '../../lib/klTime';
 import {
   Server,
@@ -172,16 +173,10 @@ export const AuditLogViewer: React.FC = () => {
   const exportCsv = () => {
     if (filteredAuditLogs.length === 0) return;
     const headers = ['Timestamp', 'Event Type', 'Severity', 'Operator', 'IP Address', 'Details'];
-    const rows = filteredAuditLogs.map((l) => [
-      `"${klDateTimeSeconds(l.timestamp, String(l.timestamp || ''))}"`,
-      `"${l.eventType || ''}"`,
-      `"${l.severity || 'info'}"`,
-      `"${(l.operator || '').replace(/"/g, '""')}"`,
-      `"${l.ip || ''}"`,
-      `"${(l.details || '').replace(/"/g, '""')}"`,
-    ]);
-    const csvContent = [headers.join(','), ...rows.map((r) => r.join(','))].join('\r\n');
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const rows = filteredAuditLogs.map((l) =>
+      csvRow([klDateTimeSeconds(l.timestamp, String(l.timestamp || '')), l.eventType, l.severity || 'info', l.operator, l.ip, l.details])
+    );
+    const blob = new Blob(['\uFEFF' + [headers.join(','), ...rows].join('\r\n')], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;

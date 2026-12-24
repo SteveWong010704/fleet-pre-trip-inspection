@@ -16,6 +16,8 @@ import {
 } from 'lucide-react';
 import QRCodeLib from 'qrcode';
 import { buildCertificateDeepLink } from '../../lib/publicUrl';
+import { fuelText, odometerText } from '../../lib/readings';
+import { knownPosition, mapLink, NO_POSITION, positionText } from '../../lib/position';
 
 interface InspectionCertificateProps {
   record: InspectionRecord;
@@ -101,9 +103,12 @@ export const InspectionCertificate: React.FC<InspectionCertificateProps> = ({
     }
   };
 
-  const mapUrl = record.gpsLocation
-    ? `https://www.google.com/maps/search/?api=1&query=${record.gpsLocation.lat},${record.gpsLocation.lng}`
-    : `https://www.google.com/maps/search/?api=1&query=3.0319,101.7482`;
+  const place = knownPosition(record.gpsLocation);
+  const mapUrl = mapLink(place);
+  const placeOfPhoto = (gps: unknown) => {
+    const known = knownPosition(gps) || place;
+    return known ? known.address || positionText(known) : '';
+  };
 
   const formatCountdown = (seconds: number) => {
     const mins = Math.floor(seconds / 60);
@@ -268,8 +273,8 @@ export const InspectionCertificate: React.FC<InspectionCertificateProps> = ({
 
           <div className="space-y-1">
             <span className="text-slate-500 text-[11px] uppercase tracking-wider block font-bold">Odometer / Fuel</span>
-            <div className="text-sm font-bold font-mono text-slate-900">{record.odometer.toLocaleString()} KM</div>
-            <div className="text-blue-600 text-[11px] font-bold">{record.fuelLevel}% Fuel Level</div>
+            <div className="text-sm font-bold font-mono text-slate-900">{odometerText(record.odometer)}</div>
+            <div className="text-blue-600 text-[11px] font-bold">Fuel: {fuelText(record.fuelLevel)}</div>
           </div>
 
           <div className="space-y-1">
@@ -282,34 +287,36 @@ export const InspectionCertificate: React.FC<InspectionCertificateProps> = ({
           </div>
         </div>
 
-        {/* Verified Location Banner (Address place name + GPS coordinates) */}
+        {/* Where the inspection was done, when the phone said so */}
         <div className="py-4 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-blue-50/50 p-4 rounded-2xl my-4">
           <div className="flex items-start space-x-2.5">
             <MapPin className="w-5 h-5 text-blue-600 flex-shrink-0 mt-0.5" />
             <div>
               <div className="text-xs font-bold text-slate-900">
-                Verified Physical Location:
+                Inspection Location:
               </div>
-              <div className="text-sm font-extrabold text-blue-700 mt-0.5">
-                {record.gpsLocation?.address || 'Verified Depot Inspection Station'}
+              <div className={`text-sm mt-0.5 ${place ? 'font-extrabold text-blue-700' : 'font-semibold text-slate-500'}`}>
+                {place ? place.address || positionText(place) : NO_POSITION}
               </div>
-              {record.gpsLocation && (
+              {place && (
                 <div className="text-[11px] font-mono text-slate-500 mt-0.5">
-                  GPS: {record.gpsLocation.lat.toFixed(5)}°N, {record.gpsLocation.lng.toFixed(5)}°E (±{record.gpsLocation.accuracy || 12}m precision)
+                  GPS: {positionText(place)}{place.accuracy ? ` (±${place.accuracy}m)` : ''}
                 </div>
               )}
             </div>
           </div>
 
-          <a
-            href={mapUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="text-xs font-bold text-blue-600 hover:text-blue-800 flex items-center gap-1 bg-white border border-blue-200 px-3 py-1.5 rounded-lg shadow-xs self-start sm:self-auto"
-          >
-            <ExternalLink className="w-3.5 h-3.5" />
-            <span>View Map</span>
-          </a>
+          {mapUrl && (
+            <a
+              href={mapUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-xs font-bold text-blue-600 hover:text-blue-800 flex items-center gap-1 bg-white border border-blue-200 px-3 py-1.5 rounded-lg shadow-xs self-start sm:self-auto"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              <span>View Map</span>
+            </a>
+          )}
         </div>
 
         {/* 10-Item Inspection Results Matrix */}
@@ -381,10 +388,10 @@ export const InspectionCertificate: React.FC<InspectionCertificateProps> = ({
                   <div className="text-[11px] text-slate-700 space-y-0.5">
                     <div className="font-bold text-slate-900">{p.itemTitle || 'Vehicle Photo'}</div>
                     <div className="text-slate-600">{p.caption}</div>
-                    {(p.gps?.address || record.gpsLocation?.address) && (
+                    {placeOfPhoto(p.gps) && (
                       <div className="text-[10px] text-blue-700 font-semibold flex items-center gap-1 mt-1 truncate">
                         <MapPin className="w-3 h-3 text-blue-600 flex-shrink-0" />
-                        <span className="truncate">{p.gps?.address || record.gpsLocation?.address}</span>
+                        <span className="truncate">{placeOfPhoto(p.gps)}</span>
                       </div>
                     )}
                   </div>

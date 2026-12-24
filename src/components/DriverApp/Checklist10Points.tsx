@@ -1,6 +1,8 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { Vehicle, Driver, InspectionCheckItem, InspectionPhoto, CheckStatus } from '../../types';
 import { getCurrentGps, applyWatermarkToImage } from '../../lib/cameraWatermark';
+import type { Position } from '../../lib/position';
+import { randomId } from '../../lib/randomId';
 import type { ExamplePhotoGuide } from '../../lib/checkpointExamples';
 import type { ResolvedChecklist, ResolvedChecklistItem, ChecklistCameraConfirm } from '../../lib/checklistModel';
 import {
@@ -72,8 +74,8 @@ export const Checklist10Points: React.FC<Props> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentCardIndex]);
 
-  // Live GPS Coordinates
-  const [gpsInfo, setGpsInfo] = useState<{ lat: number; lng: number; accuracy: number; address?: string } | null>(null);
+  // Where the phone is (null when it does not say)
+  const [gpsInfo, setGpsInfo] = useState<Position | null>(null);
 
   // Active photo capture target for native camera
   const [activeTarget, setActiveTarget] = useState<ActiveTarget | null>(null);
@@ -103,16 +105,8 @@ export const Checklist10Points: React.FC<Props> = ({
   const defaultChecksOf = (id: string): Record<string, boolean> =>
     Object.fromEntries((metaOf(id)?.subChecks || []).map((c) => [c.key, true]));
 
-  // Acquire live device GPS on mount
   useEffect(() => {
-    if (previewMode) return;
-    getCurrentGps()
-      .then((gps) => {
-        setGpsInfo(gps);
-      })
-      .catch(() => {
-        setGpsInfo({ lat: 3.0319, lng: 101.7482, accuracy: 15, address: 'Balakong Logistics Depot, Selangor' });
-      });
+    if (!previewMode) getCurrentGps().then(setGpsInfo);
   }, []);
 
   // Ensure dashboard and system checkpoints have default valid checks
@@ -187,44 +181,43 @@ export const Checklist10Points: React.FC<Props> = ({
     executeNativeCameraLaunch(target, existingNote);
   };
 
-  const handleNativeCameraCapture = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleNativeCameraCapture = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file || !activeTarget) return;
 
     setIsProcessingPhoto(true);
-    const reader = new FileReader();
-    reader.onload = async () => {
-      try {
-        const rawBase64 = reader.result as string;
-        const watermarked = await applyWatermarkToImage(rawBase64, {
-          vehicleNo: vehicle.vehicleNo,
-          driverName: driver.name,
-          driverId: driver.loginId,
-          itemTitle: `${activeTarget.code}. ${activeTarget.title}${activeTarget.slotName ? ` - ${activeTarget.slotName}` : ''}`,
-          customNote: activeTarget.slotName
-            ? `${activeTarget.slotName} ${activeTarget.isDefect ? '(DEFECT)' : '(OK)'}`
-            : activeTarget.isDefect
-            ? 'DEFECT'
-            : undefined,
-          gps: gpsInfo ? { lat: gpsInfo.lat, lng: gpsInfo.lng, accuracy: gpsInfo.accuracy } : undefined,
-        });
-
-        saveCapturedPhoto(watermarked);
-      } catch (err: any) {
-        alert('Failed to stamp watermark: ' + (err?.message || 'Unknown error'));
-      } finally {
-        setIsProcessingPhoto(false);
-        setActiveTarget(null);
-        setActiveNote('');
-      }
-    };
-    reader.readAsDataURL(file);
+    // Opened from where the camera put it: reading the whole picture into memory first made
+    // phones with little memory reload the page
+    const source = URL.createObjectURL(file);
+    try {
+      const watermarked = await applyWatermarkToImage(source, {
+        vehicleNo: vehicle.vehicleNo,
+        driverName: driver.name,
+        driverId: driver.loginId,
+        itemTitle: `${activeTarget.code}. ${activeTarget.title}${activeTarget.slotName ? ` - ${activeTarget.slotName}` : ''}`,
+        customNote: activeTarget.slotName
+          ? `${activeTarget.slotName} ${activeTarget.isDefect ? '(DEFECT)' : '(OK)'}`
+          : activeTarget.isDefect
+          ? 'DEFECT'
+          : undefined,
+        gps: gpsInfo,
+      });
+      saveCapturedPhoto(watermarked);
+    } catch (err: any) {
+      alert('Failed to stamp watermark: ' + (err?.message || 'the photo could not be opened. Please take it again.'));
+    } finally {
+      URL.revokeObjectURL(source);
+      setIsProcessingPhoto(false);
+      setActiveTarget(null);
+      setActiveNote('');
+    }
   };
 
   const saveCapturedPhoto = (watermarkedBase64: string) => {
     if (!activeTarget) return;
 
     const newPhoto: InspectionPhoto = {
+      key: randomId(),
       url: watermarkedBase64,
       itemId: activeTarget.id,
       itemTitle: activeTarget.title,
@@ -235,14 +228,7 @@ export const Checklist10Points: React.FC<Props> = ({
       slotIndex: activeTarget.slotIndex,
       slotName: activeTarget.slotName,
       timestamp: new Date().toISOString(),
-      gps: gpsInfo
-        ? {
-            lat: gpsInfo.lat,
-            lng: gpsInfo.lng,
-            accuracy: gpsInfo.accuracy,
-            address: gpsInfo.address || 'Verified Logistics Depot',
-          }
-        : undefined,
+      gps: gpsInfo || undefined,
     };
 
     const updatedPhotos = photos.filter((p) => {
@@ -1385,7 +1371,7 @@ export const Checklist10Points: React.FC<Props> = ({
         <div className="fixed inset-0 z-50 bg-black/80 flex flex-col items-center justify-center p-4 backdrop-blur-xs text-white space-y-3">
           <RefreshCw className="w-10 h-10 text-blue-500 animate-spin" />
           <p className="text-sm font-black">Stamping Verification Frame & Watermark...</p>
-          <p className="text-xs text-slate-400 font-mono">Adding Live GPS Coordinates & Anti-Tamper Stamp</p>
+          <p className="text-xs text-slate-400 font-mono">Adding date, time, truck and driver</p>
         </div>
       )}
 

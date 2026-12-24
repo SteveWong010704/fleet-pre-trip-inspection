@@ -477,7 +477,6 @@ export const DriverManagement: React.FC = () => {
 
                         <td className="py-3.5 px-4 font-mono">
                           <div className="text-blue-600 font-bold text-xs">{d.loginId}</div>
-                          <div className="text-[10px] text-slate-400">Pass: {d.password || 'Default'}</div>
                         </td>
 
                         <td className="py-3.5 px-4">
@@ -629,7 +628,7 @@ export const DriverManagement: React.FC = () => {
                     required
                     value={currentDriver.name || ''}
                     onChange={(e) => setCurrentDriver({ ...currentDriver, name: e.target.value })}
-                    placeholder="e.g. MOHD KHAIRIL BIN ROSLI"
+                    placeholder="e.g. AHMAD BIN ALI"
                     className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3.5 py-2.5 text-xs focus:outline-none focus:ring-2 focus:ring-blue-500 font-bold"
                   />
                 </div>
@@ -644,7 +643,7 @@ export const DriverManagement: React.FC = () => {
                     required
                     value={currentDriver.employeeId || ''}
                     onChange={(e) => setCurrentDriver({ ...currentDriver, employeeId: e.target.value.toUpperCase() })}
-                    placeholder="e.g. SF7620"
+                    placeholder="e.g. SF9001"
                     className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3.5 py-2.5 text-xs font-mono font-bold focus:outline-none focus:ring-2 focus:ring-blue-500"
                   />
                 </div>
@@ -659,7 +658,7 @@ export const DriverManagement: React.FC = () => {
                     required
                     value={currentDriver.loginId || ''}
                     onChange={(e) => setCurrentDriver({ ...currentDriver, loginId: e.target.value })}
-                    placeholder="e.g. 7620"
+                    placeholder="e.g. 9001"
                     autoComplete="off"
                     className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3.5 py-2.5 text-xs font-mono font-bold focus:outline-none focus:ring-2 focus:ring-blue-500"
                   />
@@ -675,7 +674,7 @@ export const DriverManagement: React.FC = () => {
                     required={modalMode === 'create'}
                     value={currentDriver.password || ''}
                     onChange={(e) => setCurrentDriver({ ...currentDriver, password: e.target.value })}
-                    placeholder={modalMode === 'create' ? 'e.g. 762001' : 'Leave blank to keep current'}
+                    placeholder={modalMode === 'create' ? 'Password for this driver' : 'Leave blank to keep current'}
                     autoComplete="new-password"
                     className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3.5 py-2.5 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-blue-500"
                   />

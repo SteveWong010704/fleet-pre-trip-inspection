@@ -5,12 +5,12 @@ import { driverRows, staffRows } from '../src/lib/accountExport';
 test('driver export has every field, one row per driver, and no password', () => {
   const now = Date.parse('2026-12-03T00:00:00Z');
   const rows = driverRows([
-    { no: 1, employeeId: 'SF7620', loginId: '7620', password: 'secret', name: 'ALI', designation: 'DRIVER', depot: 'BL', depotName: 'BALAKONG',
+    { no: 1, employeeId: 'SF9001', loginId: '9001', password: 'secret', name: 'ALI', designation: 'DRIVER', depot: 'BL', depotName: 'BALAKONG',
       licenseType: 'GDL', phone: '0123456789', dateCreated: '01/12/2026', status: 'A', failedAttempts: 5, lockedUntil: '2026-12-03T10:00:00Z' } as any,
     { no: 2, employeeId: 'SF1', loginId: '1', name: 'BOB', designation: 'SENIOR SPV', depot: 'BL', depots: 'BL,KL', licenseType: '', phone: '', dateCreated: '', status: 'I' } as any,
   ], now);
   assert.equal(rows.length, 2);
-  assert.equal(rows[0]['Employee ID'], 'SF7620');
+  assert.equal(rows[0]['Employee ID'], 'SF9001');
   assert.equal(rows[0]['Phone'], '0123456789'); // leading zero kept (text)
   assert.equal(rows[0]['Status'], 'Active');
   assert.equal(rows[0]['Locked Now'], 'Yes');
