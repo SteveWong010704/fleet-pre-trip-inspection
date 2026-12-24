@@ -1,5 +1,6 @@
 -- ============================================================================
--- Fleet Pre-Trip Inspection System - Clean Recreate & Database Script
+-- Fleet Pre-Trip Inspection System - Script for a NEW database
+-- 只用于新的服务器：数据库已经存在时，脚本不会更改任何东西
 -- Target Environment: SSMS / SQL Server 2016+
 -- Server: 192.168.1.80 | User: sa
 -- Database: FleetInspectionDB
@@ -8,13 +9,11 @@
 USE master;
 GO
 
--- 1. 彻底清除旧库（如果存在，强制关闭所有连接并删除旧库，避免报错）
+-- 1. 数据库已经存在：停止，不删除、不更改任何资料
 IF EXISTS (SELECT name FROM sys.databases WHERE name = N'FleetInspectionDB')
 BEGIN
-    PRINT 'Closing existing active connections and dropping old FleetInspectionDB...';
-    ALTER DATABASE FleetInspectionDB SET SINGLE_USER WITH ROLLBACK IMMEDIATE;
-    DROP DATABASE FleetInspectionDB;
-    PRINT 'Old FleetInspectionDB dropped successfully.';
+    RAISERROR('FleetInspectionDB exists already. Nothing was changed: this script is only for a new server. To start again on purpose, make a backup, delete the database yourself and run the script once more.', 16, 1);
+    SET NOEXEC ON; -- everything below is skipped
 END
 GO
 
@@ -74,7 +73,7 @@ GO
 
 -- ============================================================================
 -- TABLE 2: Drivers (司机/业务员信息表)
--- Primary Key: EmployeeId (员工编号 e.g. 'SF7620')
+-- Primary Key: EmployeeId (员工编号 e.g. 'SF9001')
 -- Unique Key: LoginId (4位/工号登录标识)
 -- ============================================================================
 CREATE TABLE dbo.Drivers (
@@ -243,39 +242,9 @@ CREATE TABLE dbo.SystemSettings (
 GO
 
 -- ============================================================================
--- 3. SEED DATA (初始数据迁移：车辆与司机数据)
+-- 3. START VALUES
+-- 车辆和司机的名单是空的：请在系统的 Bulk Upload & Auto-QR 页面导入
 -- ============================================================================
-
-PRINT 'Seeding initial Vehicles...';
-INSERT INTO dbo.Vehicles (
-    VehicleNo, [No], CardNo, PinNo, Litre, LimitRm, Area, Branch, CostCenter, Brand, LogoDate, Advertisement,
-    YearOfMade, Model, EngineNo, ChassisNo, RegistrationDate, TruckCategory, Capacity, Permit, TyreSize,
-    BatteryType, Ages, CurrentStatus, CurrentOdometer, AssignedRoute
-) VALUES
-    ('VBP7514', 123, '7002841-710588-020137', '2165', 30.00, 134.00, 'PG01', 'PG', 'PG1200', 'HINO', '3/23/2026', 'Mighty White Enriched 500g', 2023, 'GDY231R-HBMLP3', '1GD9126442', 'PLHAGP6EX02100140', '3/23/2023', 'Feeder', 2280.00, 'JPJ', '195R15C', '95D31L', 3, 'Ready', 58200, 'Route PG-Penang-01'),
-    ('VKV3865', 153, '7002841-710588-020434', '1571', 26.00, 116.00, 'SB01', 'SB', 'SB1200', 'HINO', '7/11/2023', 'Black Pepper Chicken Bun', 2023, 'GDY231R-HBMLP3', '1GD9086692', 'PLHAGP6E002100028', '7/6/2023', 'Feeder', 2280.00, 'JPJ', '195/75R15', '95D31L', 3, 'Pending Inspection', 62400, 'Route SB-Seremban-01'),
-    ('VJ8971', 173, '7002841-710588-018370', '5517', 20.00, 89.00, 'IP01', 'IP', 'IP1200', 'Isuzu', '2/16/2023', 'MW Loaf', 2016, 'NKR55UEEH', '4JB12M3232', 'PLZNKR55EAP113214', '12/23/2016', 'Small Truck', 2771.00, 'JPJ', '700 x 16', 'N70Z', 10, 'Ready', 195200, 'Route IP-Ipoh-01'),
-    ('VQR2765', 240, '7002841-500092-001826', '6837', 24.00, 107.00, 'LN01', 'LN', 'LN1200', 'HINO', '3/25/2026', 'Mighty Slice 6pcs', 2026, 'GDY231R-HBMLP3', '1GD9564813', 'PLHAGP6EX02100599', '3/25/2026', 'Feeder', 2754.00, 'JPJ', '195R15C', '95D31L', 1, 'Ready', 12400, 'Route LN-Lumut-01'),
-    ('WA8956C', 360, '7002841-710588-020830', '9711', 23.00, 103.00, 'JB01', 'JB', 'J21200', 'Isuzu', '5/6/2025', 'Mighty Slice', 2013, 'NKR55UEET-B', '4JB11A6575', 'JAANKR55EC7104800', '6/2/2014', 'Small Truck', 2771.00, 'JPJ', '700 x 16', 'N70Z', 13, 'Ready', 241900, 'Route JB-Skudai-01');
-GO
-
-PRINT 'Seeding initial Drivers...';
-INSERT INTO dbo.Drivers (
-    EmployeeId, [No], LoginId, [Password], [Name], Designation, Depot, DepotName, LicenseType, Phone, DateCreated, [Status], AvatarUrl
-) VALUES
-    ('SF7620', 1, '7620', 'password', N'AZIMUL AMRI BIN CHE SHA''ARI', 'SALESMAN', 'BL', 'BALAKONG', 'GDL / Class E Heavy', '+60 12-384 7620', '17/1/2026', 'A', 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=120&auto=format&fit=crop&q=80'),
-    ('SF7662', 2, '7662', 'password', N'MOHAD NIZAI BIN MOHAD ZAINI', 'SALESMAN', 'BL', 'BALAKONG', 'GDL / Class D & E', '+60 13-912 7662', '12/2/2026', 'A', 'https://images.unsplash.com/photo-1570295999919-56ceb5ecca61?w=120&auto=format&fit=crop&q=80'),
-    ('SF7678', 3, '7678', 'password', N'KHAIRIL HAZWAN BIN SAFRI', 'SALESMAN', 'BL', 'BALAKONG', 'GDL Rigid Heavy', '+60 17-482 7678', '24/2/2026', 'A', 'https://images.unsplash.com/photo-1527980965255-d3b416303d12?w=120&auto=format&fit=crop&q=80'),
-    ('SF7684', 4, '7684', 'password', N'AMIRUL ISWAN BIN RADZALI', 'SALESMAN', 'BL', 'BALAKONG', 'GDL / Class E', '+60 11-239 7684', '3/3/2026', 'A', 'https://images.unsplash.com/photo-1580489944761-15a19d654956?w=120&auto=format&fit=crop&q=80'),
-    ('SNS5519', 5, '5519A', 'password', N'ABDUL AZIM BIN ABDUL WAHID', 'SPV', 'BL', 'BALAKONG', 'Lead Supervisor / Class E', '+60 19-382 5519', '3/4/2026', 'A', 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=120&auto=format&fit=crop&q=80'),
-    ('SNS4573A', 6, '4573A', 'password', N'FADIRULHANIFAHERMANUDDIN BIN ANUAR', 'SPV', 'BL', 'BALAKONG', 'Supervisor GDL', '+60 12-887 4573', '3/4/2026', 'A', 'https://images.unsplash.com/photo-1628157582853-a796fa650a6a?w=120&auto=format&fit=crop&q=80'),
-    ('SF7714', 7, '7714', 'password', N'WAN HASIMI BIN WAN IDRIS', 'SALESMAN', 'BL', 'BALAKONG', 'GDL / Class E Heavy', '+60 13-332 7714', '1/4/2026', 'A', 'https://images.unsplash.com/photo-1500648767791-00dcc994a43e?w=120&auto=format&fit=crop&q=80'),
-    ('SKD6230A', 10, '6230A', 'password', N'Wan Nor Ammar Aniq Bin Wan Mohd Nor', 'SPV', 'BL', 'BALAKONG', 'Field Supervisor GDL', '+60 14-551 6230', '20/4/2026', 'A', 'https://images.unsplash.com/photo-1472099645785-5658abf4ff4e?w=120&auto=format&fit=crop&q=80'),
-    ('SF7795', 19, '7795', 'password', N'CHOONG KAH KEAT', 'SALESMAN', 'BL', 'BALAKONG', 'GDL Rigid', '+60 16-229 7795', '4/5/2026', 'A', 'https://images.unsplash.com/photo-1519085360753-af0119f7cbe7?w=120&auto=format&fit=crop&q=80'),
-    ('SF7967', 26, '7967', 'password', N'ABDUL MUHAYMIN BIN JAMIT', 'SALESMAN', 'BL', 'BALAKONG', 'GDL / Class E Heavy', '+60 19-445 7967', '6/8/2026', 'A', 'https://images.unsplash.com/photo-1506794778202-cad84cf45f1d?w=120&auto=format&fit=crop&q=80'),
-    ('KL8801', 27, '8801', 'password', N'AHMAD FAIZAL BIN HASSAN', 'DRIVER', 'KL', 'KUALA LUMPUR', 'GDL Heavy / Class E', '+60 12-901 8801', '10/1/2026', 'A', 'https://images.unsplash.com/photo-1544005313-94ddf0286df2?w=120&auto=format&fit=crop&q=80'),
-    ('KJ8802', 28, '8802', 'password', N'SURESH A/L RAMASAMY', 'DRIVER', 'KJ', 'KELANA JAYA', 'GDL Heavy', '+60 17-334 8802', '15/1/2026', 'A', 'https://images.unsplash.com/photo-1500648767791-00dcc994a43e?w=120&auto=format&fit=crop&q=80');
-GO
 
 PRINT 'Seeding SystemSettings...';
 IF NOT EXISTS (SELECT 1 FROM dbo.SystemSettings WHERE SettingKey = 'PublicBaseUrl')
@@ -288,7 +257,7 @@ GO
 -- 4. VERIFICATION QUERY (执行完成后返回各表行数统计)
 -- ============================================================================
 PRINT '==================================================';
-PRINT 'FleetInspectionDB Database Recreated & Initialized Successfully!';
+PRINT 'FleetInspectionDB created successfully!';
 PRINT '==================================================';
 
 SELECT 'Vehicles' AS TableName, COUNT(*) AS TotalCount FROM dbo.Vehicles
@@ -304,4 +273,7 @@ UNION ALL
 SELECT 'AuditLogs', COUNT(*) FROM dbo.AuditLogs
 UNION ALL
 SELECT 'SystemSettings', COUNT(*) FROM dbo.SystemSettings;
+GO
+
+SET NOEXEC OFF;
 GO

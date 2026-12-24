@@ -1,44 +1,25 @@
+import type { Position } from './position';
+
 export interface WatermarkMeta {
   vehicleNo: string;
   driverName: string;
   driverId: string;
   itemTitle: string;
   customNote?: string;
-  gps?: {
-    lat: number;
-    lng: number;
-    accuracy?: number;
-    address?: string;
-  };
+  gps?: Position | null;
 }
 
-/**
- * Fast, direct GPS coordinates retrieval with no external reverse geocoding delays.
- */
-export async function getCurrentGps(): Promise<{ lat: number; lng: number; accuracy: number; address?: string }> {
+/** Where the phone is, or null when it does not say (not allowed, no signal, page not on https). */
+export function getCurrentGps(): Promise<Position | null> {
   return new Promise((resolve) => {
-    const handleSuccess = (lat: number, lng: number, accuracy: number) => {
-      const coordStr = `GPS: ${lat.toFixed(5)}°N, ${lng.toFixed(5)}°E (±${accuracy}m)`;
-      resolve({ lat, lng, accuracy, address: coordStr });
-    };
-
-    if (typeof navigator === 'undefined' || !navigator.geolocation) {
-      handleSuccess(3.0319, 101.7482, 15);
-      return;
-    }
-
+    if (typeof navigator === 'undefined' || !navigator.geolocation) return resolve(null);
     navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        handleSuccess(
-          Number(pos.coords.latitude.toFixed(6)),
-          Number(pos.coords.longitude.toFixed(6)),
-          Math.round(pos.coords.accuracy || 10)
-        );
-      },
-      (_err) => {
-        // Fallback default coordinates (Logistics Depot Hub)
-        handleSuccess(3.0319, 101.7482, 20);
-      },
+      ({ coords }) => resolve({
+        lat: Number(coords.latitude.toFixed(6)),
+        lng: Number(coords.longitude.toFixed(6)),
+        accuracy: Math.round(coords.accuracy || 10),
+      }),
+      () => resolve(null),
       { enableHighAccuracy: true, timeout: 5000, maximumAge: 10000 }
     );
   });
@@ -100,9 +81,9 @@ export async function applyWatermarkToImage(
         hourCycle: 'h23',
       });
 
-      const lat = meta.gps?.lat ?? 3.0319;
-      const lng = meta.gps?.lng ?? 101.7482;
-      const acc = meta.gps?.accuracy ? `±${meta.gps.accuracy}m` : 'High Precision';
+      const gps = meta.gps
+        ? `${meta.gps.lat.toFixed(5)}°N, ${meta.gps.lng.toFixed(5)}°E${meta.gps.accuracy ? ` (±${meta.gps.accuracy}m)` : ''}`
+        : 'not available';
 
       ctx.shadowColor = 'rgba(0,0,0,0.85)';
       ctx.shadowBlur = 3;
@@ -112,10 +93,10 @@ export async function applyWatermarkToImage(
       ctx.fillStyle = '#FFFFFF';
       ctx.fillText(`VEHICLE: ${meta.vehicleNo}  •  ${meta.itemTitle}`, 26, targetHeight - bannerHeight + 24);
 
-      // Row 2: GPS Coordinate Readout (Clean Lat/Long)
+      // Row 2: where the phone was
       ctx.font = 'bold 13px monospace';
       ctx.fillStyle = '#38BDF8';
-      ctx.fillText(`GPS: ${lat.toFixed(5)}°N, ${lng.toFixed(5)}°E (${acc})`, 26, targetHeight - bannerHeight + 46);
+      ctx.fillText(`GPS: ${gps}`, 26, targetHeight - bannerHeight + 46);
 
       // Row 3: Live Inspection Date/Time & Inspector Driver
       ctx.font = 'bold 12px monospace';

@@ -102,7 +102,7 @@ function ReportModal({ onClose, onDone }: { onClose: () => void; onDone: () => v
       footer={<><Btn kind="secondary" onClick={onClose}>Cancel</Btn><Btn busy={busy} disabled={!plate || !item} onClick={() => run(async () => { await mApi.reportIssue({ plate, item, note }); onDone(); })}>Save</Btn></>}>
       <div className="space-y-3">
         {error && <Notice>{error}</Notice>}
-        <Field label="Lorry"><input value={plate} onChange={(e) => setPlate(e.target.value.toUpperCase())} className={inputCls} placeholder="e.g. VFH2715" /></Field>
+        <Field label="Lorry"><input value={plate} onChange={(e) => setPlate(e.target.value.toUpperCase())} className={inputCls} placeholder="e.g. XAA1001" /></Field>
         <Field label="What is wrong"><input value={item} onChange={(e) => setItem(e.target.value)} className={inputCls} placeholder="e.g. Aircond not cold" /></Field>
         <Field label="Details"><textarea value={note} onChange={(e) => setNote(e.target.value)} rows={3} className={inputCls} /></Field>
       </div>

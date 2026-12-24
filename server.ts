@@ -1,34 +1,12 @@
+import './server/threadPool'; // has to stay the first import
 import 'dotenv/config';
 import express from 'express';
 import path from 'path';
 import fs from 'fs';
-import crypto from 'crypto';
 import {
   initStore,
-  saveStore,
   saveStoreSync,
-  getVehicles,
-  getVehicleByPlate,
-  updateVehicle,
-  createVehicle,
-  deleteVehicle,
-  regenerateVehicleQrToken,
-  bulkImportVehicles,
-  getDrivers,
-  getDriverByLogin,
-  verifyDriverLogin,
-  updateDriver,
-  createDriver,
-  deleteDriver,
-  bulkImportDrivers,
-  unlockDriver,
   verifyAdminLogin,
-  getDriverDailyInspection,
-  getDriverDailyInspections,
-  getDriverInspectionStatus,
-  getVehicleDailyInspection,
-  getInspections,
-  addInspection,
   getAuditLogs,
   getFleetStats,
   savePhotoToDisk,
@@ -36,8 +14,6 @@ import {
   getDriverCsvTemplate,
   getInspectionCsvTemplate,
   getGoogleFormCsvTemplate,
-  bulkImportInspections,
-  clearAllInspections,
   clearAllFleetData,
   clearAllVehicles,
   clearAllDrivers,
@@ -49,45 +25,17 @@ import {
   getDatabaseStatus,
   getExecutiveAnalytics,
   seedHistoricalInspections,
-  updateInspectionPhotoQa,
-  getDriverQaPatternReport,
-  getUninspectedDriversReport,
-  seedSampleDriverQaAudits,
-  getRegions,
-  createRegion,
-  updateRegion,
-  deleteRegion,
-  getDepots,
-  createDepot,
-  updateDepot,
-  deleteDepot,
-  getRoutes,
-  createRoute,
-  updateRoute,
-  deleteRoute,
-  syncRoutes,
-  getRbacRoles,
-  createRbacRole,
-  updateRbacRole,
-  deleteRbacRole,
-  getRbacUsers,
-  createRbacUser,
-  updateRbacUser,
-  deleteRbacUser,
 } from './server/storage';
-import { ADMIN_FEATURES } from './src/types';
-import {
-  initBackupService,
-  getBackupStatus,
-  performDailyBackup,
-  getBackupRootDir,
-  restoreFromBackupZip,
-} from './server/backupService';
+import { initBackupService } from './server/backupService';
 import { logger } from './server/logger';
 import { klDate } from './src/lib/klTime';
-import { passwordForStorage, safeEqual } from './server/passwordHash';
 import { demoOnly } from './server/http/demoOnly';
 import { clientIpOf } from './server/http/clientIp';
+import { timeRequest } from './server/http/requestTiming';
+import { registerUploads } from './server/http/uploads';
+import { WebFiles } from './server/http/webFiles';
+import { startPhotoInboxCleaning } from './server/photoInbox';
+import { startPerfWatch } from './server/perfWatch';
 import { requestContext } from './server/requestContext';
 
 // Process resilience: catch unhandled exceptions to prevent container crash
@@ -101,14 +49,14 @@ process.on('unhandledRejection', (reason) => {
 import {
   authRateLimiter,
   photoUploadLimiter,
-  backupHeavyLimiter,
   generalApiLimiter,
   tryGetAuthUser,
   requireAuth,
   requireAdmin,
+  requireAnyPermission,
+  requirePermission,
   requireSecurityPassword,
   signToken,
-  type AuthTokenPayload,
 } from './server/http/security';
 import { registerOperationsRoutes } from './server/routes/operations';
 import { registerRbacRoutes } from './server/routes/rbac';
@@ -121,7 +69,7 @@ import { getClientVersion } from './server/http/version';
 import { registerVehicleRoutes } from './server/routes/vehicles';
 import { registerDriverRoutes } from './server/routes/drivers';
 import { registerInspectionRoutes } from './server/routes/inspections';
-import { UPLOADS_DIR } from './server/paths';
+import { registerDailyCheckRoutes } from './server/routes/dailyCheck';
 import { registerMaintenanceRoutes } from './server/routes/maintenance';
 import { registerTruckStatusRoutes } from './server/routes/truckStatus';
 import { registerPreviewRoutes } from './server/routes/preview';
@@ -170,6 +118,8 @@ export async function buildApp() {
     initBackupService();
     // Daily missing-inspection emails (Malaysia time scheduler)
     initEmailReports();
+    startPhotoInboxCleaning();
+    startPerfWatch();
   }
 
   const app = express();
@@ -181,23 +131,20 @@ export async function buildApp() {
 
   // Request logger middleware: logs every HTTP request with response time, IP, and status
   app.use((req, res, next) => {
-    const start = Date.now();
+    const timing = timeRequest(req, res);
     const clientIp = clientIpOf(req);
-
-    res.on('finish', () => {
-      const duration = Date.now() - start;
+    const log = (status: number, extra?: string) => {
       // Skip logging static bundle files in dev to avoid noise
-      if (
-        req.url.startsWith('/@vite') ||
-        req.url.startsWith('/@fs') ||
-        req.url.startsWith('/src/') ||
-        req.url.startsWith('/node_modules')
-      ) {
-        return;
-      }
+      if (/^\/(@vite|@fs|src\/|node_modules)/.test(req.url)) return;
       // Secrets in a link (QR code, download link) do not belong in the log
-      const shownUrl = (req.originalUrl || req.url).replace(/([?&](?:token|qrToken|t)=)[^&]+/gi, '$1***');
-      logger.http(req.method, shownUrl, res.statusCode, duration, clientIp);
+      const shownUrl = (req.originalUrl || req.url).replace(/([?&](?:token|qrToken|t|authToken)=)[^&]+/gi, '$1***');
+      logger.http(req.method, shownUrl, status, timing(), clientIp, extra);
+    };
+
+    res.on('finish', () => log(res.statusCode));
+    res.on('close', () => {
+      // Someone who waited and then gave up; without this line the log would never show it
+      if (!res.writableFinished && timing().total > 1000) log(499, 'the phone or browser closed the connection');
     });
 
     next();
@@ -232,28 +179,23 @@ export async function buildApp() {
     app.use(compMiddleware);
   }
 
-  // JSON & URL-encoded payload parsers for base64 camera image uploads
-  // Large limit only where base64 photos / bulk imports are expected; tiny for unauthenticated login.
+  // Apply general API limiter to all /api routes (before anything of the request is read)
+  app.use('/api', generalApiLimiter);
+
+  // JSON & URL-encoded payload parsers. The large limit is only for base64 photos and bulk
+  // imports, and only for someone who is signed in; everybody else can send a small form.
   const jsonTiny = express.json({ limit: '100kb' });
   const jsonDefault = express.json({ limit: '10mb' });
   const jsonLarge = express.json({ limit: '100mb' });
   const LARGE_BODY_PATHS = /^\/api\/(inspections|upload-photo|vehicles\/bulk|drivers\/bulk|backup\/restore)(\/|\?|$)/;
   const LOGIN_PATHS = /^\/api\/(admin|drivers)\/login(\?|$)/;
   app.use((req, res, next) => {
-    const url = req.url;
-    if (LOGIN_PATHS.test(url)) return jsonTiny(req, res, next);
-    if (LARGE_BODY_PATHS.test(url)) return jsonLarge(req, res, next);
-    return jsonDefault(req, res, next);
+    if (LOGIN_PATHS.test(req.url)) return jsonTiny(req, res, next);
+    const isLarge = LARGE_BODY_PATHS.test(req.url);
+    if (!tryGetAuthUser(req)) return isLarge ? requireAuth(req, res, next) : jsonTiny(req, res, next);
+    return (isLarge ? jsonLarge : jsonDefault)(req, res, next);
   });
-  app.use(express.urlencoded({ extended: true, limit: '10mb' }));
-
-  // Raw binary body parser for direct backup ZIP archive uploads (up to 300MB)
-  app.use(
-    express.raw({
-      type: ['application/zip', 'application/x-zip-compressed', 'application/octet-stream'],
-      limit: '300mb',
-    })
-  );
+  app.use(express.urlencoded({ extended: true, limit: '100kb' }));
 
   // Static sample-photos directory for official inspection guidelines
   const samplePhotosDir = path.join(process.cwd(), 'public', 'sample-photos');
@@ -272,212 +214,7 @@ export async function buildApp() {
   );
   // User manual screenshots (public/manual), shown in the User Manual tab
   app.use('/manual', express.static(path.join(process.cwd(), 'public', 'manual'), { maxAge: '1d', etag: true, fallthrough: false }));
-  // Static uploads directory with caching headers to eliminate redundant image re-downloads
-  const uploadsDir = UPLOADS_DIR;
-  if (!fs.existsSync(uploadsDir)) {
-    try {
-      fs.mkdirSync(uploadsDir, { recursive: true });
-    } catch {}
-  }
-  app.use(
-    '/uploads',
-    express.static(uploadsDir, {
-      maxAge: '7d',
-      etag: true,
-      lastModified: true,
-    })
-  );
-
-  // Smart photo resolver & fallback for /uploads:
-  // If static file was not found directly in uploads/ (e.g. after database restore, slight naming variation, or pruned from active DB):
-  // Search the backup archives (getBackupRootDir()) and uploads directory variations, auto-repair uploads/ on disk, and serve the image!
-  app.use('/uploads', (req, res, next) => {
-    try {
-      const decodedPath = decodeURIComponent(req.path).replace(/\\/g, '/').replace(/^\/+/, '');
-      if (!decodedPath || !/\.(jpe?g|png|webp|gif|svg)$/i.test(decodedPath)) {
-        return next();
-      }
-      // Reject path traversal attempts outright
-      if (decodedPath.split('/').some((seg) => seg === '..' || seg === '.') || decodedPath.includes('\0')) {
-        return res.status(400).end();
-      }
-
-      // 1. Direct check in uploadsDir (handles potential Windows/Linux path separator issues)
-      const directPath = path.join(uploadsDir, ...decodedPath.split('/'));
-      if (fs.existsSync(directPath) && fs.statSync(directPath).isFile()) {
-        res.setHeader('Content-Type', 'image/jpeg');
-        res.setHeader('Cache-Control', 'public, max-age=86400');
-        return res.sendFile(directPath);
-      }
-
-      const rootBackupDir = getBackupRootDir();
-      const pathSegments = decodedPath.split('/').filter(Boolean);
-      // Example path: "2026-10-09/VFH2715/01_Tires_Wheels.jpg"
-      // segments: ["2026-10-09", "VFH2715", "01_Tires_Wheels.jpg"]
-      let targetDate = '';
-      let targetPlate = '';
-      const targetFilename = pathSegments[pathSegments.length - 1];
-
-      for (const seg of pathSegments) {
-        if (/^\d{4}-\d{2}-\d{2}$/.test(seg)) {
-          targetDate = seg;
-        } else if (seg !== targetFilename && !targetPlate) {
-          targetPlate = seg.toUpperCase().replace(/[^A-Z0-9_-]/g, '_');
-        }
-      }
-
-      // Candidate paths to search across rootBackupDir and uploadsDir
-      const candidatePaths: string[] = [];
-
-      if (targetDate) {
-        const dayFolder = path.join(rootBackupDir, `backup_${targetDate}`);
-        if (targetPlate) {
-          candidatePaths.push(
-            path.join(dayFolder, 'upload', targetDate, targetPlate, targetFilename),
-            path.join(dayFolder, 'photos', targetPlate, targetFilename),
-            path.join(dayFolder, targetPlate, targetFilename),
-            path.join(uploadsDir, targetDate, targetPlate, targetFilename)
-          );
-        }
-        candidatePaths.push(
-          path.join(dayFolder, 'upload', targetDate, targetFilename),
-          path.join(dayFolder, 'photos', targetFilename),
-          path.join(dayFolder, targetFilename)
-        );
-      }
-
-      // Check candidate paths first
-      for (const cp of candidatePaths) {
-        if (fs.existsSync(cp) && fs.statSync(cp).isFile()) {
-          try {
-            const destPath = path.join(uploadsDir, ...decodedPath.split('/'));
-            fs.mkdirSync(path.dirname(destPath), { recursive: true });
-            if (!fs.existsSync(destPath)) {
-              fs.copyFileSync(cp, destPath);
-            }
-          } catch {}
-          res.setHeader('Content-Type', 'image/jpeg');
-          res.setHeader('Cache-Control', 'public, max-age=86400');
-          return res.sendFile(cp);
-        }
-      }
-
-      // Check for code prefix variations in the plate directory
-      // (e.g. searching for 01_Tires_Wheels.jpg when file is 01_Tires_Wheels_Slot1_Front_Left.jpg)
-      const codeMatch = targetFilename.match(/^(\d{2})_/);
-      const codePrefix = codeMatch ? codeMatch[1] : '';
-
-      const isRadReq = targetFilename.toLowerCase().includes('radiator') || targetFilename.toLowerCase().includes('coolant') || codePrefix === '05' || codePrefix === '03';
-      const isDieselReq = targetFilename.toLowerCase().includes('diesel') || targetFilename.toLowerCase().includes('fuel') || targetFilename.toLowerCase().includes('cap') || codePrefix === '09' || codePrefix === '07' || codePrefix === '04';
-
-      const searchInFolder = (dir: string): string | null => {
-        if (!fs.existsSync(dir)) return null;
-        try {
-          const files = fs.readdirSync(dir);
-          // Exact filename case-insensitive match
-          const exactCi = files.find(f => f.toLowerCase() === targetFilename.toLowerCase());
-          if (exactCi) return path.join(dir, exactCi);
-
-          // If codePrefix exists, match files starting with that code prefix
-          if (codePrefix) {
-            const prefixMatch = files.find(f => f.startsWith(`${codePrefix}_`));
-            if (prefixMatch) return path.join(dir, prefixMatch);
-          }
-
-          // Keyword fallbacks for Checkpoint 5 (Radiator) and Checkpoint 9 (Diesel Cap)
-          if (isRadReq) {
-            const radMatch = files.find(f => {
-              const lower = f.toLowerCase();
-              return lower.includes('radiator') || lower.includes('coolant') || f.startsWith('05_') || f.startsWith('03_');
-            });
-            if (radMatch) return path.join(dir, radMatch);
-          }
-
-          if (isDieselReq) {
-            const dieselMatch = files.find(f => {
-              const lower = f.toLowerCase();
-              return lower.includes('diesel') || lower.includes('fuel') || lower.includes('cap') || f.startsWith('09_') || f.startsWith('07_') || f.startsWith('04_');
-            });
-            if (dieselMatch) return path.join(dir, dieselMatch);
-          }
-        } catch {}
-        return null;
-      };
-
-      if (targetDate && targetPlate) {
-        const dayFolder = path.join(rootBackupDir, `backup_${targetDate}`);
-        const foldersToSearch = [
-          path.join(uploadsDir, targetDate, targetPlate),
-          path.join(dayFolder, 'upload', targetDate, targetPlate),
-          path.join(dayFolder, 'photos', targetPlate),
-          path.join(dayFolder, targetPlate),
-        ];
-        for (const dir of foldersToSearch) {
-          const found = searchInFolder(dir);
-          if (found && fs.statSync(found).isFile()) {
-            try {
-              const destPath = path.join(uploadsDir, ...decodedPath.split('/'));
-              fs.mkdirSync(path.dirname(destPath), { recursive: true });
-              if (!fs.existsSync(destPath)) {
-                fs.copyFileSync(found, destPath);
-              }
-            } catch {}
-            res.setHeader('Content-Type', 'image/jpeg');
-            res.setHeader('Cache-Control', 'public, max-age=86400');
-            return res.sendFile(found);
-          }
-        }
-      }
-
-      // Recursive search inside targetDate backup by filename or prefix
-      const searchRecursive = (dir: string, maxDepth = 4): string | null => {
-        if (!fs.existsSync(dir) || maxDepth <= 0) return null;
-        try {
-          const entries = fs.readdirSync(dir, { withFileTypes: true });
-          for (const entry of entries) {
-            const full = path.join(dir, entry.name);
-            if (entry.isFile()) {
-              if (entry.name.toLowerCase() === targetFilename.toLowerCase()) {
-                return full;
-              }
-              if (codePrefix && targetPlate && full.toUpperCase().includes(targetPlate) && entry.name.startsWith(`${codePrefix}_`)) {
-                return full;
-              }
-            } else if (entry.isDirectory()) {
-              const resFile = searchRecursive(full, maxDepth - 1);
-              if (resFile) return resFile;
-            }
-          }
-        } catch {}
-        return null;
-      };
-
-      if (targetDate) {
-        const dayFolder = path.join(rootBackupDir, `backup_${targetDate}`);
-        const found = searchRecursive(dayFolder);
-        if (found) {
-          try {
-            const destPath = path.join(uploadsDir, ...decodedPath.split('/'));
-            fs.mkdirSync(path.dirname(destPath), { recursive: true });
-            if (!fs.existsSync(destPath)) {
-              fs.copyFileSync(found, destPath);
-            }
-          } catch {}
-          res.setHeader('Content-Type', 'image/jpeg');
-          res.setHeader('Cache-Control', 'public, max-age=86400');
-          return res.sendFile(found);
-        }
-      }
-
-      return next();
-    } catch (err) {
-      console.warn('[Uploads Resolver Warning]', err);
-      return next();
-    }
-  });
-
-  // Apply general API limiter to all /api routes
-  app.use('/api', generalApiLimiter);
+  registerUploads(app);
 
   // --- API Endpoints ---
 
@@ -488,30 +225,24 @@ export async function buildApp() {
   });
 
   app.get('/api/health', (req, res) => {
+    const basics = { status: 'ok', time: new Date().toISOString(), uptimeSeconds: Math.floor(process.uptime()) };
+    if (tryGetAuthUser(req)?.role !== 'admin') return res.json(basics);
     const mem = process.memoryUsage();
+    const mb = (bytes: number) => Math.round(bytes / 1024 / 1024);
     res.json({
-      status: 'ok',
-      time: new Date().toISOString(),
-      uptimeSeconds: Math.floor(process.uptime()),
-      pid: process.pid,
+      ...basics,
       nodeVersion: process.version,
-      platform: process.platform,
-      memoryMb: {
-        rss: Math.round(mem.rss / 1024 / 1024),
-        heapTotal: Math.round(mem.heapTotal / 1024 / 1024),
-        heapUsed: Math.round(mem.heapUsed / 1024 / 1024),
-      },
-      system: 'Fleet Pre-Trip Inspection Engine',
+      memoryMb: { rss: mb(mem.rss), heapTotal: mb(mem.heapTotal), heapUsed: mb(mem.heapUsed) },
     });
   });
 
   // Database Connection Status (MSSQL SSMS vs JSON)
-  app.get('/api/database/status', requireAdmin, (req, res) => {
+  app.get('/api/database/status', requireAnyPermission('backup', 'logs'), (req, res) => {
     res.json(getDatabaseStatus());
   });
 
   // System Logs Viewer endpoint (in-memory circular buffer with level filtering)
-  app.get('/api/system/logs', requireAdmin, (req, res) => {
+  app.get('/api/system/logs', requirePermission('logs'), (req, res) => {
     try {
       const limit = parseInt(req.query.limit as string) || 150;
       const level = req.query.level as any;
@@ -524,7 +255,7 @@ export async function buildApp() {
   });
 
   // System Logs File Download endpoint (foms.log or error.log)
-  app.get('/api/system/logs/download', requireAdmin, (req, res) => {
+  app.get('/api/system/logs/download', requirePermission('logs'), (req, res) => {
     try {
       const type = (req.query.type === 'error' ? 'error' : 'app') as 'app' | 'error';
       const filePath = logger.getLogFilePath(type);
@@ -561,39 +292,10 @@ export async function buildApp() {
     }
   });
 
-  // Check driver daily inspection status (limit set per position)
-  app.get('/api/drivers/daily-check/:driverId', (req, res) => {
-    try {
-      const status = getDriverInspectionStatus(req.params.driverId);
-      res.json({
-        success: true,
-        hasInspectedToday: status.hasReachedLimit,
-        hasReachedLimit: status.hasReachedLimit,
-        inspectionCount: status.currentCount,
-        maxAllowed: status.maxAllowed,
-        isSupervisor: status.isSupervisor,
-        canRecheck: status.canRecheck,
-        designation: status.designation,
-        inspection: status.latestInspection,
-        inspections: status.inspections,
-      });
-    } catch (err: any) {
-      res.status(500).json({ success: false, error: err.message });
-    }
-  });
-
-  // Check vehicle daily inspection status (Enforces 1 inspection per truck per day)
-  app.get('/api/vehicles/daily-check/:plate', (req, res) => {
-    try {
-      const existing = getVehicleDailyInspection(req.params.plate);
-      res.json({ success: true, hasInspectedToday: !!existing, inspection: existing });
-    } catch (err: any) {
-      res.status(500).json({ success: false, error: err.message });
-    }
-  });
+  registerDailyCheckRoutes(app);
 
   // Fleet overview statistics with real-time completion filtering
-  app.get('/api/stats', requireAuth, (req, res) => {
+  app.get('/api/stats', requireAdmin, (req, res) => {
     try {
       const { branch, date, route, category, truckCategory, tonnage } = req.query;
       const stats = getFleetStats({
@@ -610,7 +312,7 @@ export async function buildApp() {
   });
 
   // Executive Compliance & Fleet Analytics
-  app.get('/api/analytics', requireAdmin, (req, res) => {
+  app.get('/api/analytics', requirePermission('analytics'), (req, res) => {
     try {
       const { timeframe, branch, truckCategory, dateFrom, dateTo } = req.query;
       const analytics = getExecutiveAnalytics({
@@ -627,7 +329,7 @@ export async function buildApp() {
   });
 
   // Seed / Refresh demo historical inspection records for executive analytics
-  app.post('/api/analytics/seed-demo', requireAdmin, demoOnly, (req, res) => {
+  app.post('/api/analytics/seed-demo', requirePermission('analytics'), demoOnly, (req, res) => {
     try {
       const daysBack = Number(req.body?.daysBack) || 30;
       const result = seedHistoricalInspections(daysBack);
@@ -651,11 +353,12 @@ export async function buildApp() {
   registerTruckStatusRoutes(app);
   registerTrackingRoutes(app);
   if (SERVERLESS) registerPreviewRoutes(app);
+  else app.get('/api/preview/info', (_req, res) => { res.json({ success: true, preview: false }); });
 
   // Wipe entire fleet database (Admin & Master Password protected)
-  app.post('/api/storage/clear-all', requireAdmin, requireSecurityPassword, (req, res) => {
+  app.post('/api/storage/clear-all', requirePermission('bulk'), requireSecurityPassword, async (req, res) => {
     try {
-      const result = clearAllFleetData();
+      const result = await clearAllFleetData();
       res.json(result);
     } catch (err: any) {
       res.status(500).json({ success: false, error: err.message });
@@ -663,9 +366,9 @@ export async function buildApp() {
   });
 
   // Clear all vehicles (Admin & Master Password protected)
-  app.post('/api/vehicles/clear-all', requireAdmin, requireSecurityPassword, (req, res) => {
+  app.post('/api/vehicles/clear-all', requirePermission('bulk'), requireSecurityPassword, async (req, res) => {
     try {
-      const result = clearAllVehicles();
+      const result = await clearAllVehicles();
       res.json(result);
     } catch (err: any) {
       res.status(500).json({ success: false, error: err.message });
@@ -673,9 +376,9 @@ export async function buildApp() {
   });
 
   // Clear all drivers (Admin & Master Password protected)
-  app.post('/api/drivers/clear-all', requireAdmin, requireSecurityPassword, (req, res) => {
+  app.post('/api/drivers/clear-all', requirePermission('bulk'), requireSecurityPassword, async (req, res) => {
     try {
-      const result = clearAllDrivers();
+      const result = await clearAllDrivers();
       res.json(result);
     } catch (err: any) {
       res.status(500).json({ success: false, error: err.message });
@@ -683,7 +386,7 @@ export async function buildApp() {
   });
 
   // Purge all demo seed data (Admin protected)
-  app.post('/api/storage/purge-demo', requireAdmin, demoOnly, (req, res) => {
+  app.post('/api/storage/purge-demo', requirePermission('analytics'), demoOnly, (req, res) => {
     try {
       const result = purgeAllDemoData();
       res.json(result);
@@ -693,7 +396,7 @@ export async function buildApp() {
   });
 
   // Get demo seed data status
-  app.get('/api/storage/demo-status', requireAdmin, (req, res) => {
+  app.get('/api/storage/demo-status', requirePermission('analytics'), (req, res) => {
     try {
       const status = getDemoStatus();
       res.json({ success: true, ...status });
@@ -703,7 +406,7 @@ export async function buildApp() {
   });
 
   // Upload Photo (Requires authentication, rate limiting & payload validation)
-  app.post('/api/upload-photo', requireAuth, photoUploadLimiter, (req, res) => {
+  app.post('/api/upload-photo', requireAuth, photoUploadLimiter, async (req, res) => {
     try {
       const { imageBase64, vehicleNo } = req.body;
       if (!imageBase64 || typeof imageBase64 !== 'string') {
@@ -718,7 +421,7 @@ export async function buildApp() {
         return res.status(400).json({ success: false, message: 'Invalid image format. Supported formats: JPEG, PNG, WEBP' });
       }
       // The server chooses the folder and the name
-      const fileUrl = savePhotoToDisk(imageBase64, { vehicleNo: String(vehicleNo || '') });
+      const fileUrl = await savePhotoToDisk(imageBase64, { vehicleNo: String(vehicleNo || '') });
       res.json({ success: true, url: fileUrl });
     } catch (err: any) {
       res.status(500).json({ success: false, error: err.message });
@@ -727,61 +430,35 @@ export async function buildApp() {
 
   // Reverse Geocoding API (OpenStreetMap Nominatim with in-memory caching)
   const reverseGeoCache = new Map<string, string>();
-  app.get('/api/reverse-geocode', async (req, res) => {
-    try {
-      const lat = parseFloat(req.query.lat as string);
-      const lng = parseFloat(req.query.lng as string);
-      if (isNaN(lat) || isNaN(lng)) {
-        return res.status(400).json({ success: false, message: 'Invalid lat/lng parameters' });
-      }
-
-      const key = `${lat.toFixed(4)},${lng.toFixed(4)}`;
-      if (reverseGeoCache.has(key)) {
-        return res.json({ success: true, address: reverseGeoCache.get(key) });
-      }
-
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 1200);
-      try {
-        const nominatimRes = await fetch(
-          `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lng}&zoom=18&addressdetails=1`,
-          {
-            headers: {
-              'User-Agent': 'FleetInspectionSystem/1.0 (fleet-audit-transport)',
-              'Accept-Language': 'en, ms',
-            },
-            signal: controller.signal,
-          }
-        );
-        clearTimeout(timeout);
-
-        if (nominatimRes.ok) {
-          const data: any = await nominatimRes.json();
-          const addr = data.address || {};
-          const parts = [
-            addr.industrial || addr.commercial || addr.road || addr.building,
-            addr.suburb || addr.neighbourhood || addr.city_district || addr.village,
-            addr.city || addr.town || addr.district || addr.county,
-            addr.state,
-          ].filter(Boolean);
-
-          const formatted = parts.length > 0 ? parts.join(', ') : data.display_name?.split(',').slice(0, 3).join(', ');
-          if (formatted) {
-            reverseGeoCache.set(key, formatted);
-            return res.json({ success: true, address: formatted });
-          }
-        }
-      } catch {
-        clearTimeout(timeout);
-      }
-
-      // Fast, non-blocking GPS coordinate fallback
-      const fallback = `GPS: ${lat.toFixed(4)}°N, ${lng.toFixed(4)}°E`;
-      reverseGeoCache.set(key, fallback);
-      res.json({ success: true, address: fallback });
-    } catch (err: any) {
-      res.json({ success: false, address: `GPS: ${req.query.lat}°N, ${req.query.lng}°E`, error: err.message });
+  app.get('/api/reverse-geocode', requireAuth, async (req, res) => {
+    const lat = parseFloat(req.query.lat as string);
+    const lng = parseFloat(req.query.lng as string);
+    if (!(Math.abs(lat) <= 90) || !(Math.abs(lng) <= 180)) {
+      return res.status(400).json({ success: false, message: 'Invalid lat/lng parameters' });
     }
+    const key = `${lat.toFixed(4)},${lng.toFixed(4)}`;
+    const known = reverseGeoCache.get(key);
+    if (known) return res.json({ success: true, address: known });
+    try {
+      const answer = await fetch(
+        `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lng}&zoom=18&addressdetails=1`,
+        { headers: { 'User-Agent': 'FOMS-Fleet/1.0', 'Accept-Language': 'en, ms' }, signal: AbortSignal.timeout(1200) }
+      );
+      const data: any = answer.ok ? await answer.json() : {};
+      const addr = data.address || {};
+      const formatted = [
+        addr.industrial || addr.commercial || addr.road || addr.building,
+        addr.suburb || addr.neighbourhood || addr.city_district || addr.village,
+        addr.city || addr.town || addr.district || addr.county,
+        addr.state,
+      ].filter(Boolean).join(', ') || data.display_name?.split(',').slice(0, 3).join(', ');
+      if (formatted) {
+        if (reverseGeoCache.size >= 5000) reverseGeoCache.clear();
+        reverseGeoCache.set(key, formatted);
+        return res.json({ success: true, address: formatted });
+      }
+    } catch { /* no internet, or too slow: the position itself is the answer (and is asked again next time) */ }
+    res.json({ success: true, address: `GPS: ${lat.toFixed(4)}°N, ${lng.toFixed(4)}°E` });
   });
 
   // Settings: Public Base URL (Admin only)
@@ -794,7 +471,7 @@ export async function buildApp() {
     }
   });
 
-  app.post('/api/settings/public-url', requireAdmin, requireSecurityPassword, (req, res) => {
+  app.post('/api/settings/public-url', requirePermission('qr'), requireSecurityPassword, (req, res) => {
     try {
       const { publicBaseUrl } = req.body;
       const updated = updateSettings({ publicBaseUrl });
@@ -807,9 +484,9 @@ export async function buildApp() {
   registerBackupRoutes(app);
 
   // Manual maintenance trigger: prune active DB inspections older than X days (Admin only)
-  app.post('/api/storage/prune-inspections', requireAdmin, (req, res) => {
+  app.post('/api/storage/prune-inspections', requirePermission('backup'), (req, res) => {
     try {
-      const maxDays = Number(req.body?.maxDays) || 45;
+      const maxDays = Math.max(1, Math.floor(Number(req.body?.maxDays)) || 45);
       const result = pruneOldInspections(maxDays);
       res.json({
         success: true,
@@ -823,7 +500,7 @@ export async function buildApp() {
   });
 
   // Audit Logs (Admin only)
-  app.get('/api/audit-logs', requireAdmin, (req, res) => {
+  app.get('/api/audit-logs', requirePermission('logs'), (req, res) => {
     try {
       const logs = getAuditLogs();
       res.json({ success: true, logs });
@@ -868,8 +545,12 @@ export async function buildApp() {
 
   // Global Express Error Middleware: catches any uncaught errors in API handlers and logs them cleanly
   app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
-    logger.error('EXPRESS', `Error in ${req.method} ${req.originalUrl || req.url}:`, err);
-    res.status(err.status || 500).json({
+    const status = Number(err.status) || 500;
+    // 4xx: the phone lost its connection while sending, or sent something too big. Not our error
+    if (status < 500) logger.warn('EXPRESS', `${req.method} ${req.path}: ${err.message}`);
+    else logger.error('EXPRESS', `Error in ${req.method} ${req.path}:`, err);
+    if (res.headersSent) return next(err);
+    res.status(status).json({
       success: false,
       error: err.message || 'Internal Server Error',
     });
@@ -911,26 +592,17 @@ async function startServer() {
       }
     });
   } else {
-    const distPath = path.join(process.cwd(), 'dist');
-    // dist also holds the built server (server.cjs and its source map): never hand those out
-    app.use((req, res, next) => (/^\/server\.cjs/i.test(req.path) ? res.status(404).end() : next()));
-    app.use(
-      express.static(distPath, {
-        setHeaders: (res, filePath) => {
-          // index.html must always be revalidated so a new deploy is picked up
-          if (filePath.endsWith('index.html')) res.setHeader('Cache-Control', 'no-cache');
-          // Built JS/CSS carry a content hash in their name: a new deploy gets new names, so
-          // phones may keep them for a year instead of asking again on every page open
-          else if (/[\\/]assets[\\/][^\\/]+-[A-Za-z0-9_-]{8,}\.(js|css)$/.test(filePath)) {
-            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
-          }
-        },
-      })
-    );
-    app.get('*', (req, res) => {
-      res.setHeader('Cache-Control', 'no-cache');
-      res.sendFile(path.join(distPath, 'index.html'));
-    });
+    const web = new WebFiles(path.join(process.cwd(), 'dist'));
+    if (!(await web.load())) logger.error('WEB', 'The web page has not been built. Run "npm run build".');
+    web.watch();
+    app.use(web.handler);
+    // Everything else that may be downloaded is in public/. The build folder itself is never
+    // opened up: it also holds the built server.
+    app.use(express.static(path.join(process.cwd(), 'public'), { index: false, maxAge: '1d' }));
+    // Browsers ask for this one by themselves, whatever the page says
+    app.get('/favicon.ico', (_req, res) => { res.setHeader('Cache-Control', 'public, max-age=604800'); res.status(204).end(); });
+    app.get(/^\/server\.cjs/i, (_req, res) => { res.status(404).end(); });
+    app.get('*', web.page);
   }
 
   const server = app.listen(PORT, '0.0.0.0', () => {

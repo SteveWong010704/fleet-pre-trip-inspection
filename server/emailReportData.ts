@@ -20,8 +20,8 @@ import type { InspectionRecord } from '../src/types';
 import type { BlockFilters, PeriodFilter, ScopeFilter } from '../src/lib/emailTemplateModel';
 import { buildReportScope, countsOn, isOffDay, isReportedDepot, type ReportScope } from '../src/lib/reportScope';
 import { getOffRoadLookup } from './truckStatusStore';
-import { getOperationWindow } from './operationWindowStore';
-import { klMinutesOfDay, operationPhase, type OperationPhase, type OperationWindow } from '../src/lib/operationWindow';
+import { getOperationHours } from './operationWindowStore';
+import { klMinutesOfDay, operationPhase, operationWindowFor, type OperationHours, type OperationPhase } from '../src/lib/operationWindow';
 import { routeOffRoad, type OffRoadStatus } from '../src/lib/truckStatusModel';
 import { addDays, dateRange, ddmmyyyy, dayOfWeek, WEEKDAY_NAMES } from './malaysiaTime';
 
@@ -465,7 +465,7 @@ export class ReportEngine {
   }
 
   /** Every inspection of the period with its time of day: Before / During / After operation */
-  inspectionTiming(period: ReportPeriod, set: DepotSet, filters?: BlockFilters, window: OperationWindow = getOperationWindow()): TimingRow[] {
+  inspectionTiming(period: ReportPeriod, set: DepotSet, filters?: BlockFilters, hours: OperationHours = getOperationHours()): TimingRow[] {
     const rows: TimingRow[] = [];
     const cats = filters?.truckCategories?.length ? new Set(filters.truckCategories.map((c) => c.toLowerCase())) : null;
     const routes = filters?.routes?.length ? new Set(filters.routes.map((r) => r.toUpperCase())) : null;
@@ -483,7 +483,7 @@ export class ReportEngine {
         rows.push({
           date,
           time: hhmm(klMinutesOfDay(insp.timestamp)),
-          operation: operationPhase(insp.timestamp, window),
+          operation: operationPhase(insp.timestamp, operationWindowFor(hours, route, this.scope.routeDepot.get(route) || depot, date)),
           depot,
           route,
           vehicleNo: insp.vehicleNo,

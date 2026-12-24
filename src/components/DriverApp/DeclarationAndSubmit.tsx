@@ -2,6 +2,10 @@
   import { Vehicle, Driver, InspectionCheckItem, InspectionPhoto, InspectionRecord } from '../../types';
   import { submitInspection } from '../../lib/api';
   import { getCurrentGps } from '../../lib/cameraWatermark';
+  import { SignInEnded, type PhotoUploads } from '../../lib/photoUploads';
+  import { sendInspection } from '../../lib/sendInspection';
+  import { fuelText, odometerHint, odometerText } from '../../lib/readings';
+  import { knownPosition, mapLink, NO_POSITION, positionText, type Position } from '../../lib/position';
   import type { ResolvedChecklist } from '../../lib/checklistModel';
   import {
     Gauge,
@@ -28,7 +32,12 @@
     /** Cards and wording from the Checklist Manager */
     checklist: ResolvedChecklist;
     photos: InspectionPhoto[];
+    /** Sends the photos while the driver goes on; the submit waits for the last ones */
+    uploads: PhotoUploads;
+    /** The same for every try, so a submit whose answer got lost is not stored twice */
+    submissionId: string;
     onInspectionCompleted: (record: InspectionRecord) => void;
+    onSignInEnded: () => void;
   }
 
   export const DeclarationAndSubmit: React.FC<DeclarationAndSubmitProps> = ({
@@ -37,32 +46,27 @@
     items,
     checklist,
     photos,
+    uploads,
+    submissionId,
     onInspectionCompleted,
+    onSignInEnded,
   }) => {
     const texts = checklist.texts;
     const metaOf = (id: string) => checklist.items.find((i) => i.id === id);
-    const [odometer, setOdometer] = useState<number>(vehicle.currentOdometer || 120000);
-    const [fuelLevel, setFuelLevel] = useState<number>(75);
+    // Both start empty: a value nobody read from the meter must not look like one
+    const [odometerInput, setOdometerInput] = useState<string>('');
+    const [fuelLevel, setFuelLevel] = useState<number | null>(null);
+    const odometer = odometerInput ? Number(odometerInput) : null;
+    const hint = odometerHint(odometer, vehicle.currentOdometer);
     const [healthDeclaration, setHealthDeclaration] = useState<boolean>(true);
     const [showDeclarationModal, setShowDeclarationModal] = useState<boolean>(false);
     const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+    const [progress, setProgress] = useState<string>('');
     const [submitError, setSubmitError] = useState<string>('');
-    const [locationInfo, setLocationInfo] = useState<{
-      lat: number;
-      lng: number;
-      accuracy?: number;
-      address?: string;
-    } | null>(photos[0]?.gps || null);
+    const [locationInfo, setLocationInfo] = useState<Position | null>(knownPosition(photos[0]?.gps) || null);
 
     useEffect(() => {
-      // If not already present from photos, fetch GPS coordinates and place name
-      if (!locationInfo?.address) {
-        getCurrentGps().then(gps => {
-          setLocationInfo(gps);
-        }).catch(err => {
-          console.warn('GPS load error in declaration:', err);
-        });
-      }
+      if (!locationInfo) getCurrentGps().then(setLocationInfo);
     }, []);
 
     const failItems = items.filter(i => i.status === 'Fail');
@@ -102,8 +106,8 @@
         return;
       }
 
-      if (odometer <= 0) {
-        setSubmitError('Please enter a valid odometer reading.');
+      if (odometer !== null && !(odometer > 0)) {
+        setSubmitError('The odometer reading is not a valid number. Correct it, or leave it empty.');
         return;
       }
 
@@ -120,13 +124,6 @@
         const defectSummary = hasDefects
           ? failItems.map(f => `${f.title}: ${f.defectNote}`).join('; ')
           : undefined;
-
-        const activeGps = locationInfo || photos[0]?.gps || {
-          lat: 3.0319,
-          lng: 101.7482,
-          accuracy: 15,
-          address: 'Balakong Logistics Depot, Selangor',
-        };
 
         const finalizedItems = items.map((it) => {
           let updated = { ...it };
@@ -149,7 +146,7 @@
           return updated;
         });
 
-        const record = await submitInspection({
+        const record = await sendInspection(photos, uploads, (named) => submitInspection({
           driverId: driver.employeeId || driver.loginId,
           driverName: driver.name,
           driverDesignation: driver.designation,
@@ -168,14 +165,10 @@
           checklistVersion: checklist.version,
           defectCount: failItems.length,
           defectSummary,
-          photos,
-          gpsLocation: {
-            lat: activeGps.lat,
-            lng: activeGps.lng,
-            accuracy: activeGps.accuracy,
-            address: activeGps.address || 'Verified Depot Location',
-          },
-        });
+          photos: named,
+          submissionId,
+          ...(locationInfo ? { gpsLocation: locationInfo } : {}),
+        }), setProgress);
 
         if (overallResult === 'Pass') {
           confetti({
@@ -187,15 +180,20 @@
 
         onInspectionCompleted(record);
       } catch (err: any) {
-        setSubmitError(err.message || 'Failed to submit inspection record to server.');
+        if (err instanceof SignInEnded) return onSignInEnded();
+        // The browser's own words for "no connection" mean nothing to a driver
+        const offline = err instanceof TypeError || err?.name === 'AbortError';
+        setSubmitError(offline
+          ? 'No connection. Your inspection and photos are kept on this phone. Move to a place with a better signal and tap Submit again.'
+          : err?.message || 'The inspection could not be saved. Please tap Submit again.');
       } finally {
         setIsSubmitting(false);
+        setProgress('');
       }
     };
 
-    const mapUrl = locationInfo
-      ? `https://www.google.com/maps/search/?api=1&query=${locationInfo.lat},${locationInfo.lng}`
-      : `https://www.google.com/maps/search/?api=1&query=3.0319,101.7482`;
+    const mapUrl = mapLink(locationInfo);
+    const sentPhotos = photos.filter((p) => p.uploadId).length;
 
     return (
       <div className="max-w-4xl mx-auto space-y-6">
@@ -208,30 +206,31 @@
                   <MapPin className="w-5 h-5" />
                 </div>
                 <div>
-                  <h3 className="font-bold text-base text-slate-900">Verified Inspection Location & Photos</h3>
-                  <p className="text-xs text-slate-500">Live GPS satellite coordinates & anti-tamper photo evidence</p>
+                  <h3 className="font-bold text-base text-slate-900">Inspection Location & Photos</h3>
+                  <p className="text-xs text-slate-500">Where the phone is, and the stamped photos</p>
                 </div>
               </div>
 
-              <a
-                href={mapUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-xs font-bold text-blue-600 hover:text-blue-800 flex items-center gap-1 bg-blue-50 hover:bg-blue-100/80 px-3 py-1.5 rounded-lg transition self-start sm:self-auto"
-              >
-                <ExternalLink className="w-3.5 h-3.5" />
-                <span>Open on Google Maps</span>
-              </a>
+              {mapUrl && (
+                <a
+                  href={mapUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-xs font-bold text-blue-600 hover:text-blue-800 flex items-center gap-1 bg-blue-50 hover:bg-blue-100/80 px-3 py-1.5 rounded-lg transition self-start sm:self-auto"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>Open on Google Maps</span>
+                </a>
+              )}
             </div>
 
             {/* Location details */}
             <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-1 text-xs">
               <div className="flex items-center gap-2">
                 <span className="font-bold text-slate-700 flex-shrink-0">Device GPS:</span>
-                <span className="font-extrabold text-blue-700 font-mono">
-                  {locationInfo
-                    ? `${locationInfo.lat.toFixed(5)}°N, ${locationInfo.lng.toFixed(5)}°E (±${locationInfo.accuracy || 12}m)`
-                    : 'GPS Captured on Photos'}
+                <span className={`font-mono ${locationInfo ? 'font-extrabold text-blue-700' : 'text-slate-500'}`}>
+                  {positionText(locationInfo) || NO_POSITION}
+                  {locationInfo?.accuracy ? ` (±${locationInfo.accuracy}m)` : ''}
                 </span>
               </div>
             </div>
@@ -243,8 +242,15 @@
                   <Camera className="w-4 h-4 text-blue-600" />
                   <span>Mandatory Inspection Photos ({photos.length})</span>
                 </span>
-                <span className="text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md">
-                  ✓ Watermark Verified
+                <span
+                  data-testid="photos-sent"
+                  className={`text-[11px] font-bold px-2 py-0.5 rounded-md border ${
+                    sentPhotos === photos.length
+                      ? 'text-emerald-700 bg-emerald-50 border-emerald-200'
+                      : 'text-amber-700 bg-amber-50 border-amber-200'
+                  }`}
+                >
+                  {sentPhotos === photos.length ? '✓ All sent' : `${sentPhotos} of ${photos.length} sent`}
                 </span>
               </div>
 
@@ -285,21 +291,23 @@
               {/* Odometer Input */}
               <div className="space-y-2">
                 <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider">
-                  Current Odometer Reading (KM) *
+                  Current Odometer Reading (KM)
                 </label>
                 <div className="relative">
                   <input
-                    type="number"
-                    min={1}
-                    value={odometer}
-                    onChange={(e) => setOdometer(Number(e.target.value))}
-                    className="w-full bg-slate-50 border border-slate-300 rounded-xl px-4 py-2.5 text-base font-mono font-bold text-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-500 shadow-sm"
+                    type="text"
+                    inputMode="numeric"
+                    placeholder="Type the number on the meter"
+                    value={odometerInput}
+                    onChange={(e) => setOdometerInput(e.target.value.replace(/\D/g, '').slice(0, 7))}
+                    className="w-full bg-slate-50 border border-slate-300 rounded-xl px-4 py-2.5 text-base font-mono font-bold text-blue-600 placeholder:text-xs placeholder:font-sans placeholder:font-normal placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 shadow-sm"
                   />
                   <span className="absolute right-4 top-3 text-xs text-slate-400 font-mono font-bold">KM</span>
                 </div>
                 <div className="text-[11px] text-slate-500">
-                  Last recorded: <span className="font-mono text-slate-700 font-semibold">{(vehicle.currentOdometer || 0).toLocaleString()} km</span>
+                  Last recorded: <span className="font-mono text-slate-700 font-semibold">{odometerText(vehicle.currentOdometer)}</span>
                 </div>
+                {hint && <div className="text-[11px] font-semibold text-amber-700">{hint}</div>}
               </div>
 
               {/* Fuel Slider */}
@@ -309,13 +317,14 @@
                     <Fuel className="w-4 h-4 text-blue-600" />
                     Fuel Level
                   </span>
-                  <span className="text-blue-600 font-mono font-bold text-sm">{fuelLevel}%</span>
+                  <span className={fuelLevel === null ? 'text-slate-400 font-semibold normal-case' : 'text-blue-600 font-mono font-bold text-sm'}>{fuelText(fuelLevel)}</span>
                 </div>
                 <input
                   type="range"
                   min="0"
                   max="100"
-                  value={fuelLevel}
+                  aria-label="Fuel level"
+                  value={fuelLevel ?? 0}
                   onChange={(e) => setFuelLevel(Number(e.target.value))}
                   className="w-full h-2.5 bg-slate-100 rounded-lg appearance-none cursor-pointer accent-blue-600 border border-slate-200"
                 />
@@ -415,7 +424,7 @@
               {isSubmitting ? (
                 <>
                   <RefreshCw className="w-4 h-4 animate-spin" />
-                  <span>Transmitting to Cloud Audit...</span>
+                  <span>{progress || 'Saving the inspection...'}</span>
                 </>
               ) : (
                 <>

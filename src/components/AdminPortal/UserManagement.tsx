@@ -283,10 +283,8 @@ export const UserManagement: React.FC = () => {
   // Generate strong random password
   const handleGeneratePassword = () => {
     const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%';
-    let pass = '';
-    for (let i = 0; i < 10; i++) {
-      pass += chars.charAt(Math.floor(Math.random() * chars.length));
-    }
+    const picks = crypto.getRandomValues(new Uint32Array(12));
+    const pass = Array.from(picks, (n) => chars[n % chars.length]).join('');
     setUserFormData((prev) => ({ ...prev, password: pass }));
     setShowPassword(true);
   };

@@ -621,3 +621,27 @@ test('Inspection timing: each inspection with Before / During / After operation,
     assert.equal(x.Result, 'Pass');
   }
 });
+
+test('Inspection timing uses the operation hours of the depot, with its exception for the day', async () => {
+  const { klDate } = await import('../src/lib/klTime');
+  const template = { ...(await daily()), id: 'tpl_timing_hours', blocks: [{ id: 't1', type: 'inspectionTiming', props: {} }] };
+  const today = klDate();
+  const setHours = async (body: any) => assert.equal((await api(srv.base, 'PUT', '/api/operations/operation-window', { token: admin, body: { depot: 'ZE1', ...body } })).status, 200);
+  const counts = async () => {
+    const { html } = (await preview({ template, scope: scopeOf('ZE1', 'ZE3'), period: TODAY })).json;
+    return ['Before', 'During', 'After'].map((p) => Number(new RegExp(`${p} operation: <b>(\\d+)</b>`).exec(html)?.[1]));
+  };
+  await api(srv.base, 'POST', '/api/operations/depots', { token: admin, body: { code: 'ZE1', regionId: 'CENTRAL' } });
+  const [b, d, a] = await counts();
+  assert.equal(b + d + a, 2);
+  // ZE1 starts at the end of the day: its inspection is before the operation. ZE3 stays as it was.
+  await setHours({ beforeEnd: '23:58', afterStart: '23:59' });
+  const early = await counts();
+  assert.equal(early[0], b === 2 ? 2 : 1);
+  // the exception of today counts before the usual hours
+  await setHours({ beforeEnd: '23:58', afterStart: '23:59', dates: { [today]: { beforeEnd: '00:00', afterStart: '00:01' } } });
+  const late = await counts();
+  assert.equal(late[2], a === 2 ? 2 : 1);
+  await setHours({ weekdays: {}, dates: {} });
+  assert.deepEqual(await counts(), [b, d, a]);
+});

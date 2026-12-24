@@ -3,6 +3,7 @@ import path from 'path';
 import { RegionItem, DepotItem, RouteItem, Vehicle } from '../src/types';
 import { cleanOffDays, cleanReportsFrom } from '../src/lib/reportScope';
 import { DATA_DIR } from './paths';
+import { moveOperationHours } from './operationWindowStore';
 
 
 const REGIONS_FILE = path.join(DATA_DIR, 'master_regions.json');
@@ -311,19 +312,19 @@ export function updateDepot(id: string, updates: Partial<DepotItem>): DepotItem 
       }
     });
     if (routesUpdated) saveRoutes();
+    moveOperationHours('depots', oldCode, newCode);
   }
 
   return memoryDepots[idx];
 }
 
 export function deleteDepot(id: string): boolean {
-  const initial = memoryDepots.length;
-  memoryDepots = memoryDepots.filter(d => d.id !== id && d.code !== id);
-  if (memoryDepots.length !== initial) {
-    saveDepots();
-    return true;
-  }
-  return false;
+  const gone = memoryDepots.filter(d => d.id === id || d.code === id);
+  if (gone.length === 0) return false;
+  memoryDepots = memoryDepots.filter(d => !gone.includes(d));
+  saveDepots();
+  gone.forEach(d => moveOperationHours('depots', d.code, ''));
+  return true;
 }
 
 // ----------------- ROUTES CRUD -----------------
@@ -364,7 +365,8 @@ export function createRoute(item: Partial<RouteItem>): RouteItem {
 export function updateRoute(id: string, updates: Partial<RouteItem>): RouteItem {
   const idx = memoryRoutes.findIndex(r => r.id === id || r.code === id);
   if (idx === -1) throw new Error(`Route ${id} not found`);
-  const newCode = updates.code ? updates.code.trim().toUpperCase() : memoryRoutes[idx].code;
+  const oldCode = memoryRoutes[idx].code;
+  const newCode = updates.code ? updates.code.trim().toUpperCase() : oldCode;
   
   memoryRoutes[idx] = {
     ...memoryRoutes[idx],
@@ -382,17 +384,17 @@ export function updateRoute(id: string, updates: Partial<RouteItem>): RouteItem 
     else delete memoryRoutes[idx].offDays;
   }
   saveRoutes();
+  moveOperationHours('routes', oldCode, newCode);
   return memoryRoutes[idx];
 }
 
 export function deleteRoute(id: string): boolean {
-  const initial = memoryRoutes.length;
-  memoryRoutes = memoryRoutes.filter(r => r.id !== id && r.code !== id);
-  if (memoryRoutes.length !== initial) {
-    saveRoutes();
-    return true;
-  }
-  return false;
+  const gone = memoryRoutes.filter(r => r.id === id || r.code === id);
+  if (gone.length === 0) return false;
+  memoryRoutes = memoryRoutes.filter(r => !gone.includes(r));
+  saveRoutes();
+  gone.forEach(r => moveOperationHours('routes', r.code, ''));
+  return true;
 }
 
 // Bulk sync routes from vehicles
@@ -422,8 +424,9 @@ export function syncRoutesFromVehicles(vehicles: Vehicle[]): { added: number; to
   return { added, total: memoryRoutes.length };
 }
 
-export function linkVehicleToOperations(v: Vehicle) {
-  if (!v) return;
+/** Gives the truck its region and its route the truck. True when the list of routes changed. */
+function linkVehicle(v: Vehicle): boolean {
+  if (!v) return false;
   const branch = (v.branch || '').trim().toUpperCase();
   const routeCode = (v.assignedRoute || v.area || '').trim().toUpperCase();
   const plate = (v.vehicleNo || '').trim().toUpperCase();
@@ -439,8 +442,6 @@ export function linkVehicleToOperations(v: Vehicle) {
   // 2. Link route to vehicle plate
   if (routeCode && plate) {
     let routeFound = false;
-    // Only rewrite master_routes.json when a link actually changed (this runs on every
-    // vehicle update, i.e. every inspection submit, and usually changes nothing).
     let changed = false;
     memoryRoutes.forEach(r => {
       if (r.code === routeCode) {
@@ -468,11 +469,17 @@ export function linkVehicleToOperations(v: Vehicle) {
       });
       changed = true;
     }
-    if (changed) saveRoutes();
+    return changed;
   }
+  return false;
+}
+
+/** The file is only written when a link changed: this runs for every inspection and usually changes nothing. */
+export function linkVehicleToOperations(v: Vehicle) {
+  if (linkVehicle(v)) saveRoutes();
 }
 
 export function linkAllVehiclesToOperations(vehicles: Vehicle[]) {
-  if (!vehicles) return;
-  vehicles.forEach(v => linkVehicleToOperations(v));
+  const changed = (vehicles || []).filter(linkVehicle).length;
+  if (changed > 0) saveRoutes();
 }

@@ -11,11 +11,15 @@ import {
 } from '../backupService';
 import { pipeZip } from '../backup/zipStream';
 import { logger } from '../logger';
-import { requireAdmin, backupHeavyLimiter } from '../http/security';
+import { requirePermission, backupHeavyLimiter } from '../http/security';
+
+const canBackup = requirePermission('backup');
+// A backup ZIP is sent as it is; nothing else in the system accepts a file of this size
+const zipBody = express.raw({ type: ['application/zip', 'application/x-zip-compressed', 'application/octet-stream'], limit: '300mb' });
 
 export function registerBackupRoutes(app: express.Express) {
   // Automated Rolling Backup Endpoints (Admin only)
-  app.get('/api/backup/status', requireAdmin, async (req, res) => {
+  app.get('/api/backup/status', canBackup, async (req, res) => {
     try {
       const status = await getBackupStatus();
       res.json({ success: true, ...status });
@@ -24,7 +28,7 @@ export function registerBackupRoutes(app: express.Express) {
     }
   });
 
-  app.post('/api/backup/run', requireAdmin, backupHeavyLimiter, async (req, res) => {
+  app.post('/api/backup/run', canBackup, backupHeavyLimiter, async (req, res) => {
     try {
       const result = await performDailyBackup('manual_admin_trigger');
       res.json(result);
@@ -34,7 +38,7 @@ export function registerBackupRoutes(app: express.Express) {
   });
 
   // Download entire day's backup (Admin only)
-  app.get('/api/backup/download/:date', requireAdmin, async (req, res) => {
+  app.get('/api/backup/download/:date', canBackup, async (req, res) => {
     try {
       const date = req.params.date;
       if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
@@ -64,7 +68,7 @@ export function registerBackupRoutes(app: express.Express) {
   });
 
   // Download specific file from a day's backup (Admin only)
-  app.get('/api/backup/file/:date/:filename', requireAdmin, (req, res) => {
+  app.get('/api/backup/file/:date/:filename', canBackup, (req, res) => {
     try {
       const { date, filename } = req.params;
       if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
@@ -146,7 +150,7 @@ export function registerBackupRoutes(app: express.Express) {
   });
 
   // Upload and restore from a day's backup ZIP archive (Admin only with rate limiting)
-  app.post('/api/backup/restore', requireAdmin, backupHeavyLimiter, async (req, res) => {
+  app.post('/api/backup/restore', canBackup, backupHeavyLimiter, zipBody, async (req, res) => {
     try {
       let zipBuffer: Buffer | null = null;
       let originalFilename = (req.headers['x-filename'] as string) || '';

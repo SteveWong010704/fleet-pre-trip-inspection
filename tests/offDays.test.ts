@@ -137,13 +137,13 @@ test('off days: a route on its off day is not expected; one inspected anyway sti
 
 test('operation times: default 08:00 / 13:00, saved, bad times refused', async () => {
   const g = await api(srv.base, 'GET', '/api/operations/operation-window', { token: admin });
-  assert.deepEqual(g.json.data, { beforeEnd: '08:00', afterStart: '13:00' });
+  assert.deepEqual(g.json.data, { beforeEnd: '08:00', afterStart: '13:00', depots: {}, routes: {} });
   const bad = await api(srv.base, 'PUT', '/api/operations/operation-window', { token: admin, body: { beforeEnd: '14:00', afterStart: '13:00' } });
   assert.equal(bad.status, 400);
   const ok = await api(srv.base, 'PUT', '/api/operations/operation-window', { token: admin, body: { beforeEnd: '07:30', afterStart: '13:30' } });
   assert.equal(ok.status, 200, JSON.stringify(ok.json));
   const g2 = await api(srv.base, 'GET', '/api/operations/operation-window', { token: admin });
-  assert.deepEqual(g2.json.data, { beforeEnd: '07:30', afterStart: '13:30' });
+  assert.deepEqual(g2.json.data, { beforeEnd: '07:30', afterStart: '13:30', depots: {}, routes: {} });
   const anon = await api(srv.base, 'PUT', '/api/operations/operation-window', { body: { beforeEnd: '07:00', afterStart: '13:00' } });
   assert.ok(anon.status === 401 || anon.status === 403);
 });

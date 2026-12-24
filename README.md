@@ -20,7 +20,7 @@ Enterprise mobile-first pre-trip vehicle inspection, driver authorization, QR sc
 
 1. Open **SQL Server Management Studio (SSMS)** and connect to your SQL Server (e.g. `192.168.1.215`).
 2. Open the initialization script located at `scripts/init_mssql_database.sql`.
-3. Press **F5 (Execute)** to create the `FleetInspectionDB` database, tables, foreign keys, and seed data.
+3. Press **F5 (Execute)** to create the `FleetInspectionDB` database with its tables and foreign keys. The script is for a new server: it stops when the database exists already. The lists of trucks and drivers start empty; import them on the screen **Bulk Upload & Auto-QR**.
 4. Set your database connection parameters in `.env`:
    ```env
    DB_TYPE=mssql

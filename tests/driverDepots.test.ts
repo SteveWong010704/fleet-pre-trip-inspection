@@ -143,7 +143,7 @@ test('the Senior SPV staff role exists and can be assigned several depots', asyn
 
 test('an import keeps an existing driver\'s Date Created, and refuses a designation that is a route code', async () => {
   const bulk = (drivers: unknown[]) => api(srv.base, 'POST', '/api/drivers/bulk', { token: adminToken, body: { drivers } });
-  const row = { employeeId: 'EM300', loginId: 'M300', name: 'Date Keep', designation: 'SALESMAN', depot: 'BL' };
+  const row = { employeeId: 'EM300', loginId: 'M300', password: 'pw-M300', name: 'Date Keep', designation: 'SALESMAN', depot: 'BL' };
   assert.equal((await bulk([{ ...row, dateCreated: '01/01/2020' }])).status, 200);
   assert.equal((await find('M300')).dateCreated, '01/01/2020');
   assert.equal((await bulk([{ ...row, dateCreated: '02/02/2021', name: 'Date Keep 2' }])).status, 200);
@@ -161,7 +161,7 @@ test('Check & Fix Data: preview changes nothing, apply fixes depot name, designa
   const bulk = (drivers: unknown[]) => api(srv.base, 'POST', '/api/drivers/bulk', { token: adminToken, body: { drivers } });
   // Bad designations and depot names can no longer be saved at all (the server process is separate,
   // so only the US-style date an old import wrote can still be put in from here)
-  assert.equal((await bulk([{ employeeId: 'E400', loginId: '400', name: 'Old Date', designation: 'SALESMAN', depot: 'BL', depotName: 'BL02', dateCreated: '11/28/2026' }])).status, 200);
+  assert.equal((await bulk([{ employeeId: 'E400', loginId: '400', password: 'pw-400', name: 'Old Date', designation: 'SALESMAN', depot: 'BL', depotName: 'BL02', dateCreated: '11/28/2026' }])).status, 200);
   const stored = await find('400');
   assert.notEqual(stored.depotName, 'BL02'); // a route code as depot name is refused on import
 

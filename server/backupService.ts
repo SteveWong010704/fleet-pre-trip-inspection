@@ -7,6 +7,9 @@ import { klDateTimeSeconds } from '../src/lib/klTime';
 import { DATA_DIR, UPLOADS_DIR, BACKUPS_FALLBACK_DIR, WRITABLE_ROOT } from './paths';
 import { writeZip, type ZipSource } from './backup/zipStream';
 import { contentHashOf, dayPhotos, mergeAuditLogs, mergeInspections } from './backup/dayContent';
+import { csvRow } from '../src/lib/csvCell';
+import { knownOdometer } from '../src/lib/readings';
+import { knownPosition } from '../src/lib/position';
 
 /** The ZIP reader for restoring; the server also runs without it. */
 async function loadAdmZip(): Promise<any> {
@@ -112,26 +115,29 @@ function generateInspectionsCsv(inspections: InspectionRecord[]): string {
     'Photos Count',
   ];
 
-  const rows = inspections.map((r) => [
-    `"${r.id || ''}"`,
-    `"${r.formattedDate || r.timestamp || ''}"`,
-    `"${r.vehicleNo || ''}"`,
-    `"${r.vehicleBrand || ''} ${r.vehicleModel || ''}"`,
-    `"${r.vehicleBranch || r.driverDepot || ''}"`,
-    `"${r.driverName || ''}"`,
-    `"${r.driverId || ''}"`,
-    `"${r.overallResult || ''}"`,
-    r.defectCount || 0,
-    `"${(r.defectSummary || '').replace(/"/g, '""')}"`,
-    r.odometer || 0,
-    r.fuelLevel || 0,
-    r.gpsLocation?.lat || '',
-    r.gpsLocation?.lng || '',
-    `"${(r.gpsLocation?.address || '').replace(/"/g, '""')}"`,
-    Array.isArray(r.photos) ? r.photos.length : 0,
-  ]);
+  const rows = inspections.map((r) => {
+    const position = knownPosition(r.gpsLocation);
+    return csvRow([
+      r.id,
+      r.formattedDate || r.timestamp,
+      r.vehicleNo,
+      `${r.vehicleBrand || ''} ${r.vehicleModel || ''}`,
+      r.vehicleBranch || r.driverDepot,
+      r.driverName,
+      r.driverId,
+      r.overallResult,
+      r.defectCount || 0,
+      r.defectSummary,
+      knownOdometer(r.odometer),
+      r.fuelLevel,
+      position?.lat,
+      position?.lng,
+      position?.address,
+      Array.isArray(r.photos) ? r.photos.length : 0,
+    ]);
+  });
 
-  return [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
+  return [headers.join(','), ...rows].join('\n');
 }
 
 /**
@@ -140,17 +146,9 @@ function generateInspectionsCsv(inspections: InspectionRecord[]): string {
 function generateAuditLogsCsv(logs: AuditLog[]): string {
   const headers = ['Log ID', 'Timestamp', 'Event Type', 'Operator', 'IP Address', 'Severity', 'Details'];
 
-  const rows = logs.map((l) => [
-    `"${l.id || ''}"`,
-    `"${l.timestamp || ''}"`,
-    `"${l.eventType || ''}"`,
-    `"${l.operator || ''}"`,
-    `"${l.ip || ''}"`,
-    `"${l.severity || ''}"`,
-    `"${(l.details || '').replace(/"/g, '""')}"`,
-  ]);
+  const rows = logs.map((l) => csvRow([l.id, l.timestamp, l.eventType, l.operator, l.ip, l.severity, l.details]));
 
-  return [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
+  return [headers.join(','), ...rows].join('\n');
 }
 
 const fsp = fs.promises;

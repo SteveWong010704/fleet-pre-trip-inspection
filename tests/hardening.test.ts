@@ -44,9 +44,9 @@ test('sign-in attempts are counted per caller, also over many connections', asyn
 test('a staff account that is switched off stops working at once', async () => {
   assert.equal((await post('/api/rbac/users', { username: 'leaver', name: 'Leaver', password: 'leaver-pass-1', role: 'Logistic Admin' })).status, 201);
   const token = (await post('/api/admin/login', { username: 'leaver', password: 'leaver-pass-1' }, '')).json.token;
-  assert.equal((await api(srv.base, 'GET', '/api/audit-logs', { token })).status, 200);
+  assert.equal((await api(srv.base, 'GET', '/api/vehicles', { token })).status, 200);
   assert.equal((await api(srv.base, 'PUT', '/api/rbac/users/leaver', { token: admin, body: { active: false } })).status, 200);
-  assert.equal((await api(srv.base, 'GET', '/api/audit-logs', { token })).status, 403);
+  assert.equal((await api(srv.base, 'GET', '/api/vehicles', { token })).status, 403);
 });
 
 test('editing a driver never changes another one', async () => {

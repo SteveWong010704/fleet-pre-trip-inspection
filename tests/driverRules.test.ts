@@ -25,13 +25,13 @@ test('depot names: route codes and job titles are never kept', () => {
 test('CSV import reads columns by name, so extra or moved columns can not shift values', () => {
   const csv = [
     'No,Depot,Route,Employee ID,Login ID,Password,Name,Designation,Phone,Status',
-    "1,BL,BL02,SF8082,8082,111,AHMAD SHA'ARI,Salesman,0123,A",
-    '2,MN,SUPERVISOR,SNS6861,6861,,FIRDAUS,Supervisor,,A',
+    "1,BL,BL02,SF9101,9101,111,DEMO DA'UD,Salesman,0123,A",
+    '2,MN,SUPERVISOR,SNS9102,9102,,DEMO TWO,Supervisor,,A',
   ].join('\n');
   const { drivers, errors, warnings } = parseDriverCsv(csv);
   assert.deepEqual(errors, []);
   assert.equal(drivers.length, 2);
-  assert.equal(drivers[0].name, "AHMAD SHA'ARI"); // an apostrophe is not a quote
+  assert.equal(drivers[0].name, "DEMO DA'UD"); // an apostrophe is not a quote
   assert.equal(drivers[0].designation, 'SALESMAN');
   assert.equal(drivers[0].depot, 'BL');
   assert.equal(drivers[0].depotName, undefined); // no Depot Name column: the server fills it in

@@ -11,8 +11,11 @@ import { DeclarationAndSubmit } from './components/DriverApp/DeclarationAndSubmi
 import { InspectionCertificate } from './components/DriverApp/InspectionCertificate';
 import { AdminAuth } from './components/AdminPortal/AdminAuth';
 import { PreviewBanner } from './components/PreviewBanner';
-import { fetchVehicleByPlate, checkDriverDailyInspection, checkVehicleDailyInspection, clearAuthToken, setActiveAuthRole, getAuthToken } from './lib/api';
-import { saveDriverDraft, loadDriverDraft, clearDriverDraft, draftRejectReason, tokenClaims, type DriverDraft } from './lib/driverDraft';
+import { fetchVehicleByPlate, checkDriverDailyInspection, checkVehicleDailyInspection, clearAuthToken, setActiveAuthRole, getAuthToken, STAFF_SIGNED_OUT, type DriverDailyCheckResponse } from './lib/api';
+import { saveDriverDraft, loadDriverDraft, clearDriverDraft, draftRejectReason, tokenClaims, WAITS_FOR_SIGN_IN, type DriverDraft } from './lib/driverDraft';
+import { SignInEnded } from './lib/photoUploads';
+import { usePhotoUploads } from './lib/usePhotoUploads';
+import { randomId } from './lib/randomId';
 import { klDate } from './lib/klTime';
 import { syncPublicBaseUrlFromServer } from './lib/publicUrl';
 import { loadResolvedChecklist, builtInResolvedChecklist } from './lib/checklistClient';
@@ -37,6 +40,12 @@ const UserManual = screenOnDemand(() => import('./components/AdminPortal/UserMan
 const MaintenanceHub = screenOnDemand(() => import('./components/AdminPortal/Maintenance/MaintenanceHub'), 'MaintenanceHub');
 const TruckStatus = screenOnDemand(() => import('./components/AdminPortal/TruckStatus'), 'TruckStatus');
 const TrackingHub = screenOnDemand(() => import('./components/AdminPortal/Tracking/TrackingHub'), 'TrackingHub');
+
+/** Plate and sticker code of the QR link the page was opened with */
+function readQrLink(): { plate: string; token: string } {
+  const query = new URLSearchParams(window.location.search);
+  return { plate: query.get('plate') || '', token: (query.get('token') || query.get('qrToken') || query.get('t') || '').trim() };
+}
 
 export default function App() {
   // Check if opened from a Driver QR code scan (?plate=XXX or ?view=driver or ?certId=XXX)
@@ -68,7 +77,7 @@ export default function App() {
     { id: 'bulk', label: 'Bulk Upload & Auto-QR', icon: Send },
     { id: 'qr', label: 'QR Label Generator', icon: FileCheck },
     { id: 'logs', label: 'Security Audit Logs', icon: ShieldCheck },
-    { id: 'backup', label: 'Daily Backup (C:\\ Drive)', icon: HardDrive },
+    { id: 'backup', label: 'Daily Backup', icon: HardDrive },
     { id: 'checklist', label: 'Checklist Manager', icon: ListChecks },
     { id: 'email_reports', label: 'Email Reports', icon: Mail },
     { id: 'maintenance', label: 'Maintenance', icon: Wrench },
@@ -101,7 +110,7 @@ export default function App() {
     const MAINT = ['maintenance', 'maintenance_tech', 'maintenance_setup', 'inventory'];
     const valid = ALL_ADMIN_TABS.map(t => t.id).filter(id => perms.includes(id) || (id === 'maintenance' && MAINT.some(m => perms.includes(m))));
     // The User Manual is open to every staff account
-    return [...(valid.length > 0 ? valid : ['analytics' as AdminTab]), 'manual'];
+    return [...valid, 'manual'];
   }, [activeAdmin]);
 
   // Auto-switch to first permitted tab if active tab is restricted by RBAC
@@ -114,11 +123,9 @@ export default function App() {
   // Driver App State
   const [activeDriver, setActiveDriver] = useState<Driver | null>(null);
   const [selectedVehicle, setSelectedVehicle] = useState<Vehicle | null>(null);
-  // Vehicle bound by the QR link (?plate=...). Login waits for this load so a fast login can
-  // never land on an empty vehicle step.
-  const qrVehicleLoad = useRef<Promise<Vehicle | null> | null>(null);
+  // The vehicle of the QR link (?plate=...). The vehicle step shows when it is still loading.
+  const [qrLink, setQrLink] = useState(readQrLink);
   const [qrVehicleLoading, setQrVehicleLoading] = useState<boolean>(false);
-  const [qrPlateInUrl, setQrPlateInUrl] = useState<boolean>(false);
   // This position may inspect a truck that was already inspected today (Inspection Limits setup)
   const [quota, setQuota] = useState<{ done: number; max: number } | null>(null);
   const [canRecheck, setCanRecheck] = useState<boolean>(false);
@@ -145,6 +152,11 @@ export default function App() {
     createInitialChecklist(resolvedChecklist)
   );
   const [photos, setPhotos] = useState<InspectionPhoto[]>([]);
+  const [submissionId, setSubmissionId] = useState<string>('');
+  const photoUploads = usePhotoUploads(photos, setPhotos, Boolean(activeDriver) && (driverStep === 'checklist' || driverStep === 'declaration'));
+  // Shown on the sign-in screens when a session ended by itself
+  const [driverNotice, setDriverNotice] = useState<string>('');
+  const [staffNotice, setStaffNotice] = useState<string>('');
   const [completedRecord, setCompletedRecord] = useState<InspectionRecord | null>(null);
   const [photoAlertMessage, setPhotoAlertMessage] = useState<string>('');
 
@@ -177,73 +189,62 @@ export default function App() {
     // Sync public base URL (e.g. ngrok tunnel domain)
     syncPublicBaseUrlFromServer().catch(() => {});
 
-    const urlParams = new URLSearchParams(window.location.search);
-    const viewParam = urlParams.get('view');
-    const plateParam = urlParams.get('plate');
-    const tokenParam = (urlParams.get('token') || urlParams.get('qrToken') || urlParams.get('t') || '').trim();
-    const certIdParam = urlParams.get('certId');
-
     // If driver scanned a vehicle QR code with plate or certId
-    if (plateParam || certIdParam || viewParam === 'driver') {
+    if (isDriverQrScan()) {
       setCurrentView('driver');
       setDriverStep('auth');
-      if (plateParam) {
-        setQrPlateInUrl(true);
-        loadQrVehicle();
-      }
-      restoreDriverDraft(plateParam);
+      if (qrLink.plate) loadQrVehicle();
+      restoreDriverDraft(qrLink.plate || null).finally(() => setDraftRestoring(false));
     } else {
       // Direct access (e.g. http://192.168.1.80:3000/ or root link)
       setCurrentView('admin');
     }
   }, []);
 
-  // Loads the vehicle named in the QR link (?plate=...&token=...). Safe to call again (retry).
-  const loadQrVehicle = (): Promise<Vehicle | null> => {
-    const urlParams = new URLSearchParams(window.location.search);
-    const plateParam = urlParams.get('plate');
-    const tokenParam = (urlParams.get('token') || urlParams.get('qrToken') || urlParams.get('t') || '').trim();
-    if (!plateParam) return Promise.resolve(null);
+  // Loads the vehicle named in the QR link. Safe to call again (retry).
+  const loadQrVehicle = () => {
     setQrVehicleLoading(true);
-    const load = fetchVehicleByPlate(plateParam, tokenParam)
+    fetchVehicleByPlate(qrLink.plate, qrLink.token)
       .then((v) => {
-        if (v) {
-          if (tokenParam && !v.qrVerified) {
-            console.warn(`[Security] Direct URL access for ${plateParam} supplied mismatched security token.`);
-          }
-          setSelectedVehicle(v);
+        if (!v) return;
+        if (qrLink.token && !v.qrVerified) {
+          console.warn(`[Security] Direct URL access for ${qrLink.plate} supplied mismatched security token.`);
         }
-        return v || null;
-      })
-      .catch(() => null)
-      .finally(() => setQrVehicleLoading(false));
-    qrVehicleLoad.current = load;
-    return load;
-  };
-
-  // The phone may unload the page while the camera app is open. Put the driver back where they were.
-  const restoreDriverDraft = (urlPlate: string | null) => {
-    loadDriverDraft()
-      .then((draft) => {
-        if (!draft) return;
-        const reason = draftRejectReason(draft, { now: Date.now(), token: getAuthToken('driver'), urlPlate });
-        if (reason) {
-          clearDriverDraft();
-          return;
-        }
-        setActiveDriver(draft.driver);
-        setQuota(draft.quota);
-        setCanRecheck(draft.canRecheck);
-        if (draft.vehicle) setSelectedVehicle(draft.vehicle);
-        if (draft.checklist) setResolvedChecklist(draft.checklist);
-        setChecklistItems(draft.items);
-        setPhotos(draft.photos);
-        setCardIndex(draft.cardIndex || 0);
-        setDriverStep(draft.step);
-        setDraftRestored(true);
+        setSelectedVehicle(v);
       })
       .catch(() => {})
-      .finally(() => setDraftRestoring(false));
+      .finally(() => setQrVehicleLoading(false));
+  };
+
+  /**
+   * Puts the driver back where they were: the phone may unload the page while the camera app is
+   * open. Also after signing in again, because an inspection waits on the phone when the sign-in
+   * ended half way. False when there was nothing to go back to.
+   */
+  const restoreDriverDraft = async (
+    urlPlate: string | null,
+    now?: { driver: Driver; quota: DriverDraft['quota']; canRecheck: boolean }
+  ): Promise<boolean> => {
+    const draft = await loadDriverDraft();
+    if (!draft) return false;
+    const reason = draftRejectReason(draft, { now: Date.now(), token: getAuthToken('driver'), urlPlate });
+    if (reason) {
+      if (!WAITS_FOR_SIGN_IN.includes(reason)) clearDriverDraft();
+      return false;
+    }
+    const { driver, quota, canRecheck } = now || draft;
+    setActiveDriver(driver);
+    setQuota(quota);
+    setCanRecheck(canRecheck);
+    if (draft.vehicle) setSelectedVehicle(draft.vehicle);
+    if (draft.checklist) setResolvedChecklist(draft.checklist);
+    setChecklistItems(draft.items);
+    setPhotos(draft.photos.map((p) => (p.key ? p : { ...p, key: randomId() })));
+    setSubmissionId(draft.submissionId || randomId());
+    setCardIndex(draft.cardIndex || 0);
+    setDriverStep(draft.step);
+    setDraftRestored(true);
+    return true;
   };
 
   // The page was opened without a QR link and the driver screen is opened now: a saved inspection
@@ -254,7 +255,7 @@ export default function App() {
     lookedForDraft.current = true;
     if (driverStep !== 'auth' || activeDriver) return;
     setDraftRestoring(true);
-    restoreDriverDraft(null);
+    restoreDriverDraft(null).finally(() => setDraftRestoring(false));
   }, [currentView]);
 
   // Keep the inspection in progress on the phone (see lib/driverDraft.ts)
@@ -281,6 +282,7 @@ export default function App() {
       checklist: step === 'scanner' ? null : resolvedChecklist,
       items: step === 'scanner' ? [] : checklistItems,
       photos: step === 'scanner' ? [] : photos,
+      submissionId,
       cardIndex,
       quota,
       canRecheck,
@@ -288,7 +290,7 @@ export default function App() {
     latestDraft.current = draft;
     const t = setTimeout(() => saveDriverDraft(draft), 150);
     return () => clearTimeout(t);
-  }, [currentView, draftRestoring, driverStep, activeDriver, selectedVehicle, resolvedChecklist, checklistItems, photos, cardIndex, quota, canRecheck]);
+  }, [currentView, draftRestoring, driverStep, activeDriver, selectedVehicle, resolvedChecklist, checklistItems, photos, submissionId, cardIndex, quota, canRecheck]);
 
   // Save at once when the page is hidden (camera app opening, phone locked, app switched)
   useEffect(() => {
@@ -303,48 +305,32 @@ export default function App() {
     };
   }, []);
 
-  // Driver Auth Handler
-  const handleDriverAuthenticated = async (driver: Driver) => {
-    // 1. Check if driver has already done all the inspections allowed today
-    let recheck = false;
-    try {
-      const dCheck = await checkDriverDailyInspection(driver.loginId);
-      recheck = Boolean(dCheck.canRecheck);
-      setCanRecheck(recheck);
-      setQuota(dCheck.maxAllowed ? { done: dCheck.inspectionCount || 0, max: dCheck.maxAllowed } : null);
-      if (dCheck.hasInspectedToday && dCheck.inspection) {
-        setActiveDriver(driver);
-        setCompletedRecord(dCheck.inspection);
-        setDriverStep('certificate');
-        return;
-      }
-    } catch {}
-
-    // 2. If vehicle was bound via QR scan, check if vehicle has already been inspected today.
-    //    Wait (up to 8s) for the QR vehicle if it is still loading.
-    let qrVehicle = selectedVehicle;
-    if (!qrVehicle && qrVehicleLoad.current) {
-      qrVehicle = await Promise.race([
-        qrVehicleLoad.current,
-        new Promise<null>((resolve) => setTimeout(() => resolve(null), 8000)),
-      ]);
-    }
-    if (qrVehicle && !recheck) {
-      try {
-        const vCheck = await checkVehicleDailyInspection(qrVehicle.vehicleNo);
-        if (vCheck.hasInspectedToday && vCheck.inspection) {
-          setActiveDriver(driver);
-          setCompletedRecord(vCheck.inspection);
-          setDriverStep('certificate');
-          return;
-        }
-      } catch {}
-    }
-
+  const handleDriverAuthenticated = async (driver: Driver, daily: DriverDailyCheckResponse) => {
+    const now = {
+      driver,
+      quota: daily.maxAllowed ? { done: daily.inspectionCount || 0, max: daily.maxAllowed } : null,
+      canRecheck: Boolean(daily.canRecheck),
+    };
+    setDriverNotice('');
+    if (await restoreDriverDraft(qrLink.plate || null, now)) return;
+    setQuota(now.quota);
+    setCanRecheck(now.canRecheck);
     setActiveDriver(driver);
     // Step 1 always shows the scanned vehicle with a single Next button
     // (or scan instructions when no QR vehicle is bound). Next starts the checklist.
     setDriverStep('scanner');
+  };
+
+  // A new password, or a sign-in that is too old. The inspection stays on the phone and goes on
+  // after signing in again.
+  const handleDriverSignInEnded = async () => {
+    const draft = latestDraft.current;
+    latestDraft.current = null;
+    if (draft) await saveDriverDraft({ ...draft, savedAt: Date.now() });
+    clearAuthToken('driver');
+    setActiveDriver(null);
+    setDriverNotice('Your sign-in has ended. Please sign in again to go on. Your inspection and photos are still on this phone.');
+    setDriverStep('auth');
   };
 
   const handleDriverLogout = () => {
@@ -354,10 +340,12 @@ export default function App() {
     setActiveDriver(null);
     setSelectedVehicle(null);
     setCompletedRecord(null);
+    setPhotos([]);
     setDriverStep('auth');
   };
 
   const handleAdminAuthenticated = (admin: AdminUser) => {
+    setStaffNotice('');
     setActiveAdmin(admin);
     try {
       sessionStorage.setItem('FLEET_ACTIVE_ADMIN', JSON.stringify(admin));
@@ -372,31 +360,45 @@ export default function App() {
     } catch {}
   };
 
-  const handleVehicleSelected = async (vehicle: Vehicle) => {
-    // Second, third ... inspection of the day: is there still one left for this position?
-    try {
-      const dCheck = await checkDriverDailyInspection(activeDriver!.loginId);
-      if (dCheck.hasReachedLimit && dCheck.inspection) {
-        setCompletedRecord(dCheck.inspection);
-        setDriverStep('certificate');
-        return;
-      }
-    } catch {}
-    if (!canRecheck) try {
-      const vCheck = await checkVehicleDailyInspection(vehicle.vehicleNo);
-      if (vCheck.hasInspectedToday && vCheck.inspection) {
-        setSelectedVehicle(vehicle);
-        setCompletedRecord(vCheck.inspection);
-        setDriverStep('certificate');
-        return;
-      }
-    } catch {}
+  // The server does not accept the staff session any more (new password, or older than a week)
+  useEffect(() => {
+    const onSignedOut = () => {
+      setStaffNotice('Your sign-in has ended. Please sign in again.');
+      handleAdminLogout();
+    };
+    window.addEventListener(STAFF_SIGNED_OUT, onSignedOut);
+    return () => window.removeEventListener(STAFF_SIGNED_OUT, onSignedOut);
+  }, []);
 
-    const resolved = await loadResolvedChecklist(vehicle);
-    setResolvedChecklist(resolved);
+  const handleVehicleSelected = async (vehicle: Vehicle) => {
+    // Something may have happened since signing in: an inspection by this driver on another phone,
+    // or one of this truck by somebody else
+    let checks: [DriverDailyCheckResponse | null, Awaited<ReturnType<typeof checkVehicleDailyInspection>> | null, ResolvedChecklist];
+    try {
+      checks = await Promise.all([
+        checkDriverDailyInspection(activeDriver!.loginId).catch((err) => {
+          if (err instanceof SignInEnded) throw err;
+          return null;
+        }),
+        canRecheck ? null : checkVehicleDailyInspection(vehicle.vehicleNo).catch(() => null),
+        loadResolvedChecklist(vehicle),
+      ]);
+    } catch {
+      return handleDriverSignInEnded();
+    }
+    const [daily, truck, resolved] = checks;
+    const done = daily?.hasReachedLimit && daily.inspection ? daily.inspection : truck?.hasInspectedToday ? truck.inspection : undefined;
     setSelectedVehicle(vehicle);
+    if (done) {
+      setCompletedRecord(done);
+      setDriverStep('certificate');
+      return;
+    }
+
+    setResolvedChecklist(resolved);
     setChecklistItems(createInitialChecklist(resolved));
     setPhotos([]);
+    setSubmissionId(randomId());
     setCardIndex(0);
     setDriverStep('checklist');
   };
@@ -409,8 +411,7 @@ export default function App() {
 
   const handleStartNewInspection = () => {
     // The next vehicle must come from scanning its QR code (the old link was already used)
-    setQrPlateInUrl(false);
-    qrVehicleLoad.current = null;
+    setQrLink({ plate: '', token: '' });
     setSelectedVehicle(null);
     setCompletedRecord(null);
     setPhotos([]);
@@ -513,7 +514,7 @@ export default function App() {
 
             {draftRestored && (driverStep === 'checklist' || driverStep === 'declaration') && (
               <div className="max-w-3xl mx-auto p-3 bg-emerald-50 border border-emerald-300 rounded-xl text-emerald-900 text-xs font-bold flex items-center justify-between">
-                <span>The page reloaded. Your inspection and photos were kept, please continue.</span>
+                <span>Your inspection and photos were kept, please continue.</span>
                 <button onClick={() => setDraftRestored(false)} className="text-emerald-700 font-bold ml-2 cursor-pointer p-1">✕</button>
               </div>
             )}
@@ -526,8 +527,9 @@ export default function App() {
             {driverStep === 'auth' && !draftRestoring && (
               <DriverAuth
                 onAuthenticated={handleDriverAuthenticated}
-                activeDriver={activeDriver}
                 boundVehicle={selectedVehicle}
+                link={qrLink}
+                notice={driverNotice}
                 onViewCertificate={(record) => {
                   setCompletedRecord(record);
                   setDriverStep('certificate');
@@ -542,7 +544,7 @@ export default function App() {
                   activeDriver={activeDriver}
                   vehicle={selectedVehicle}
                   loading={qrVehicleLoading && !selectedVehicle}
-                  onRetry={qrPlateInUrl && !selectedVehicle ? () => { loadQrVehicle(); } : undefined}
+                  onRetry={qrLink.plate && !selectedVehicle ? loadQrVehicle : undefined}
                   quota={quota}
                   onNext={handleVehicleSelected}
                 />
@@ -604,7 +606,10 @@ export default function App() {
                   items={checklistItems}
                   checklist={resolvedChecklist}
                   photos={photos}
+                  uploads={photoUploads}
+                  submissionId={submissionId}
                   onInspectionCompleted={handleInspectionFinished}
+                  onSignInEnded={handleDriverSignInEnded}
                 />
               </div>
             )}
@@ -621,7 +626,7 @@ export default function App() {
           /* ================= ADMIN & DISPATCHER PORTAL ================= */
           <div className="space-y-6">
             {!activeAdmin ? (
-              <AdminAuth onAuthenticated={handleAdminAuthenticated} />
+              <AdminAuth onAuthenticated={handleAdminAuthenticated} notice={staffNotice} />
             ) : (
               <>
                 {/* Admin Sub-Tabs */}
@@ -766,7 +771,7 @@ export default function App() {
                       }`}
                     >
                       <HardDrive className="w-4 h-4" />
-                      <span>Daily Backup (C:\ Drive)</span>
+                      <span>Daily Backup</span>
                     </button>
                   )}
                   {permittedTabs.includes('checklist') && (

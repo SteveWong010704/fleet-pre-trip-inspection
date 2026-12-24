@@ -34,6 +34,26 @@ export interface RbacActor {
   isGlobalAdmin: boolean;
 }
 
+/** The stored password (or its hash) of a staff account; only to notice that it was changed */
+export function getStaffPassword(username: string): string | undefined {
+  const clean = String(username || '').trim().toLowerCase();
+  return rbacStore.users.find(u => u.username.toLowerCase() === clean)?.password;
+}
+
+const MIN_PASSWORD_LENGTH = 4;
+
+/** Nobody can add to a position, or to their own account, what they may not do themselves. */
+function checkWithinOwnRights(actor: RbacActor | undefined, permissions: string[], what: string): void {
+  if (!actor || actor.isGlobalAdmin) return;
+  const own = getStaffAccess(actor.username)?.permissions || [];
+  const more = permissions.filter(p => !own.includes(p));
+  if (more.length > 0) {
+    throw new RbacForbiddenError(`Only a Global Admin can ${what}: it includes permissions you do not have (${more.join(', ')})`);
+  }
+}
+const permissionsOfRole = (roleName: string): string[] =>
+  rbacStore.roles.find(r => r.name.toLowerCase() === roleName.trim().toLowerCase())?.permissions || [];
+
 /** An error the API answers with 403 instead of 400. */
 export class RbacForbiddenError extends Error {
   status = 403;
@@ -169,7 +189,7 @@ function getBootstrapAdminPassword(): string {
 function buildDefaultGlobalAdmin(): RbacUser {
   return {
     username: 'steve',
-    name: 'Steve Wong',
+    name: 'Administrator',
     password: getBootstrapAdminPassword(),
     role: 'Global Admin',
     assignedDepot: 'ALL',
@@ -291,7 +311,7 @@ export function getRbacRoles(): RbacRole[] {
   return rbacStore.roles;
 }
 
-export function createRbacRole(data: { name: string; description?: string; permissions?: string[] }): RbacRole {
+export function createRbacRole(data: { name: string; description?: string; permissions?: string[] }, actor?: RbacActor): RbacRole {
   const cleanName = data.name.trim();
   if (!cleanName) {
     throw new Error('Role / Position name is required');
@@ -301,6 +321,7 @@ export function createRbacRole(data: { name: string; description?: string; permi
   if (existing) {
     throw new Error(`Role with name "${cleanName}" already exists`);
   }
+  checkWithinOwnRights(actor, data.permissions || [], 'create this position');
 
   const id = cleanName.toLowerCase().replace(/[^a-z0-9]/g, '_');
   const newRole: RbacRole = {
@@ -318,11 +339,12 @@ export function createRbacRole(data: { name: string; description?: string; permi
   return newRole;
 }
 
-export function updateRbacRole(roleId: string, updates: { name?: string; description?: string; permissions?: string[] }): RbacRole {
+export function updateRbacRole(roleId: string, updates: { name?: string; description?: string; permissions?: string[] }, actor?: RbacActor): RbacRole {
   const role = rbacStore.roles.find(r => r.id === roleId);
   if (!role) {
     throw new Error(`Role with ID "${roleId}" not found`);
   }
+  checkWithinOwnRights(actor, [...role.permissions, ...(updates.permissions || [])], 'change this position');
 
   if (updates.name && !role.isSystem) {
     const cleanName = updates.name.trim();
@@ -358,9 +380,10 @@ export function updateRbacRole(roleId: string, updates: { name?: string; descrip
   return role;
 }
 
-export function deleteRbacRole(roleId: string): boolean {
+export function deleteRbacRole(roleId: string, actor?: RbacActor): boolean {
   const role = rbacStore.roles.find(r => r.id === roleId);
   if (!role) return false;
+  checkWithinOwnRights(actor, role.permissions, 'delete this position');
   if (role.isSystem || role.name === 'Global Admin') {
     throw new Error('System role "Global Admin" cannot be deleted');
   }
@@ -407,8 +430,8 @@ export async function createRbacUser(data: {
   }
 
   const cleanPassword = (data.password || '').trim();
-  if (!cleanPassword || cleanPassword.length < 4) {
-    throw new Error('Password must be at least 4 characters long');
+  if (cleanPassword.length < MIN_PASSWORD_LENGTH) {
+    throw new Error(`Password must be at least ${MIN_PASSWORD_LENGTH} characters long`);
   }
 
   // Verify role exists
@@ -466,6 +489,13 @@ export async function updateRbacUser(
     if (updates.role && isGlobalAdminRoleName(updates.role)) {
       throw new RbacForbiddenError('Only a Global Admin can give the Global Admin role');
     }
+    if (updates.role && user.username.toLowerCase() === actor.username.toLowerCase()) {
+      checkWithinOwnRights(actor, permissionsOfRole(updates.role), 'give you this position');
+    }
+  }
+  const newPassword = (updates.password || '').trim();
+  if (newPassword && newPassword.length < MIN_PASSWORD_LENGTH) {
+    throw new Error(`Password must be at least ${MIN_PASSWORD_LENGTH} characters long`);
   }
 
   // Work out the resulting role and depots first, so an invalid combination changes nothing
@@ -503,9 +533,7 @@ export async function updateRbacUser(
     else delete user.receiveReports;
   }
 
-  if (updates.password && updates.password.trim().length >= 4) {
-    user.password = await passwordForStorage(updates.password.trim());
-  }
+  if (newPassword) user.password = await passwordForStorage(newPassword);
 
   if (typeof updates.active === 'boolean') {
     user.active = updates.active;

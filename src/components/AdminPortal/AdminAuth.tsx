@@ -5,13 +5,15 @@ import { ShieldCheck, User, KeyRound, AlertCircle, ArrowRight, RefreshCw } from 
 
 interface AdminAuthProps {
   onAuthenticated: (admin: AdminUser) => void;
+  /** Why the sign-in screen came up by itself */
+  notice?: string;
 }
 
-export const AdminAuth: React.FC<AdminAuthProps> = ({ onAuthenticated }) => {
+export const AdminAuth: React.FC<AdminAuthProps> = ({ onAuthenticated, notice }) => {
   const [username, setUsername] = useState<string>('');
   const [password, setPassword] = useState<string>('');
   const [loading, setLoading] = useState<boolean>(false);
-  const [error, setError] = useState<string>('');
+  const [error, setError] = useState<string>(notice || '');
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -28,7 +30,7 @@ export const AdminAuth: React.FC<AdminAuthProps> = ({ onAuthenticated }) => {
       if (res.success && res.admin) {
         onAuthenticated(res.admin);
       } else {
-        setError(res.message || 'Authentication failed. Invalid username or password.');
+        setError(res.message || res.error || 'Authentication failed. Invalid username or password.');
       }
     } catch (err: any) {
       setError(err.message || 'Unable to connect to authentication server.');

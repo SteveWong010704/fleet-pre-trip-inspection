@@ -4,7 +4,7 @@ import {
   getRbacUsers, createRbacUser, updateRbacUser, deleteRbacUser,
 } from '../storage';
 import { ADMIN_FEATURES } from '../../src/types';
-import { requireAdmin, requirePermission } from '../http/security';
+import { requireAdmin, requirePermission, signToken } from '../http/security';
 import { RbacForbiddenError, type RbacActor } from '../rbacService';
 
 // The session's own identity: never taken from the request body
@@ -33,29 +33,29 @@ export function registerRbacRoutes(app: express.Express) {
   app.post('/api/rbac/roles', requireUsers, (req, res) => {
     try {
       const { name, description, permissions } = req.body;
-      const role = createRbacRole({ name, description, permissions });
+      const role = createRbacRole({ name, description, permissions }, actorOf(req));
       res.status(201).json({ success: true, role });
     } catch (err: any) {
-      res.status(400).json({ success: false, error: err.message });
+      res.status(errorStatus(err)).json({ success: false, error: err.message });
     }
   });
 
   app.put('/api/rbac/roles/:id', requireUsers, (req, res) => {
     try {
       const { name, description, permissions } = req.body;
-      const role = updateRbacRole(req.params.id, { name, description, permissions });
+      const role = updateRbacRole(req.params.id, { name, description, permissions }, actorOf(req));
       res.json({ success: true, role });
     } catch (err: any) {
-      res.status(400).json({ success: false, error: err.message });
+      res.status(errorStatus(err)).json({ success: false, error: err.message });
     }
   });
 
   app.delete('/api/rbac/roles/:id', requireUsers, (req, res) => {
     try {
-      const success = deleteRbacRole(req.params.id);
+      const success = deleteRbacRole(req.params.id, actorOf(req));
       res.json({ success });
     } catch (err: any) {
-      res.status(400).json({ success: false, error: err.message });
+      res.status(errorStatus(err)).json({ success: false, error: err.message });
     }
   });
 
@@ -82,7 +82,10 @@ export function registerRbacRoutes(app: express.Express) {
     try {
       const { name, password, role, assignedDepot, active, email, receiveReports } = req.body;
       const user = await updateRbacUser(req.params.username, { name, password, role, assignedDepot, active, email, receiveReports }, actorOf(req));
-      res.json({ success: true, user });
+      // A new password ends the older sessions; whoever changed their own goes on with a new one
+      const isSelf = user.username.toLowerCase() === actorOf(req).username.toLowerCase();
+      const token = isSelf && password ? signToken({ sub: user.username, name: user.name, role: 'admin' }) : undefined;
+      res.json({ success: true, user, ...(token ? { token } : {}) });
     } catch (err: any) {
       res.status(errorStatus(err)).json({ success: false, error: err.message });
     }
